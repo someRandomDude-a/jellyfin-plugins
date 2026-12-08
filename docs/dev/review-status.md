@@ -12,6 +12,14 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 - The Windows workflow test now handles CRLF. The installed storage fixture
   checks the consolidated rules API's `503 OperationUnavailable` response,
   isolation from Queue History, and recovery with the original rules file.
+- The Seerr acceptance fixture installs Account Hub into a Docker-owned volume
+  so Linux runners do not need to unlink Jellyfin-owned configuration files.
+  The local Seerr 3.5.2 API and installed lifecycle run completed and removed
+  both containers and their network.
+- The public signup browser fixture retrieves the approved link from the
+  requester's Notifications inbox. The installed Hub and Notifications check
+  passed existing-session detection, validation before reservation, native
+  sign-in, and used-link denial.
 - The verified published anchor remains `v0.3.16` at
   `531538f7dffb7dc16c2b21ba5f70345f72bd5e48`. These test and workflow changes
   introduce no persisted format or migration revision.

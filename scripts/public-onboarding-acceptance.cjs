@@ -2,6 +2,7 @@
 const assert=require('node:assert/strict');
 const {randomUUID}=require('node:crypto');
 const {writeFile}=require('node:fs/promises');
+const {setTimeout:delay}=require('node:timers/promises');
 const {chromium}=require('playwright');
 const {openBrowserRelay}=require('./browser-relay.cjs');
 (async()=>{
@@ -10,10 +11,41 @@ const {openBrowserRelay}=require('./browser-relay.cjs');
     try{
         const context=await browser.newContext(),admin=await context.newPage(),errors=[];const track=page=>page.on('pageerror',error=>errors.push({phase,name:error.name}));track(admin);
         const base=relay.baseUrl;await admin.goto(base+'/web/index.html#/configurationpage?name=AccountHub');await admin.locator('#txtManualName').fill('suite-admin');await admin.locator('#txtManualPassword').fill('Disposable-Only-Suite-9714!');await admin.locator('#txtManualPassword').press('Enter');await admin.getByRole('tab',{name:'People',exact:true}).waitFor();
-        const api=(path,method='GET',body)=>admin.evaluate(async({path,method,body})=>{const response=await fetch(ApiClient.getUrl('AccountHub/'+path),{method,credentials:'omit',cache:'no-store',headers:{Authorization:'MediaBrowser Token="'+ApiClient.accessToken()+'"',...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});const result=await response.json();if(!response.ok||!result.ok)throw Error('Disposable onboarding administration rejected request');return result.data;},{path,method,body});
+        const request=async(path,method='GET',body)=>admin.evaluate(async({path,method,body})=>{
+            const response=await fetch(ApiClient.getUrl(path),{
+                method,credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(10000),
+                headers:{Authorization:'MediaBrowser Token="'+ApiClient.accessToken()+'"',...(body?{'Content-Type':'application/json'}:{})},
+                body:body?JSON.stringify(body):undefined
+            });
+            const result=await response.json();
+            if(!response.ok||!result.ok)throw Error('Disposable onboarding request was rejected');
+            return result.data;
+        },{path,method,body});
+        const api=(path,method,body)=>request('AccountHub/'+path,method,body);
         const command=async extra=>({commandId:randomUUID(),revision:(await api('api/v1/workspace')).revision,confirmation:'CONFIRM ACCOUNT HUB CHANGE',...extra});
-        phase='issue-approval-only-invite';const created=await api('api/v1/invites','POST',await command({maxUses:1,expiresInMinutes:30,note:'Disposable native browser signup'}));
-        const issued=await api('api/v1/invites/'+created.id+'/approve','POST',await command({}));const hash=new URL(issued.oneTimeLink,base).hash;assert.match(hash,/^#token=[A-Za-z0-9_-]{43}$/);const link=base+'/AccountHub/invite'+hash;
+        phase='approve-invite';
+        const created=await api('api/v1/invites','POST',await command({maxUses:1,expiresInMinutes:30,note:'Disposable native browser signup'}));
+        const approved=await api('api/v1/invites/'+created.id+'/approve','POST',await command({}));
+        assert(approved.oneTimeLink===null,'Approval must not disclose the signup link');
+        assert.equal(approved.result.linkInNotifications,true);
+
+        phase='view-requester-inbox-link';
+        let notice;
+        for(let attempt=0;attempt<45;attempt++){
+            const inbox=await request('Notifications/api/v1/notifications');
+            notice=inbox.notifications.find(row=>row.event?.type==='account.invite.link' &&
+                row.event.correlationId===created.id && row.event.commands?.some(command=>command.id==='reveal'));
+            if(notice)break;
+            await delay(1000);
+        }
+        assert(notice,'The requester did not receive the invitation notification');
+        assert(!JSON.stringify(notice).includes('#token='),'The stored notification must not contain the signup token');
+        const issued=await api('api/v1/self/invites/inbox/'+notice.event.eventId+'/view','POST',{notificationId:notice.id});
+        const signupUrl=new URL(issued.oneTimeLink,base);
+        const hash=signupUrl.hash;
+        assert(signupUrl.origin+signupUrl.pathname===base+'/AccountHub/invite' && !signupUrl.search &&
+            /^#token=[A-Za-z0-9_-]{43}$/.test(hash),'Expected a local signup link with a fragment token');
+        const link=signupUrl.href;
         phase='existing-native-session';const signed=await context.newPage();track(signed);await signed.goto(link);await signed.locator('#invite-status').filter({hasText:/already signed in/}).waitFor();assert(await signed.locator('#invite-form').isHidden());assert.equal((await api('api/v1/invites/'+created.id)).reservedUses,0);await signed.close();
         phase='signed-out-redemption';const fresh=await browser.newContext(),page=await fresh.newPage();track(page);await page.goto(link);await page.locator('#invite-form').waitFor();assert.equal(new URL(page.url()).hash,'');
         phase='safe-pre-reservation-validation';const password='Disposable-Public-Only-8319!';await page.locator('#invite-username').fill('bad/name');await page.locator('#invite-password').fill(password);await page.locator('#invite-confirm').fill(password);

@@ -98,7 +98,7 @@ assert(!process.argv.some(arg => ['--theme-check', '--notification-studio', '--a
 const diagnosticsUi = process.argv.includes('--diagnostics-ui');
 assert(!diagnosticsUi||selected.length&&!liveDiscord&&!option('security'),'Diagnostics UI checks require a disposable installed plugin without live credentials or native factor enrollment');
 const publicOnboardingUi=process.argv.includes('--public-onboarding-ui');
-assert(!publicOnboardingUi||has('hub')&&!liveDiscord&&!option('security'),'Public onboarding UI checks require disposable Hub without live credentials or native factor enrollment');
+assert(!publicOnboardingUi||has('hub')&&has('notifications')&&!liveDiscord&&!option('security'),'Public onboarding UI checks require disposable Hub and Notifications without live credentials or native factor enrollment');
 const publicLinkUi=process.argv.includes('--public-link-ui');
 assert(!publicLinkUi||has('hub')&&!liveDiscord,'Public link UI checks require disposable Hub without live credentials');
 const publicLinkFactor=process.argv.includes('--public-link-factor');

@@ -5,7 +5,7 @@ import { resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID, randomBytes } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { ensureTargets, jellyfinTarget, assertRuntimeVersion, freshDockerArguments, releaseVersion } from './latest-releases.mjs';
+import { ensureTargets, jellyfinTarget, assertRuntimeVersion, releaseVersion } from './latest-releases.mjs';
 import { verifyFixturePackage } from './fixture-package-integrity.mjs';
 const targets = await ensureTargets(['jellyfin', 'seerr'], { pull: ['jellyfin', 'seerr'] });
 const target = jellyfinTarget(targets.jellyfin);
@@ -15,7 +15,7 @@ const keepAlive = setInterval(() => {}, 1000);
 const network = `seerr-api-${suffix}`;
 const jf = `${network}-jf`, seerr = `${network}-seerr`;
 function docker(...args) {
-  const r = spawnSync('docker', freshDockerArguments(args), { encoding: 'utf8', timeout: 180000 });
+  const r = spawnSync('docker', args, { encoding: 'utf8', timeout: 180000 });
   if (r.status !== 0) throw new Error(`Docker ${args[0]} failed (output withheld)`);
   return r.stdout.trim();
 }
@@ -23,6 +23,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 let cookie, key;
 const packages = process.argv.find(arg => arg.startsWith('--packages='))?.slice('--packages='.length);
 let pluginDirectory;
+let networkId, jellyfinContainer, seerrContainer;
 async function api(base, path, body, method = body === undefined ? 'GET' : 'POST', auth = {}) {
   let response;
   // Startup/reconfiguration can close upstream sockets. Use fresh fixture
@@ -62,14 +63,17 @@ try {
     const archive = join(directory, `AccountHub-${entry.version}-linux-x64.zip`);
     await verifyFixturePackage(archive, entry.checksum);
     pluginDirectory = await mkdtemp(join(process.env.RUNNER_TEMP || tmpdir(), 'seerr-plugin-'));
-    const extracted = spawnSync(process.env.PWSH || 'pwsh', ['-NoProfile', '-CommandWithArgs', '[IO.Compression.ZipFile]::ExtractToDirectory($args[0],$args[1])', archive, join(pluginDirectory, 'config', 'plugins', `Account Hub_${entry.version}`)], { encoding: 'utf8' });
+    const extracted = spawnSync(process.env.PWSH || 'pwsh', ['-NoProfile', '-CommandWithArgs', '[IO.Compression.ZipFile]::ExtractToDirectory($args[0],$args[1])', archive, join(pluginDirectory, 'plugins', `Account Hub_${entry.version}`)], { encoding: 'utf8' });
     assert.equal(extracted.status, 0, 'Hub fixture extraction failed (output withheld)');
   }
-  docker('network', 'create', network);
-  // Jellyfin owns mutable plugin metadata beside the installed assemblies. Use a
-  // disposable writable config directory, not a read-only nested mount under tmpfs.
-  docker('run', '-d', '--name', jf, '--network', network, '-p', '127.0.0.1::8096', ...(pluginDirectory ? ['--mount', `type=bind,source=${join(pluginDirectory, 'config')},target=/config`] : ['--tmpfs', '/config']), '--tmpfs', '/cache', target.image);
-  docker('run', '-d', '--name', seerr, '--network', network, '-p', '127.0.0.1::5055', '--tmpfs', '/app/config:uid=1000,gid=1000', targets.seerr.imageDigest);
+  networkId = docker('network', 'create', network);
+  // Seed an anonymous Docker volume before startup. Jellyfin can write plugin
+  // metadata there without leaving root-owned files in the runner's temp folder.
+  jellyfinContainer = docker('create', '--pull=always', '--name', jf, '--network', network, '-p', '127.0.0.1::8096', '--volume', '/config', '--tmpfs', '/cache', target.image);
+  if (pluginDirectory) docker('cp', join(pluginDirectory, 'plugins'), `${jellyfinContainer}:/config/`);
+  docker('start', jellyfinContainer);
+  seerrContainer = docker('create', '--pull=always', '--name', seerr, '--network', network, '-p', '127.0.0.1::5055', '--tmpfs', '/app/config:uid=1000,gid=1000', targets.seerr.imageDigest);
+  docker('start', seerrContainer);
   const port = name => docker('port', name, name === jf ? '8096/tcp' : '5055/tcp').split(':').at(-1);
   const j = `http://127.0.0.1:${port(jf)}`, s = `http://127.0.0.1:${port(seerr)}/api/v1`;
   const [jellyfinInfo,seerrInfo] = await Promise.all([wait(j, '/System/Info/Public'), wait(s, '/status?checkUpdateAvailable=false')]);
@@ -189,13 +193,26 @@ try {
   console.log('PASS: latest real Seerr ' + targets.seerr.version + ' HTTP API; native onboarding, API-key discovery, targeted import, immutable lookup, quota/null inheritance, permissions, request paging, deletion.');
 } catch (error) {
   console.error(error.message); process.exitCode = 1;
-  for (const name of [jf, seerr]) {
-    const state = spawnSync('docker', ['inspect', '--format', '{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}', name], { encoding: 'utf8' });
-    if (state.status === 0 && /^[a-z]+ exit=-?\d+ oom=(true|false)\s*$/.test(state.stdout)) console.error(name === jf ? 'Jellyfin fixture:' : 'Seerr fixture:', state.stdout.trim());
+  for (const [label, id] of [['Jellyfin fixture:', jellyfinContainer], ['Seerr fixture:', seerrContainer]]) {
+    if (!id) continue;
+    const state = spawnSync('docker', ['inspect', '--format', '{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}', id], { encoding: 'utf8', timeout: 30000 });
+    if (state.status === 0 && /^[a-z]+ exit=-?\d+ oom=(true|false)\s*$/.test(state.stdout)) console.error(label, state.stdout.trim());
   }
 } finally {
-  for (const name of [seerr, jf]) spawnSync('docker', ['rm', '-f', '-v', name], { stdio: 'ignore' });
-  spawnSync('docker', ['network', 'rm', network], { stdio: 'ignore' });
-  if (pluginDirectory) await rm(pluginDirectory, { recursive: true, force: true });
+  const failures = [];
+  for (const id of [seerrContainer, jellyfinContainer]) {
+    if (!id) continue;
+    try { docker('rm', '-f', '-v', id); } catch { failures.push('container and volumes'); }
+  }
+  if (networkId) {
+    try { docker('network', 'rm', networkId); } catch { failures.push('network'); }
+  }
+  if (pluginDirectory) {
+    try { await rm(pluginDirectory, { recursive: true, force: true }); } catch { failures.push('temporary package directory'); }
+  }
   clearInterval(keepAlive);
+  if (failures.length) {
+    console.error('Failed to clean up disposable Seerr acceptance: ' + failures.join(', '));
+    process.exitCode = 1;
+  }
 }

@@ -1,22 +1,75 @@
-# Jellyfin plugins — 1.0
+# Jellyfin plugins
 
-Five current plugins for account management, notifications,
-Discord integration, consent-driven media removal and private watch parties.
+Add account invitations, a shared inbox, Discord integration, media removal
+requests, and private watch parties to your Jellyfin server. Install the plugins
+you need from a single repository URL for your platform.
 
-> **1.0 release candidate.** The badges show the versions available to install.
+[Install or upgrade](#installation-and-upgrades) · [Plugin guides](#plugins) ·
+[GitHub releases](https://github.com/someRandomDude-a/jellyfin-plugins/releases) ·
+[Documentation](docs/README.md)
 
-## Published releases
+## Installation and upgrades
 
-See [GitHub releases](https://github.com/someRandomDude-a/jellyfin-plugins/releases)
-for changes and downloads.
+### Install from Jellyfin
 
-| Plugin | Version | Jellyfin ABI |
-|---|---|---|
-| [Account Hub](plugins/account-hub/README.md) | ![Account Hub version][hub-version] | ![Account Hub ABI][hub-abi] |
-| [Notifications](plugins/notifications/README.md) | ![Notifications version][notifications-version] | ![Notifications ABI][notifications-abi] |
-| [Discord Bridge](plugins/discord-bridge/README.md) | ![Discord Bridge version][discord-version] | ![Discord Bridge ABI][discord-abi] |
-| [Deletion Requests](plugins/deletion-queue/README.md) | ![Deletion Requests version][queue-version] | ![Deletion Requests ABI][queue-abi] |
-| [Private SyncPlay](plugins/private-syncplay/README.md) | ![Private SyncPlay version][syncplay-version] | ![Private SyncPlay ABI][syncplay-abi] |
+1. Sign in as a Jellyfin administrator and open **Dashboard → Plugins → Repositories**.
+2. Add a repository named **Jellyfin plugins** using the URL for your **server's**
+   platform. If you use Docker, match the Jellyfin container's architecture.
+
+   | Server platform | Repository URL |
+   |---|---|
+   | Linux x64 | <https://raw.githubusercontent.com/someRandomDude-a/jellyfin-plugins/catalog/manifest-linux-x64.json> |
+   | Linux ARM64 | <https://raw.githubusercontent.com/someRandomDude-a/jellyfin-plugins/catalog/manifest-linux-arm64.json> |
+   | Windows x64 | <https://raw.githubusercontent.com/someRandomDude-a/jellyfin-plugins/catalog/manifest-win-x64.json> |
+
+3. Open **Dashboard → Plugins → Catalog**. Choose a release compatible with your
+   Jellyfin server. See the [dependency matrix](docs/main/dependencies.md) for
+   the features you want to use. Creating a removal request requires
+   Notifications; the standalone inbox and core watch parties each work on
+   their own.
+4. Restart Jellyfin, confirm the versions under **Dashboard → Plugins → My Plugins**,
+   then follow the [setup guide](docs/main/README.md) for each plugin.
+
+Keep the repository URL in Jellyfin to receive future updates. The
+[GitHub releases](https://github.com/someRandomDude-a/jellyfin-plugins/releases)
+page has release notes and ZIP downloads.
+
+### Upgrade an existing installation
+
+> [!IMPORTANT]
+> When upgrading to **Deletion Requests 1.0**, retire the standalone
+> **Automatic Deletion Requests** plugin binaries before the first restart.
+> **Keep its data and keys.** Deletion Requests migrates the saved rules and
+> metadata connections.
+
+1. Back up your Jellyfin configuration, plugin data, and original keys. Check
+   that the new packages match your Jellyfin version and server platform.
+2. Update plugins that work together from the same platform catalog. If you
+   install Account Hub, retire the legacy User Manager plugin.
+3. Restart Jellyfin. Published plugin data migrates automatically. Check each
+   plugin's installed version and **Diagnostics** tab afterward.
+
+An old removal request may need to be recreated if its exact target can no
+longer be verified. A replacement requires fresh consent and any applicable
+approval. Existing Keep decisions and records of uncertain removal attempts are
+preserved. See [inbox migration](plugins/notifications/README.md#upgrade-and-migration)
+and [storage recovery](docs/main/plugin-storage-recovery.md) for upgrade help.
+
+## Plugins
+
+The badges show the latest published version and target Jellyfin ABI for each
+plugin. Check your platform catalog for earlier compatible releases.
+
+| Plugin | What it does | Version | Jellyfin ABI |
+|---|---|---|---|
+| [Account Hub](plugins/account-hub/README.md) | Manage users, groups, access templates, and invitations. Connect compatible Jellyfin Security for recovery or Seerr for account lifecycle management. | ![Account Hub version][hub-version] | ![Account Hub ABI][hub-abi] |
+| [Notifications](plugins/notifications/README.md) | Give members a shared inbox, personal preferences, library alerts, and optional browser push or Discord delivery. | ![Notifications version][notifications-version] | ![Notifications ABI][notifications-abi] |
+| [Discord Bridge](plugins/discord-bridge/README.md) | Connect your Discord bot for approved announcements and, with the relevant plugins, account commands and watch-party invitations. | ![Discord Bridge version][discord-version] | ![Discord Bridge ABI][discord-abi] |
+| [Deletion Requests](plugins/deletion-queue/README.md) | Request media removal with consent, approval where required, and Undo. [Automatic rules](plugins/automatic-deletion-requests/README.md) can submit requests through the same workflow. | ![Deletion Requests version][queue-version] | ![Deletion Requests ABI][queue-abi] |
+| [Private SyncPlay](plugins/private-syncplay/README.md) | Host private watch parties, invite Jellyfin members, and control guest access. | ![Private SyncPlay version][syncplay-version] | ![Private SyncPlay ABI][syncplay-abi] |
+
+Automatic rules submit requests. File removal requires an administrator to opt
+in and configure the supported [Radarr or Sonarr integration](docs/main/media-providers.md).
 
 [hub-version]: https://img.shields.io/badge/dynamic/json?url=https://raw.githubusercontent.com/someRandomDude-a/jellyfin-plugins/catalog/releases.json&query=$.AccountHub.version&label=&cacheSeconds=300
 [hub-abi]: https://img.shields.io/badge/dynamic/json?url=https://raw.githubusercontent.com/someRandomDude-a/jellyfin-plugins/catalog/releases.json&query=$.AccountHub.targetAbi&label=&cacheSeconds=300
@@ -29,197 +82,19 @@ for changes and downloads.
 [syncplay-version]: https://img.shields.io/badge/dynamic/json?url=https://raw.githubusercontent.com/someRandomDude-a/jellyfin-plugins/catalog/releases.json&query=$.PrivateSyncPlay.version&label=&cacheSeconds=300
 [syncplay-abi]: https://img.shields.io/badge/dynamic/json?url=https://raw.githubusercontent.com/someRandomDude-a/jellyfin-plugins/catalog/releases.json&query=$.PrivateSyncPlay.targetAbi&label=&cacheSeconds=300
 
-## Dependencies
+## Documentation and development
 
-Use packages matching your **Jellyfin server version and architecture**.
+- [Setup guides](docs/main/README.md) · [Dependencies](docs/main/dependencies.md) ·
+  [Safety and permissions](docs/main/safety-and-permissions.md)
+- [Development](docs/dev/README.md) · [Run tests](docs/dev/testing.md) ·
+  [Current validation and limits](docs/dev/review-status.md)
+- [Release process](docs/dev/independent-plugin-releases.md) ·
+  [Repository license](LICENSE)
 
-| Plugin | Required for its main features | Optional integrations |
-|---|---|---|
-| **Account Hub** | Notifications for the shared notification center; compatible native Jellyfin Security for supported factor/recovery workflows | Discord Bridge for Discord delivery and self-service; Seerr for account lifecycle integration |
-| **Notifications** | Jellyfin; no other suite plugin is needed for the standalone inbox | Discord Bridge for Discord delivery; Account Hub for verified personal-DM identity links and central audit |
-| **Discord Bridge** | A Discord application/bot for Discord features | Account Hub for verified identity/recovery commands; Hub + Private SyncPlay for watch-party creation commands |
-| **Deletion Requests** | Notifications for new removal requests | Radarr/Sonarr connections for native media mapping and automatic-rule metadata; Seerr for requester details; Account Hub audit, Discord delivery and Enhanced views |
-| **Private SyncPlay** | Jellyfin; core parties do not require another suite plugin | Notifications for shared notices; Account Hub for identity/audit; Discord Bridge for Discord commands and delivery |
-
-Install only the plugins you need. Missing optional integrations disable their
-dependent features, not unrelated functions. **Do not install the legacy User
-Manager alongside Account Hub.** Invitations remain integrated in Account Hub.
-Each plugin owns its connection settings; a shared registry is not required.
-
-## Installation and upgrades
-
-### Install from the Jellyfin catalog (recommended)
-
-You do **not** need to build from source or install development tools. You need
-administrator access to Jellyfin and a server compatible with the package's target
-ABI. Check the table above and your architecture's catalog; do not force packages
-onto an incompatible server.
-
-1. Back up Jellyfin's configuration and plugin data.
-2. Check your **server's** architecture, not your browser/client device. On Linux,
-   `uname -m` reports `x86_64` for x64 or `aarch64` for ARM64. With Docker, check the
-   Jellyfin container's architecture. Windows packages are x64 only; these feeds
-   do not provide ARM32 or macOS packages.
-3. Sign in as an administrator. Open **Dashboard → Plugins → Repositories**, add
-   a repository named **Jellyfin plugins**, paste the appropriate URL and save:
-
-   | Server platform | Repository URL |
-   |---|---|
-   | Linux x64 | <https://raw.githubusercontent.com/someRandomDude-a/jellyfin-plugins/catalog/manifest-linux-x64.json> |
-   | Linux ARM64 | <https://raw.githubusercontent.com/someRandomDude-a/jellyfin-plugins/catalog/manifest-linux-arm64.json> |
-   | Windows x64 | <https://raw.githubusercontent.com/someRandomDude-a/jellyfin-plugins/catalog/manifest-win-x64.json> |
-
-4. Open **Dashboard → Plugins → Catalog**. Install your chosen plugins at
-   a compatible published version, together with its required dependencies above.
-   You only need the packages for the features you use:
-   - **Shared inbox:** Notifications alone.
-   - **Private parties:** Private SyncPlay alone; Hub/Bridge are optional integrations.
-   - **Account management:** Account Hub; add Notifications for its notification
-     center and compatible upstream Jellyfin Security for factor/recovery workflows.
-    - **Removal requests and automatic rules:** Notifications + Deletion Requests.
-   - **Discord:** Discord Bridge plus your own Discord bot. Add the integrations
-     listed above for account commands, library announcements or watch parties.
-5. **Restart Jellyfin** after installing the selected plugins and dependencies.
-   Confirm their installed versions under **Dashboard → Plugins → My Plugins**.
-6. Open each plugin's settings under **Dashboard → Plugins**. Use the
-   [setup guides](docs/main/README.md) to configure the features you need.
-
-The three URLs above are updateable feeds; keep the catalog URL rather than a version-specific release manifest
-to receive future updates. Jellyfin does not automatically choose architecture
-from one universal feed. If a URL returns 404 or a version is missing, check the
-URL, architecture and server compatibility; do not bypass compatibility checks.
-Published catalogs preserve earlier versions and reference immutable release ZIPs.
-
-### Upgrade an existing installation
-
-1. Back up configuration and plugin data, including the original keys. Verify
-   Jellyfin and architecture compatibility.
-2. Update interacting suite plugins together through the matching combined
-   catalog. If you used standalone **Automatic Deletion Requests**, retire
-   its old plugin binaries before the first 1.0 restart. Keep its data and keys:
-   Deletion Requests takes over the saved rules and metadata connections.
-3. Restart Jellyfin. The plugins migrate published data in order. Check the
-   installed versions and each plugin's Diagnostics tab after the restart.
-
-An older media removal request may need to be cancelled and recreated if its
-exact target cannot be verified. This requires fresh consent and any applicable
-approval. Existing Keep decisions and uncertain removal attempts still apply.
-See [Notifications migration](plugins/notifications/README.md#upgrade-and-migration)
-for a Hub-owned inbox and [storage recovery](docs/main/plugin-storage-recovery.md)
-if a migration cannot complete.
-
-## What the plugins offer
-
-### Account Hub
-
-- Account onboarding and invitations, user/group administration and policy management.
-- Verified account links, supported native Security integration and session-bound recovery.
-- Seerr account lifecycle integration through its HTTP API and a central audit provider.
-- Opt-in future library-addition notifications through Notifications.
-
-Hub is an **account workspace**, not the suite's universal administration screen.
-Configure Discord transport, Deletion Queue and Private SyncPlay in their own settings.
-Native Security remains a separate upstream integration, not a replacement authentication system.
-
-### Notifications
-
-- A shared notification bell/inbox with read, dismiss, History and Blocked views.
-- Personal app/category switches and delivery modes: **Silent (inbox only)**, **Low priority (inbox only)**, **Standard push**, and **High-priority push**.
-- Separate **Watchlisted** and **Favorited** filters for future accessible library additions.
-- Browser Push enrollment and optional Discord delivery, with server routing controlled by administrators.
-- Mobile swipes and desktop dragging reveal notification actions. Removal consent
-  uses the explicit **Allow** and **Keep** controls.
-
-Watchlisted and Favorited are separate filters. Changing notifications does not
-change either list or your viewing history.
-
-### Discord Bridge
-
-- One bot/transport with encrypted Discord credentials and scoped library announcements.
-- Optional verified account linking, self-service/recovery commands and targeted watch-party invitations.
-- `/invite` signup uses/expiry with administrator limits, and `/watchparty [user]` native links with approved-channel or DM delivery.
-
-Discord Activities and embedded video are removed. Shared library announcements
-require Notifications, explicit library/channel selection and disclosure consent.
-Basic Bridge transport works independently of Hub.
-
-### Deletion Requests
-
-- Reviewable removal requests with recipient consent, administrator approval where required,
-  safety delays, Undo and preserved history.
-- Fresh access, playback, policy and target checks before advancement or deletion.
-- Optional collections and reversible portrait/landscape artwork overlays with native editors.
-- Integrated [automatic rules](plugins/automatic-deletion-requests/README.md), with
-  library scope, read-only tests and submission through the same request workflow.
-
-Rules cannot grant consent, approve requests or remove files. Radarr owns movie
-removal; Sonarr owns season and series removal. Seerr supplies requester details
-and read-only reconciliation. Automatic dispatch requires explicit administrator
-opt-in for a reviewed Radarr or Sonarr release.
-
-### Private SyncPlay
-
-- Private watch parties and invitations for native Jellyfin accounts.
-- Isolated anonymous guest playback with owner-controlled permissions.
-- Optional shared notifications, central identity/audit and Discord invitations.
-- A separately versioned developer SDK and consumer example.
-
-Core parties work without Hub or Bridge. Human multiplayer hosting and
-the complete owner plugin/skin combination still have acceptance limits.
-
-## Development and release policy
-
-Use the SDK declared in `global.json`, current stable Node.js and PowerShell **7+**;
-Docker is required for disposable installed/browser/external fixtures.
-
-```powershell
-npm ci --ignore-scripts --prefix plugins/private-syncplay
-pwsh -File scripts/test.ps1
-# Or test one plugin and its shared contracts:
-pwsh -File scripts/test.ps1 -Plugin notifications
-```
-
-Normal test/package entry points discover current stable Jellyfin/Security and
-generate matching SDK/ABI/database settings. CI shares a concrete target/toolchain
-snapshot across jobs and fails if evidence is missing or incompatible.
-
-Dependency maintenance discovers updates hourly, groups them into a tested PR and
-can dispatch a patch release after protected acceptance. Every release path
-requires latest-only freshness checks; suite releases also require full
-root/browser/matrix/external acceptance. Publication rechecks upstream freshness.
-**A local freshness pass does not certify upgrades or hosted workflows.** See
-[current evidence](docs/dev/review-status.md) for actual acceptance and gaps. Existing branch
-rules and `plugin-release` approvals remain mandatory. Ordinary pushes do not publish releases.
-
-## References
-
-### Installation, configuration and feature guides
-
-- [Documentation index](docs/README.md)
-- [External API and plugin compatibility](docs/main/README.md#setup-and-integration-contracts)
-- [Dependency and feature matrix](docs/main/dependencies.md)
-- [Notifications installation, upgrades and migration](plugins/notifications/README.md)
-- [Notifications: categories, library additions, privacy and browser Push](docs/main/notifications.md)
-- [Account management](docs/main/account-management.md) · [Security and recovery](docs/main/security-recovery-integration.md)
-- [Discord integration](docs/dev/discord-suite-integration.md)
-- [Automatic Deletion Requests](plugins/automatic-deletion-requests/README.md)
-
-### Verification, development and releases
-
-- [Current validation and limits](docs/dev/review-status.md)
-- [Safety and permissions](docs/main/safety-and-permissions.md) · [Notification producer API](docs/main/notification-producer-api.md)
-- [Testing commands](docs/dev/testing.md) · [Manual UI checklist](docs/dev/ui-checklist.md)
-- [Independent and suite releases](docs/dev/independent-plugin-releases.md) · [Dependency maintenance and latest-only gates](docs/dev/dependency-maintenance.md)
-- [Release checklist](docs/dev/independent-plugin-releases.md#release-checklist)
-- [Owner compatibility profile](test-profiles/owner-server.json) — an observed profile, not blanket certification
-
-### Upstream projects and credits
-
-- [Jellyfin](https://github.com/jellyfin/jellyfin)
-- [Jellyfin Security](https://github.com/ZL154/JellyfinSecurity)
-- [Jellyfin Enhanced](https://github.com/n00bcodr/Jellyfin-Enhanced)
-- [Seerr](https://github.com/seerr-team/seerr) · [Sonarr](https://github.com/Sonarr/Sonarr) · [Radarr](https://github.com/Radarr/Radarr)
-- [Maintainerr](https://github.com/Maintainerr/Maintainerr) inspired the automatic-rule
-  and collection/overlay work (copyright © 2026 Maintainerr, MIT). This implementation
-  targets Jellyfin and Seerr rather than complete Maintainerr parity.
-- [Repository license](LICENSE)
+Built for [Jellyfin](https://github.com/jellyfin/jellyfin) with optional integrations
+for [Jellyfin Security](https://github.com/ZL154/JellyfinSecurity),
+[Jellyfin Enhanced](https://github.com/n00bcodr/Jellyfin-Enhanced),
+[Seerr](https://github.com/seerr-team/seerr), [Sonarr](https://github.com/Sonarr/Sonarr),
+and [Radarr](https://github.com/Radarr/Radarr).
+[Maintainerr](https://github.com/Maintainerr/Maintainerr) (copyright © 2026
+Maintainerr, MIT) inspired the automatic rules, collections, and artwork overlays.

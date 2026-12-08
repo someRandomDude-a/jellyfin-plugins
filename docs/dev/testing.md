@@ -130,7 +130,9 @@ node scripts/test-combinations.mjs --packages=artifacts/current-candidate --secu
   domain effects. Backend enforcement is independently tested by permission/domain
   tests; a browser route stub is not proof of server authorization.
 - Public onboarding/link and diagnostics check real isolated workflows, denial,
-  replay and privacy. Onboarding/diagnostics currently exclude native Security;
+  replay and privacy. Onboarding uses Account Hub and Notifications to reveal
+  the approved signup link in the requester's inbox. Onboarding and diagnostics
+  currently exclude native Security;
   `--public-link-factor --public-link-ui --security=latest` separately exercises real
   enrolled-factor continuation on the owned account. Synthetic link issuance is
   never described as human Discord issuance. Temporary factor/challenge inputs are
