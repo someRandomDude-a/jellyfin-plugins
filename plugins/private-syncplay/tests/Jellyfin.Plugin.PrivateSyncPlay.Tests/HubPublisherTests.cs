@@ -10,6 +10,88 @@ namespace Jellyfin.Plugin.PrivateSyncPlay.Tests;
 
 public sealed class HubPublisherTests
 {
+    [Theory] [InlineData(false)] [InlineData(true)]
+    public async Task AuditUsesItsOwnerEvenWhenStandaloneNotificationsIsUnready(bool notificationsPresent)
+    {
+        SQLitePCL.Batteries_V2.Init();var path=Path.Combine(Path.GetTempPath(),"opencode","psp-independent-audit-"+Guid.NewGuid().ToString("N"));
+        try
+        {
+            var calls=new List<string>();var services=new ServiceCollection();
+            services.AddKeyedSingleton<Func<string,CancellationToken,Task<string>>>(AccountHubClient.ServiceKey,(_,_) => (json,_)=>
+            {
+                using var request=JsonDocument.Parse(json);var op=request.RootElement.GetProperty("operation").GetString()!;calls.Add(op);
+                return Task.FromResult(op=="audit.publish"?"{\"apiVersion\":\"1\",\"ok\":true,\"data\":{\"status\":\"accepted\"}}":"{\"apiVersion\":\"1\",\"ok\":true,\"data\":{\"apiVersion\":\"1\",\"operations\":[\"health\",\"notifications.publish\"],\"ready\":false}}");
+            });
+            if(notificationsPresent)services.AddKeyedSingleton<Func<string,CancellationToken,Task<string>>>("Notifications.Api.1",(_,_) => (_,_)=>Task.FromResult("{\"apiVersion\":\"1\",\"ok\":false,\"error\":{\"retryable\":true}}"));
+            using var provider=services.BuildServiceProvider();var config=new Configuration{HubIntegrationEnabled=true,PublishAudit=true,NotificationMode=NotificationMode.Hub};
+            var store=new PartyStore(TimeProvider.System);var owner=Guid.NewGuid();var policies=new HubPolicyService(()=>config,_=>{},()=>[new(owner,"Admin",true)],store);
+            var outbox=new HubOutbox(Path.Combine(path,"events.db"));outbox.Enqueue(Guid.NewGuid(),"audit","{}",DateTimeOffset.UtcNow,TimeSpan.FromDays(1));
+            using var integration=new HubIntegration(store,outbox,new(provider),()=>config,policies,NullLogger<HubIntegration>.Instance,Mock.Of<ISessionManager>());
+            await integration.DispatchOnce(default);Assert.Contains("audit.publish",calls);Assert.Equal(1,outbox.Counts()["delivered"]);
+        }
+        finally{if(Directory.Exists(path))Directory.Delete(path,true);}
+    }
+    [Fact] public async Task NotificationOnlyProviderDoesNotNeedAnAuditOperationToDeliver()
+    {
+        SQLitePCL.Batteries_V2.Init();var path=Path.Combine(Path.GetTempPath(),"opencode","psp-independent-inbox-"+Guid.NewGuid().ToString("N"));
+        try
+        {
+            var calls=new List<string>();var services=new ServiceCollection();
+            services.AddKeyedSingleton<Func<string,CancellationToken,Task<string>>>("Notifications.Api.1",(_,_) => (json,_)=>
+            {
+                using var request=JsonDocument.Parse(json);var op=request.RootElement.GetProperty("operation").GetString()!;calls.Add(op);
+                return Task.FromResult(op switch
+                {
+                    "hello"=>"{\"apiVersion\":\"1\",\"ok\":true,\"data\":{\"apiVersion\":\"1\",\"operations\":[\"health\",\"notifications.publish\"]}}",
+                    "health"=>"{\"apiVersion\":\"1\",\"ok\":true,\"data\":{\"ready\":true}}",
+                    "notifications.publish"=>"{\"apiVersion\":\"1\",\"ok\":true,\"data\":{\"status\":\"accepted\"}}",
+                    _=>"{\"apiVersion\":\"1\",\"ok\":false,\"error\":{\"retryable\":true}}"
+                });
+            });
+            using var provider=services.BuildServiceProvider();var config=new Configuration{HubIntegrationEnabled=true,PublishAudit=false,NotificationMode=NotificationMode.Hub};
+            var store=new PartyStore(TimeProvider.System);var owner=Guid.NewGuid();var policies=new HubPolicyService(()=>config,_=>{},()=>[new(owner,"Admin",true)],store);
+            var outbox=new HubOutbox(Path.Combine(path,"events.db"));outbox.Enqueue(Guid.NewGuid(),"notification","{}",DateTimeOffset.UtcNow,TimeSpan.FromMinutes(2));
+            using var integration=new HubIntegration(store,outbox,new(provider),()=>config,policies,NullLogger<HubIntegration>.Instance,Mock.Of<ISessionManager>());
+            await integration.DispatchOnce(default);Assert.Contains("notifications.publish",calls);Assert.DoesNotContain("audit.publish",calls);Assert.Equal(1,outbox.Counts()["delivered"]);
+        }
+        finally{if(Directory.Exists(path))Directory.Delete(path,true);}
+    }
+    [Fact] public async Task StalePublisherCannotEmitFallbackAfterAnotherClaimAcknowledgesTheEvent()
+    {
+        SQLitePCL.Batteries_V2.Init(); var path = Path.Combine(Path.GetTempPath(), "opencode", "psp-stale-publisher-" + Guid.NewGuid().ToString("N"));
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var services = new ServiceCollection();
+            services.AddKeyedSingleton<Func<string, CancellationToken, Task<string>>>(AccountHubClient.ServiceKey, (_, _) => async (json, _) =>
+            {
+                using var request = JsonDocument.Parse(json); var operation = request.RootElement.GetProperty("operation").GetString();
+                if (operation == "hello") return "{\"apiVersion\":\"1\",\"ok\":true,\"data\":{\"apiVersion\":\"1\",\"operations\":[\"health\",\"notifications.publish\",\"audit.publish\"]}}";
+                if (operation == "health") return "{\"apiVersion\":\"1\",\"ok\":true,\"data\":{\"ready\":true}}";
+                entered.TrySetResult(); await release.Task;
+                return "{\"apiVersion\":\"1\",\"ok\":false,\"error\":{\"retryable\":false}}";
+            });
+            using var provider = services.BuildServiceProvider(); var outbox = new HubOutbox(Path.Combine(path, "events.db"));
+            var config = new Configuration { HubIntegrationEnabled = true, PublishAudit = true, NotificationMode = NotificationMode.Hub, NativeNotifications = true };
+            var owner = Guid.NewGuid(); var parties = new PartyStore(TimeProvider.System);
+            var policies = new HubPolicyService(() => config, _ => { }, () => [new(owner, "Admin", true)], parties);
+            using var integration = new HubIntegration(parties, outbox, new(provider), () => config, policies, NullLogger<HubIntegration>.Instance, Mock.Of<ISessionManager>());
+            var now = DateTimeOffset.UtcNow;
+            outbox.Enqueue(Guid.NewGuid(), "notification", JsonSerializer.Serialize(new { type = "party.invite.revoked", audience = new[] { owner }, body = "Invitation revoked" }), now, TimeSpan.FromMinutes(2));
+            var dispatch = integration.DispatchOnce(default);
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var current = Assert.Single(outbox.Claim(now.AddSeconds(35)));
+                Assert.True(outbox.Complete(current, "accepted", now.AddSeconds(36)));
+            }
+            finally { release.TrySetResult(); await dispatch; }
+            var counts = outbox.Counts(); Assert.Single(counts); Assert.Equal(1, counts["delivered"]);
+            // A stale fallback would also enqueue a new audit event; neither is allowed.
+        }
+        finally { release.TrySetResult(); if (Directory.Exists(path)) Directory.Delete(path, true); }
+    }
     [Theory] [InlineData("accepted")] [InlineData("duplicate")]
     public async Task PublisherUsesPlanDefinedEnvelopesAndNeverFederatesPartySecrets(string acknowledgment)
     {

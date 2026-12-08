@@ -31,6 +31,7 @@ test('selected plans compile only the owner and real dependencies, and select UI
         }
     }
     assert.throws(()=>testPlan('unknown'),/Unknown test owner/);
+    assert.throws(()=>testPlan('automatic-deletion-requests'),/Unknown test owner/);
 });
 test('every current root test and solution test project has exactly one owner or common registry entry',async()=>{
     const registered=[...commonTests,...Object.values(ownerTests).flat(),...mixedTests];
@@ -44,7 +45,7 @@ test('every current root test and solution test project has exactly one owner or
 test('selected owner UI plans include formerly missed cases and exclude unrelated owners',()=>{
     const env={...process.env};delete env.NODE_TEST_CONTEXT;
     for(const [owner,file,expected] of [
-        ['automatic-deletion-requests','web-ui','finished-viewer lists'],
+        ['deletion-queue','web-ui','finished-viewer lists'],
         ['notifications','web-ui','Opening the catalog before initial settings'],
         ['private-syncplay','ui-safety-followup','SyncPlay nested dialogs']
     ]){
@@ -52,7 +53,7 @@ test('selected owner UI plans include formerly missed cases and exclude unrelate
         const result=spawnSync(process.execPath,['--test','--test-reporter=spec','--test-name-pattern=^'+owner+': ',path],{env,encoding:'utf8',timeout:30000});
         assert.equal(result.status,0,result.stdout+result.stderr);assert(result.stdout.includes(expected),result.stdout+result.stderr);
         // The spec reporter prints only executed tests, not skipped foreign owners.
-        assert(!/✔ (?:account-hub|discord-bridge|deletion-queue):/.test(result.stdout));
+        for(const foreign of ['account-hub','discord-bridge','deletion-queue'].filter(x=>x!==owner))assert(!result.stdout.includes('✔ '+foreign+':'));
     }
 });
 test('PowerShell runner executes the shared plan instead of maintaining a second suite registry',async()=>{

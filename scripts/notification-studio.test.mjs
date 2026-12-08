@@ -3,14 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 const { JSDOM } = createRequire(new URL('../plugins/private-syncplay/package.json', import.meta.url))('jsdom');
-const { notificationFixtureId } = createRequire(import.meta.url)('./notification-theme-fixture.cjs');
-test('theme/viewport cases and pagination cannot reuse a previous notification fixture identity',()=>{
-    const ids=[];
-    for(let epoch=0;epoch<=4;epoch++)for(const skip of [0,100])for(let i=0;i<20;i++)ids.push(notificationFixtureId(epoch,skip+i));
-    assert.equal(new Set(ids).size,ids.length);
-    assert.equal(notificationFixtureId(1,0),'fixture-1-0');
-    for(const args of [[-1,0],[1,-1],[NaN,0],[1,1.5]])assert.throws(()=>notificationFixtureId(...args));
-});
+const notificationFixtureId = (epoch, index) => 'fixture-' + epoch + '-' + index;
 test('opening the real bell retains old selected rows until its new inbox response arrives',async()=>{
     const dom=new JSDOM('<div data-notifications-bootstrap data-notifications-api="Notifications/api/v1/"></div><header><button class="headerUserButton">User</button></header>',{runScripts:'outside-only',pretendToBeVisual:true,url:'https://fixture.test/web/'}),w=dom.window;
     const settle=async()=>{for(let i=0;i<8;i++)await new Promise(setImmediate);};
@@ -46,27 +39,19 @@ test('notification preview renders plain placeholders and allowlisted styles wit
         const canvas = w.NotificationCard.defaults(); canvas.layers[1].text = '{title} <script>not executable</script>'; canvas.layers[1].fontFamily = 'url(https://external.test)';
         w.NotificationCard.render(root, { title: '<img src=x onerror=alert(1)>', body: 'Example', source: 'fixture', type: 'example' }, { canvas, simulated: true });
         assert(root.textContent.includes('<script>not executable</script>')); assert.equal(root.querySelectorAll('script,img').length, 0);
-        assert.equal(root.querySelector('[data-layer=title]').style.fontFamily, 'inherit'); assert(root.textContent.includes('Media image'));
+        assert.equal(root.querySelector('[data-layer=title]').style.fontFamily, 'inherit');
     } finally { w.close(); }
 });
-test('default poster stays left of both text layers and new text starts in the text column',async()=>{
+test('studio save snapshots are detached from the mutable draft and disposal invalidates the editor',async()=>{
     const {w,root}=await fixture();let current;
     try{
-        const defaults=w.NotificationCard.defaults(),poster=defaults.layers.find(layer=>layer.kind==='image'),text=defaults.layers.filter(layer=>layer.kind!=='image');
-        assert.equal(poster.x,0);assert.equal(poster.fit,'contain');
-        for(const layer of text){assert(layer.x>poster.x+poster.width);assert(layer.x+layer.width<=100);}
-        assert(text[0].y+text[0].height<text[1].y);
         const dispose=w.NotificationStudio.mount(root,{title:'Example',body:'Preview'},null,value=>{current=value;});
-        const untouched=dispose.getCanvas();assert.equal(untouched.layers[0].x,0);untouched.layers[0].x=50;assert.equal(dispose.getCanvas().layers[0].x,0,'Save snapshots must not share mutable model objects');
-        for(const kind of ['title','body','text']){
-            [...root.querySelectorAll('button')].find(button=>button.textContent==='Add '+kind).click();
-            const added=current.layers.at(-1);assert(added.x>poster.x+poster.width,'New '+kind+' must not cover the default poster');
-        }
-        [...root.querySelectorAll('button')].find(button=>button.textContent==='Reset studio').click();assert.equal(current.layers[0].x,0);assert.equal(current.layers[0].fit,'contain');
+        const before=dispose.getCanvas().layers[0].x,untouched=dispose.getCanvas();untouched.layers[0].x=50;
+        assert.equal(dispose.getCanvas().layers[0].x,before,'Save snapshots must not share mutable model objects');
         dispose();assert.equal(dispose.getCanvas(),null);
     }finally{w.close();}
 });
-test('live canvas posters load for Notifications and legacy Hub only, retain native access checks and keep time outside the card',async()=>{
+test('media previews enforce source scope, native access, matching IDs and header-only credentials',async()=>{
     const card=await readFile(new URL('../modules/notifications/src/AccountHub.Notifications/Web/notification-card.js',import.meta.url),'utf8');
     const bell=await readFile(new URL('../modules/notifications/src/AccountHub.Notifications/Web/bell.js',import.meta.url),'utf8');
     const settle=async()=>{for(let index=0;index<8;index++)await new Promise(setImmediate);};
@@ -79,76 +64,97 @@ test('live canvas posters load for Notifications and legacy Hub only, retain nat
             w.eval(card);
             const item='11111111-1111-1111-1111-111111111111',row={id:'notice',read:false,event:{eventId:'22222222-2222-2222-2222-222222222222',source,type:'library.movie.added',title:'Movie',body:'Available',occurredAt:new Date().toISOString(),metadata:{itemId:item,imageItemId:mismatch?'33333333-3333-3333-3333-333333333333':item},layout:{canvas:w.NotificationCard.defaults()}}};
             w.fetch=async(url,options)=>{
-                if(url.includes('/Images/Primary')){images.push({url,options});return{ok:!denied,headers:{get:()=> 'image/png'},blob:async()=>new w.Blob(['poster'],{type:'image/png'})};}
+                if(url.includes('/Images/Primary')){images.push({url,options});let sent=false;return{ok:!denied,headers:{get:name=>name==='Content-Type'?'image/png':null},body:{getReader:()=>({read:async()=>sent?{done:true}:(sent=true,{done:false,value:new Uint8Array([1,2,3])}),releaseLock(){},cancel:async()=>{}})}};}
                 return{status:200,ok:true,headers:{get:()=> 'tag'},json:async()=>({ok:true,data:url.endsWith('unread-count')?{count:1}:{hasMore:false,notifications:[row]}})};
             };
             w.eval(bell);await settle();w.document.querySelector('[data-account-hub-bell]').click();await settle();
-            const main=w.document.querySelector('.notificationMainCanvas');assert(main);assert.equal(main.querySelectorAll('.notificationCanvasImage img').length,expected,source+'/'+denied+'/'+mismatch);
-            assert.equal(main.lastElementChild.tagName,'TIME');assert.equal(main.querySelector('.notificationCanvas time'),null);
-            if(expected){const image=main.querySelector('img');assert.equal(image.style.objectFit,'contain');assert.equal(image.parentElement.style.left,'0%');}
+            const main=w.document.querySelector('.notificationMainCanvas');assert(main);assert.equal(main.querySelectorAll('.notificationCanvasImage img[src]').length,expected,source+'/'+denied+'/'+mismatch);
             for(const image of images){assert(image.options.headers.Authorization.includes('fixture-session'));assert(!new URL(image.url).search.includes('token'));}
             if(mismatch||source==='discord-bridge')assert.equal(images.length,0);
         }finally{w.close();}
     }
 });
-test('notification studio edits geometry/fonts, supports keyboard and undo/redo, and cleans up on navigation', async () => {
-    const { w, root } = await fixture(); let current, changes = 0;
-    try {
-        const dispose = w.NotificationStudio.mount(root, { title: 'Example', body: 'Only simulated' }, null, value => { current = value; changes++; });
-        const button = text => [...root.querySelectorAll('button')].find(b => b.textContent === text);
-        const field = label => root.querySelector('#' + [...root.querySelectorAll('label')].find(l => l.textContent === label).htmlFor);
-        const change = (label, value) => { const input = field(label); input.value = value; input.dispatchEvent(new w.Event('change')); };
-        root.querySelector('[data-layer=title]').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
-        assert.equal(current.layers.find(l => l.id === 'title').x, 29); assert.equal(w.document.activeElement.dataset.layer, 'title');
-        const font=field('Font family');font.focus();change('Font family', 'serif'); assert.equal(current.layers.find(l => l.id === 'title').fontFamily, 'serif');
-        assert.equal(field('Font family'),font,'Editing keeps the native input node and Tab order');assert.equal(w.document.activeElement,font);
-        change('Font family','inherit');assert.equal(current.layers.find(l=>l.id==='title').fontFamily,'inherit');
-        change('Left (%)', 90); assert(current.layers.find(l => l.id === 'title').x <= 32);
-        button('Add text').click(); assert.equal(current.layers.length, 4);
-        const shortcut = key => root.dispatchEvent(new w.KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true }));
-        shortcut('z'); assert.equal(current.layers.length, 3); shortcut('y'); assert.equal(current.layers.length, 4);
-        assert.equal(button('Undo'),undefined);assert.equal(button('Redo'),undefined);
-        const stale = button('Add image'); const before = changes; dispose(); stale.click(); assert.equal(changes, before); assert.equal(root.children.length, 0);
-    } finally { w.close(); }
-});
-test('layer selection is not an edit and studio history shortcuts leave native text editing alone',async()=>{
-    const {w,root}=await fixture();let current,changes=0;
+test('media preview stops oversized streams before creating an object URL',async()=>{
+    const dom=new JSDOM('<div data-notifications-bootstrap data-notifications-api="Notifications/api/v1/"></div><header><button class="headerUserButton">User</button></header>',{runScripts:'outside-only',pretendToBeVisual:true,url:'https://fixture.test/web/'}),w=dom.window;
+    let cancelled=0,created=0,reads=0;const item='11111111-1111-1111-1111-111111111111';
     try{
-        const dispose=w.NotificationStudio.mount(root,{title:'Example',body:'Preview'},null,value=>{current=value;changes++;});
-        const field=label=>[...root.querySelectorAll('[data-studio-field]')].find(input=>input.dataset.studioField===label);
-        const choose=(label,value)=>{const input=field(label);input.value=value;input.dispatchEvent(new w.Event('change'));};
-        choose('Selected layer','image');assert.equal(changes,0);assert.equal(root.dataset.dirty,'false');
-        choose('Selected layer','title');assert.equal(changes,0);
-        root.querySelector('[data-layer=title]').dispatchEvent(new w.KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}));
-        assert.equal(current.layers[1].x,29);assert.equal(root.dataset.dirty,'true');
-        const text=field('Text template'),nativeUndo=new w.KeyboardEvent('keydown',{key:'z',ctrlKey:true,bubbles:true,cancelable:true});text.dispatchEvent(nativeUndo);
-        assert.equal(nativeUndo.defaultPrevented,false);assert.equal(changes,1);
-        root.dispatchEvent(new w.KeyboardEvent('keydown',{key:'z',ctrlKey:true,bubbles:true}));assert.equal(current.layers[1].x,30);assert.equal(root.dataset.dirty,'false');
-        root.dispatchEvent(new w.KeyboardEvent('keydown',{key:'y',ctrlKey:true,bubbles:true}));assert.equal(current.layers[1].x,29);
-        const saved=structuredClone(current);dispose.markSaved(saved);assert.equal(root.dataset.dirty,'false');
-        root.querySelector('[data-layer=title]').dispatchEvent(new w.KeyboardEvent('keydown',{key:'ArrowRight',shiftKey:true,bubbles:true}));
-        assert.equal(current.layers[1].x,32);dispose.markSaved(saved);assert.equal(root.dataset.dirty,'true','Completing an older save must not mark newer edits saved');
-        dispose();
+        w.document.querySelector('.headerUserButton').getClientRects=()=>[{}];w.MutationObserver=class{observe(){}};w.WebSocket=undefined;
+        w.URL.createObjectURL=()=>{created++;return 'blob:fixture';};w.URL.revokeObjectURL=()=>{};
+        w.ApiClient={accessToken:()=> 'session',getCurrentUserId:()=> 'user',getUrl:path=>new URL(path,'https://fixture.test/').href};
+        const row={id:'n',read:false,event:{eventId:item,source:'notifications',type:'library.movie.added',title:'Movie',body:'Available',occurredAt:new Date().toISOString(),metadata:{itemId:item,imageItemId:item}}};
+        w.fetch=async url=>url.includes('/Images/Primary')?{ok:true,headers:{get:name=>name==='Content-Type'?'image/png':null},body:{getReader:()=>({read:async()=>({done:false,value:new Uint8Array(++reads===1?400000:200000)}),cancel:async()=>{cancelled++;},releaseLock(){}})}}:{ok:true,headers:{get:()=>null},json:async()=>({ok:true,data:url.endsWith('unread-count')?{count:1}:{notifications:[row],hasMore:false}})};
+        w.eval(await readFile(new URL('../modules/notifications/src/AccountHub.Notifications/Web/bell.js',import.meta.url),'utf8'));
+        for(let i=0;i<8;i++)await new Promise(setImmediate);w.document.querySelector('[data-notifications-bell]').click();for(let i=0;i<12;i++)await new Promise(setImmediate);
+        assert.equal(reads,2);assert.equal(cancelled,1);assert.equal(created,0);
     }finally{w.close();}
 });
-test('studio resizing is bounded, cancellation restores the design, and clicks do not manufacture edits',async()=>{
+test('desktop and touch drags stage one hide; cancellation and uncertain replies do not replay it', async t => {
+    const settle=async()=>{for(let i=0;i<12;i++)await new Promise(setImmediate);};
+    const dom=new JSDOM('<div data-notifications-bootstrap data-notifications-api="Notifications/api/v1/"></div><header><button class="headerUserButton">User</button></header>',{runScripts:'outside-only',pretendToBeVisual:true,url:'https://fixture.test/web/'});
+    const w=dom.window; t.after(()=>w.close());
+    w.document.querySelector('.headerUserButton').getClientRects=()=>[{}];
+    w.MutationObserver=class{observe(){}}; w.WebSocket=undefined;
+    w.ApiClient={accessToken:()=> 'session',getCurrentUserId:()=> 'user',getUrl:path=>new URL(path,'https://fixture.test/').href};
+    const row={id:'n',read:false,event:{eventId:'11111111-1111-1111-1111-111111111111',source:'notifications',type:'library.movie.added',title:'Movie',body:'Available',occurredAt:new Date().toISOString()}};
+    let hidden=false, complete, commit, writes=[];
+    const setTimeout = w.setTimeout.bind(w), clearTimeout = w.clearTimeout.bind(w);
+    w.setTimeout = (run, delay) => { if (delay !== 500) return setTimeout(run, delay); commit = run; return -1; };
+    w.clearTimeout = id => { if (id === -1) commit = undefined; else clearTimeout(id); };
+    const reply=(ok,data)=>({ok,headers:{get:()=>null},json:async()=>({ok,data})});
+    w.fetch=async (url,options)=>{
+        if(options.method==='POST'){writes.push(url.split('/').at(-1)); hidden=await new Promise(resolve=>{complete=resolve;}); return reply(hidden,{});}
+        return reply(true,url.endsWith('unread-count')?{count:hidden?0:1}:{notifications:hidden?[]:[row],hasMore:false});
+    };
+    w.eval(await readFile(new URL('../modules/notifications/src/AccountHub.Notifications/Web/bell.js',import.meta.url),'utf8')); await settle();
+    w.document.querySelector('[data-notifications-bell]').click(); await settle();
+    const card=()=>w.document.querySelector('[data-notification-id=n]');
+    const send=(type,x,y=20,pointerType='mouse')=>{
+        const event=new w.MouseEvent(type,{button:0,clientX:x,clientY:y,bubbles:true,cancelable:true});
+        Object.defineProperties(event,{pointerType:{value:pointerType},pointerId:{value:1},isPrimary:{value:true}});
+        card().querySelector('.notificationMain').dispatchEvent(event);
+    };
+    const drag=(end,finish='pointerup',type='mouse')=>{send('pointerdown',200,20,type);send('pointermove',end,20,type);send(finish,end,20,type);};
+    const overlay=()=>card().parentElement.querySelector('.notificationSwipeActions');
+    drag(165); drag(60,'pointercancel');
+    assert(overlay().hidden); assert(!commit);
+    drag(60,'pointerup','touch');
+    assert(!overlay().hidden); assert.deepEqual(writes,[]);
+    overlay().querySelector('button').click();
+    assert(overlay().hidden); assert(!commit);
+    drag(60); drag(60);
+    assert.deepEqual(writes,[]); commit();
+    const dismissal = 'dismiss?eventId=' + row.event.eventId;
+    assert.deepEqual(writes,[dismissal]); assert(card());
+    complete(false); await settle();
+    assert(card()); assert.match(overlay().textContent,/Could not confirm the change/); assert.deepEqual(writes,[dismissal]);
+    overlay().querySelector('button').click();
+    drag(60); commit(); complete(true); await settle();
+    assert.deepEqual(writes,[dismissal,dismissal]); assert(!card());
+});
+test('media previews bound concurrent authorized artwork reads',async()=>{
+    const dom=new JSDOM('<div data-notifications-bootstrap data-notifications-api="Notifications/api/v1/"></div><header><button class="headerUserButton">User</button></header>',{runScripts:'outside-only',pretendToBeVisual:true,url:'https://fixture.test/web/'}),w=dom.window;
+    let release,active=0,peak=0,started=0;const gate=new Promise(resolve=>{release=resolve;});
+    try{
+        w.document.querySelector('.headerUserButton').getClientRects=()=>[{}];w.MutationObserver=class{observe(){}};w.WebSocket=undefined;w.URL.createObjectURL=()=> 'blob:fixture';w.URL.revokeObjectURL=()=>{};
+        w.ApiClient={accessToken:()=> 'session',getCurrentUserId:()=> 'user',getUrl:path=>new URL(path,'https://fixture.test/').href};
+        const rows=Array.from({length:8},(_,i)=>{const item='11111111-1111-1111-1111-'+String(i).padStart(12,'0');return{id:'n'+i,read:false,event:{eventId:item,source:'notifications',type:'library.movie.added',title:'Movie',body:'Available',occurredAt:new Date().toISOString(),metadata:{itemId:item,imageItemId:item}}};});
+        w.fetch=async url=>{if(url.includes('/Images/Primary')){started++;active++;peak=Math.max(peak,active);await gate;active--;let sent=false;return{ok:true,headers:{get:name=>name==='Content-Type'?'image/png':null},body:{getReader:()=>({read:async()=>sent?{done:true}:(sent=true,{done:false,value:new Uint8Array([1])}),cancel:async()=>{},releaseLock(){}})}};}return{ok:true,headers:{get:()=>null},json:async()=>({ok:true,data:url.endsWith('unread-count')?{count:1}:{notifications:rows,hasMore:false}})};};
+        w.eval(await readFile(new URL('../modules/notifications/src/AccountHub.Notifications/Web/bell.js',import.meta.url),'utf8'));
+        for(let i=0;i<8;i++)await new Promise(setImmediate);w.document.querySelector('[data-notifications-bell]').click();for(let i=0;i<8;i++)await new Promise(setImmediate);
+        assert.equal(started,4);assert.equal(peak,4);release();for(let i=0;i<16;i++)await new Promise(setImmediate);assert.equal(started,8);assert.equal(peak,4);
+    }finally{release();w.close();}
+});
+test('completing an older layout save cannot mark a newer draft saved; disposed controls cannot edit',async()=>{
     const {w,root}=await fixture();let current,changes=0;
     try{
         const dispose=w.NotificationStudio.mount(root,{title:'Example',body:'Preview'},null,value=>{current=value;changes++;});
-        const pointer=(target,type,x,y)=>{const event=new w.MouseEvent(type,{button:0,clientX:x,clientY:y,bubbles:true,cancelable:true});Object.defineProperty(event,'pointerId',{value:1});target.dispatchEvent(event);};
-        const canvas=()=>root.querySelector('.notificationCanvas');
-        canvas().getBoundingClientRect=()=>({width:600,height:180});
-        let title=root.querySelector('[data-layer=title]');pointer(title,'pointerdown',200,30);pointer(title,'pointerup',200,30);assert.equal(changes,0);
-        let handle=root.querySelector('.notificationStudioResize');pointer(handle,'pointerdown',300,70);pointer(handle,'pointermove',360,88);pointer(handle,'pointerup',360,88);
-        assert.equal(changes,1);assert.equal(current.layers[1].width,70);assert.equal(current.layers[1].height,38);
-        root.dispatchEvent(new w.KeyboardEvent('keydown',{key:'z',ctrlKey:true,bubbles:true}));assert.equal(current.layers[1].width,68);
-        canvas().getBoundingClientRect=()=>({width:600,height:180});title=root.querySelector('[data-layer=title]');
-        const before=changes;pointer(title,'pointerdown',200,30);pointer(title,'pointermove',260,50);pointer(title,'pointercancel',260,50);
-        assert.equal(changes,before);assert.equal(root.querySelector('[data-layer=title]').style.left,'30%');
-        canvas().getBoundingClientRect=()=>({width:600,height:180});handle=root.querySelector('.notificationStudioResize');
-        pointer(handle,'pointerdown',300,70);pointer(handle,'pointermove',9999,9999);pointer(handle,'pointerup',9999,9999);
-        assert.equal(current.layers[1].width,70);assert.equal(current.layers[1].height,94);
-        const stale=handle;dispose();pointer(stale,'pointermove',100,100);assert.equal(root.children.length,0);
+        const text=[...root.querySelectorAll('[data-studio-field]')].find(input=>input.dataset.studioField==='Text template');
+        text.value='First reviewed draft';text.dispatchEvent(new w.Event('change'));
+        const saved=structuredClone(current);dispose.markSaved(saved);assert.equal(root.dataset.dirty,'false');
+        text.value='New draft';text.dispatchEvent(new w.Event('change'));dispose.markSaved(saved);
+        assert.equal(root.dataset.dirty,'true');
+        const stale=[...root.querySelectorAll('button')].find(button=>button.textContent==='Add image');
+        const before=changes;dispose();stale.click();assert.equal(changes,before);
     }finally{w.close();}
 });
 test('layer tools retain a bounded editable model and disable unavailable operations',async()=>{

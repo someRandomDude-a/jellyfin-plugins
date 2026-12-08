@@ -9,33 +9,34 @@ No Account Hub installation is required for the standalone inbox. Discord delive
 requires Bridge; verified personal-DM links also require Hub. Use a package matching
 the server ABI; latest-only test/release gates do not certify arbitrary package skew.
 
-## Overview
+## First steps
 
-Independent notification inbox, user preferences, server delivery settings and shared producer API.
+1. Select **Send test notification** and open the Jellyfin notification bell.
+2. Open the bell's **Settings** to choose which notices you receive.
+3. To notify members of new movies or episodes, enable **Library events** and
+   select the libraries to include. Members receive notices only for titles they
+   can access and library categories they enabled.
+4. To customize a card, open **Notification types**, choose a plugin and
+   notification type, then open **Notification Studio**. Examples are never sent.
+5. To set up Discord or webhook delivery, use **Delivery routes**. Check
+   **Diagnostics → Delivery history** if a notification does not arrive.
 
-The plugin owns one Web bell, `/Notifications/api/v1/notifications`, its own native administrator page, storage and delivery worker. Other suite plugins use the framework-only producer client; notification traffic prefers `Notifications.Api.1` even if Hub is unavailable. Hub's old API remains a compatibility adapter to the shared service when both plugins are installed, not another notification worker or bell.
-
-Notifications is also the sole native library-event observer. Its standalone
-**Library events** settings select future movie/episode additions and libraries;
-Hub is not required. Each registered type offers simulated examples, administrator
-defaults and a safe **Notification Studio** for text/image/font layouts. Previews
-never send; personal choices and mandatory critical alerts retain precedence.
-The responsive designer separates canvas, layers and a compact native inspector.
-Drag to move, use the corner to resize, and use **Ctrl+Z / Ctrl+Y** for undo/redo.
-Selection alone never changes the saved design; geometry and save revisions remain
-validated. Text fields keep native editing behavior and Tab order.
-See [library setup](../../docs/library-notifications.md) and
-[studio/defaults](../../docs/notification-channels.md#administrator-defaults-and-notification-studio).
+See [library setup](../../docs/main/notifications.md#future-library-additions) and
+[notification defaults and layouts](../../docs/main/notifications.md#administrator-defaults-and-layouts).
 
 ## Upgrade and migration
 
 Back up plugin data and stop Jellyfin before updating. Update the suite consumers together for this initial extraction: the shared API/backend assemblies now have stable identities independent of individual plugin release versions. Future plugin versions retain those shared identities. Install Notifications and restart; never copy mixed old/new dependency DLLs into an installed plugin directory.
 
-The one-time migration moves only the old `nh_*` notification tables out of `AccountHub/account-hub.db` into `Notifications/notifications.db`. Inbox IDs/read/dismiss state, preferences, event deduplication, producer credentials, pending delivery/receipt state and server routes are preserved. Protected routes/settings are decrypted with the original keys and re-encrypted with Notifications' own key ring. No Hub keys are copied. Hub's unrelated tables and keys remain intact.
+The one-time migration moves the owned `nh_*` tables and reviewed optional `notification_*` registry/layout/default/grouping tables out of `AccountHub/account-hub.db` into `Notifications/notifications.db`. Inbox IDs/read/dismiss state, preferences, event deduplication, producer credentials, delivery/receipt evidence, saved layouts/defaults/grouping and server routes are preserved. Protected routes/settings are decrypted with the original keys and re-encrypted with Notifications' own key ring. No Hub keys are copied. Hub's unrelated tables and keys remain intact. Unknown or incomplete settings table shapes are rejected, not guessed or reset.
 
 The migration uses a locked staging database, a source snapshot, integrity/schema/column checks, durable checkpoints and atomic destination cutover. After validation it checks that the source did not change, retires only the old notification tables transactionally and seals the completed destination. A tiny source tombstone prevents an old host from silently recreating an empty notification store. Completed startup uses only Notifications' database and keys; it does not read the legacy database. Temporary migration files and the old storage-binding file are removed.
 
-Interrupted staging, cutover and source-retirement phases resume to the same stable completed state. Missing keys/databases, unknown schemas or changed source data fail closed; they are never repaired by resetting history. Restore the original consistent backup and restart if migration cannot be validated. No Jellyfin native schema/index is changed.
+Supported staging, cutover and source-retirement checkpoints resume to the same stable completed state. Missing keys/databases, unknown schemas or changed source data fail closed; they are never repaired by resetting history. An older checkpoint that omitted saved settings cannot prove their snapshot and needs separate recovery review. Already-completed older extractions do not automatically detect or merge stranded source settings. Preserve both stopped storage/key/checkpoint sets; do not edit markers or restore old claims to authorize repeating a delivery. See [storage recovery](../../docs/main/plugin-storage-recovery.md#notifications-extraction-and-held-deliveries). No Jellyfin native schema/index is changed.
+
+The schema **1 → 2** upgrade preserves IDs, snapshots, attempt evidence and terminal
+timestamps. Jobs with evidence of an uncertain attempt are held; untouched pending
+jobs remain eligible. Migration does not resend held jobs.
 
 Library intake migration separately reads retained Hub/Bridge library tables
 without deleting them. It preserves event IDs, terminal/uncertain send states and
@@ -49,13 +50,13 @@ Hub/Bridge observers are retired before the new Notifications observer starts.
 
 ## Optional Web Push and live updates
 
-Administrators turn on **Allow browser notifications** and can configure **Enable on devices by default**; both save automatically. Server address and keys are handled automatically using Jellyfin's public/smart URL or the client's current host, with no advanced setup fields. The bell's **Notifications on this device** switch lets users opt in or out on HTTPS (or localhost). The global default respects saved opt-outs and browser permission; blocked permissions show unblocking instructions. Pushes contain only fixed generic text, never media details, user identities or action capabilities. Device subscriptions and VAPID private keys are protected; disabling removes subscriptions/jobs. The plugin's narrow service-worker scope does not replace Jellyfin's native worker. See [setup, supported services and limitations](../../docs/web-push.md).
+Administrators enable **Allow device push** and optionally **Enable push on permitted devices by default**. Devices enroll through bell Settings on HTTPS/localhost, respecting opt-out and browser permission. See [setup, privacy and limitations](../../docs/main/notifications.md#browser-web-push).
 
 Open pages also receive content-free socket invalidations using short-lived single-use grants, with native reauthentication and polling fallback. Native session tokens never appear in socket URLs. Actual browser-vendor-to-device Push delivery remains subject to OS/browser support and has not been physically certified by the local fixtures.
 
-Notification layouts can optionally archive after the first server-recorded view (`ExpireAfterViewHours`, 1–8760). Repeated views do not renew the clock; History retains archived rows without executable commands. Library additions support All additions, Requested, Watchlisted and Favorited categories and native-authorized cached thumbnails; private interest/requester audiences are never forwarded to shared Discord channels.
+Notification layouts can optionally archive after the first server-recorded view (`ExpireAfterViewHours`, 1–8760). Repeated views do not renew the clock; History retains archived rows without executable commands. Library additions require explicitly enabled Requested, Watchlisted or Favorited children under Library updates, with the master also enabled; no selected children means no delivery. Historical All additions preferences remain stored but do not authorize delivery. Native-authorized cached thumbnails are supported; private interest/requester audiences are never forwarded to shared Discord channels.
 
-Every signed-in user has personal Android-style category switches and inherited **Important, Alerting, Silent and Low** choices. Muted notices are retained in **Blocked** (default 500/user within the history period, configurable 0–1000), and can become visible after preferences change without replaying external delivery or popups. Current native permissions still apply. Mobile swipes and desktop drags reveal ordinary read/hide actions; a deliberate right gesture on an eligible Deletion Queue consent request submits Allow and dismisses only after success. Native approvals, revision checks and delays remain authoritative. See [categories, gestures and blocked history](../../docs/notification-channels.md).
+Personal category switches and delivery modes apply only to the signed-in account. Eligible muted history can return without replaying delivery; native permissions still apply. Removal consent gestures use current domain revisions/snapshots and never bypass approval/delay. See [categories, gestures and blocked history](../../docs/main/notifications.md).
 
 ## Compact inbox and producer presentation
 
@@ -97,17 +98,24 @@ services.RegisterNotificationTypes(new NotificationRegistration("example-plugin"
 
 Registering describes the producer's triggers; it does not execute code, create arbitrary timers or subscribe to Jellyfin events automatically. The producer still owns when its domain event fires. Publish a `NotificationEvent` with the matching source/type through `NotificationsClient.PublishAsync` (or `PublishRequiredAsync` when an acknowledged result is required). Dynamic registration is also available through `RegisterAsync`. Registration uses only framework JSON/delegates across plugin load contexts. New plugin sources need no hard-coded Notifications change. Existing legacy publication remains compatible when no type catalog exists; registered sources must use declared types and actions.
 
+For Push clicks, an internal producer can set `PushNavigation = "link"` on a type
+and provide each event's validated `Link` (for example the native media-details
+route). Omitting it opens and highlights the notification in the inbox. This is
+producer registration, not an administrator preference; current recipient/source
+access is rechecked before navigation. See the [producer contract](../../docs/main/notification-producer-api.md#push-click-destinations-internal-plugin-registration-only).
+
 Recipient rules are `explicit-users` (producer supplies exact native user IDs), `administrators` (empty audience; Notifications resolves current administrators), or `event` (a compatibility type may support either, with normal producer scopes still enforced). A definition cannot turn a user event into an administrator event or vice versa. Private user content is not automatically copied to administrators. Use a separately declared sanitized administrator alert instead. Discord Bridge now reports sanitized connection/command-registration failures this way, with throttling and daily/configuration deduplication.
 
 For domain-specific permissions, register `RegisterNotificationAccess(source, factory)`. The returned framework delegate receives `(nativeUserId, eventJson, cancellationToken)` and must check live domain/native visibility. Do not trust a client-supplied username, title or role. Deletion Queue implements this for removal request notices. Normal authorization, current administrator checks and native library notification checks remain authoritative.
 
-Administrators can review registered triggers/recipients/actions and override density, summary length and detail expansion under **Notifications → Registered notification types**. Overrides are persisted in Notifications' own database with revision checks, survive producer re-registration/restarts, and do not alter recipient policy or grant permissions. Removed type overrides are retired. Shared delivery settings separately select administrator Discord/webhook routing.
+Administrators use **Notifications → Notification types** to edit defaults and
+layouts. These settings do not grant access to more recipients or change their
+permissions. Configure administrator Discord or webhook routing under **Delivery routes**.
 
 The menu groups effective High-importance notices under **Important**, other recent notices under **Other**, and notices at least seven days old under **Older**. Exact localized timestamps appear on hover/accessibility labels alongside relative time. Primary notification links open the source; registered actions remain inline, with Hide/read/source-mute options in the per-row menu. Noncritical administrator notices can be muted; critical alerts remain mandatory and High.
 
 ## References
 
-- [Installation and dependency matrix](../../docs/dependencies.md)
-- [Personal controls and consent gestures](../../docs/notification-channels.md)
-- [Library capture and interests](../../docs/library-notifications.md) · [Browser Push](../../docs/web-push.md)
-- [Skin/browser acceptance](../../docs/theme-acceptance.md) · [Current evidence](../../docs/review-status.md)
+- [Installation and dependency matrix](../../docs/main/dependencies.md)
+- [Preferences, consent gestures, library capture and Push](../../docs/main/notifications.md)
+- [Manual UI checklist](../../docs/dev/ui-checklist.md) · [Current evidence](../../docs/dev/review-status.md)

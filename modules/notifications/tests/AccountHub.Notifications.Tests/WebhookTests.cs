@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using AccountHub.Api;
@@ -10,6 +12,35 @@ namespace AccountHub.Notifications.Tests;
 
 public sealed class WebhookTests
 {
+    [Fact]
+    public async Task PinnedConnectionFallsBackOnlyAfterValidatingEveryAnswer()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        await Assert.ThrowsAsync<NotificationException>(() => WebhookSender.ConnectPinnedAsync(
+            [IPAddress.Loopback, IPAddress.Parse("169.254.169.254")], port, true, deadline.Token));
+        Assert.False(listener.Pending());
+
+        using var connection = await WebhookSender.ConnectPinnedAsync(
+            [IPAddress.Parse("127.0.0.2"), IPAddress.Loopback], port, true, deadline.Token);
+        using var accepted = await listener.AcceptTcpClientAsync(deadline.Token);
+        Assert.True(accepted.Connected);
+    }
+
+    [Fact]public async Task QueuedWebhookUsesRotatedSecretAndEquivalentCurrentRoute(){
+        var f=new Fixture();var builder=WebApplication.CreateBuilder();builder.WebHost.UseUrls("http://127.0.0.1:0");await using var app=builder.Build();
+        string? receivedBody=null,signature=null,stamp=null;
+        app.MapPost("/hook",async(HttpContext c)=>{using var reader=new StreamReader(c.Request.Body);receivedBody=await reader.ReadToEndAsync();signature=c.Request.Headers["X-AccountHub-Signature"];stamp=c.Request.Headers["X-AccountHub-Timestamp"];c.Response.StatusCode=204;});await app.StartAsync();
+        var route=new Route("web","*","*","webhook",app.Urls.Single()+"/hook",AllowHttp:true,AllowPrivate:true,Secret:new('a',32));
+        f.Store.SaveSettings(new(0,[route]));await f.Publish(f.Event(true));var claim=f.Store.Claim()!;
+        var current=route with{Source="deletion-queue",Type="proposal.*",Secret=new('b',32)};f.Store.SaveSettings(new(1,[current]));
+        var worker=new DeliveryWorker(f.Store,f.Service,f.Host,f.Bot,new(f.Clock),f.Clock,Microsoft.Extensions.Logging.Abstractions.NullLogger<DeliveryWorker>.Instance);
+        Assert.True((await worker.DeliverAsync(claim,default)).Delivered);Assert.Equal(claim.Body,receivedBody);
+        Assert.Equal("sha256="+Convert.ToHexStringLower(HMACSHA256.HashData(Encoding.UTF8.GetBytes(current.Secret!),Encoding.UTF8.GetBytes(stamp+"."+claim.Body))),signature);
+    }
     [Fact]
     public async Task Real_loopback_transport_signs_exact_bytes_and_reuses_ID_and_body_with_new_timestamp()
     {
@@ -46,7 +77,8 @@ public sealed class WebhookTests
     [InlineData(302, false)]
     [InlineData(400, false)]
     [InlineData(403, false)]
-    [InlineData(500, true)]
+    [InlineData(429, true)]
+    [InlineData(500, false)]
     public async Task Redirects_are_not_followed_and_status_policy_is_enforced(int status, bool retry)
     {
         var f = new Fixture(); var builder = WebApplication.CreateBuilder(); builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -58,6 +90,7 @@ public sealed class WebhookTests
         var delivery = new Delivery(Guid.NewGuid(), f.Host.Bob, true, f.Event(true), route, 1, "lease", "{}", null);
         var result = await new WebhookSender(f.Clock).SendAsync(delivery, default);
         Assert.False(result.Delivered); Assert.Equal(retry, result.Retryable); Assert.False(escaped);
+        if(status>=500) Assert.Equal("delivery_uncertain",result.Error);
     }
     [Fact]
     public async Task Unknown_schema_is_unavailable_without_startup_failure_or_migration_changes()
@@ -65,7 +98,7 @@ public sealed class WebhookTests
         var f = new Fixture();
         using (var db = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + f.Options.DatabasePath))
         {
-            db.Open(); using var command = db.CreateCommand(); command.CommandText = "UPDATE nh_schema SET version=2"; command.ExecuteNonQuery();
+            db.Open(); using var command = db.CreateCommand(); command.CommandText = "UPDATE nh_schema SET version=999"; command.ExecuteNonQuery();
         }
         var store = new NotificationStore(f.Options, f.Protection, f.Clock); Assert.False(store.Ready);
         var service = new NotificationService(store, f.Host, f.Options);

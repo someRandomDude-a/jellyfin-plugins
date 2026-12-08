@@ -5,7 +5,7 @@
 This directory supports retained component catalog/publisher tests. It is not the
 current monorepo's installation feed or release procedure. Use the root
 [combined architecture catalogs](../../../README.md#installation-and-upgrades) and
-[independent/suite release engines](../../../docs/independent-plugin-releases.md).
+[independent/suite release engines](../../../docs/dev/independent-plugin-releases.md).
 Do not register a GitHub HTML page or runtime ZIP as a Jellyfin repository URL.
 
 ## Preserved catalog invariants
@@ -19,5 +19,5 @@ automatic deletion, resets consent/history or changes native identities.
 
 ## References
 
-- [Current installation](../README.md) · [Release checklist](../../../docs/github-release-checklist.md)
-- [Storage recovery](../../../docs/plugin-storage-recovery.md)
+- [Current installation](../README.md) · [Release checklist](../../../docs/dev/independent-plugin-releases.md#release-checklist)
+- [Storage recovery](../../../docs/main/plugin-storage-recovery.md)

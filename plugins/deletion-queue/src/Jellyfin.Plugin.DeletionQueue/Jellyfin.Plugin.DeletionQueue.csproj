@@ -7,6 +7,10 @@
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
   </PropertyGroup>
   <ItemGroup>
+    <!-- One runtime owner. Retain published source/storage identifiers for upgrades. -->
+    <InternalsVisibleTo Include="AutomaticDeletionRequests.Tests" />
+    <Compile Include="../../../automatic-deletion-requests/src/Jellyfin.Plugin.AutomaticDeletionRequests/*.cs"
+             Link="Automation/%(Filename)%(Extension)" />
     <Compile Include="../../../../shared/Jellyfin.NativeUi/DependencyHealth.cs" Link="DependencyHealth.cs" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Jellyfin.Controller" Version="$(PluginSdkVersion)" ExcludeAssets="runtime" />
@@ -16,6 +20,9 @@
     <ProjectReference Include="../DeletionQueue.Infrastructure/DeletionQueue.Infrastructure.csproj" />
     <ProjectReference Include="../../../../shared/AccountHub.Api/AccountHub.Api.csproj" GlobalPropertiesToRemove="Version" />
     <EmbeddedResource Include="Web/*" />
+    <EmbeddedResource Include="../../../automatic-deletion-requests/src/Jellyfin.Plugin.AutomaticDeletionRequests/Web/admin.js" LogicalName="Jellyfin.Plugin.DeletionQueue.Web.rules-engine.js" />
+    <EmbeddedResource Include="../../../automatic-deletion-requests/src/Jellyfin.Plugin.AutomaticDeletionRequests/Web/circuit.js" LogicalName="Jellyfin.Plugin.DeletionQueue.Web.rules-circuit.js" />
+    <EmbeddedResource Include="../../../automatic-deletion-requests/src/Jellyfin.Plugin.AutomaticDeletionRequests/Web/routing.js" LogicalName="Jellyfin.Plugin.DeletionQueue.Web.rules-routing.js" />
     <AssemblyAttribute Include="System.Runtime.InteropServices.GuidAttribute">
       <_Parameter1>$(PluginGuid)</_Parameter1>
     </AssemblyAttribute>

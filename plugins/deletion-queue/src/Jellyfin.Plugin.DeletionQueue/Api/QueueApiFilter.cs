@@ -10,10 +10,12 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Jellyfin.Plugin.DeletionQueue.Api;
 
-public sealed class QueueApiFilter : IAsyncResourceFilter, IAsyncActionFilter
+public sealed class QueueApiFilter(int maximumBodyBytes = 32768) : IAsyncResourceFilter, IAsyncActionFilter
 {
     private static readonly ConcurrentDictionary<string, (long Minute, int Count)> Budgets = new();
-    private static readonly SemaphoreSlim ConcurrentOperations = new(4, 4);
+    // A workspace loads several independent editors/status surfaces. Permit a
+    // normal tab-opening burst while retaining a fixed global execution bound.
+    private static readonly SemaphoreSlim ConcurrentOperations = new(16, 16);
 
     public async Task OnResourceExecutionAsync(ResourceExecutingContext context, ResourceExecutionDelegate next)
     {
@@ -30,15 +32,21 @@ public sealed class QueueApiFilter : IAsyncResourceFilter, IAsyncActionFilter
         }
         try
         {
-            if (!WithinBudget(context.HttpContext.User.FindFirst("Jellyfin-UserId")?.Value)) { context.Result = new StatusCodeResult(429); return; }
+            if (!WithinBudget(context.HttpContext.User.FindFirst("Jellyfin-UserId")?.Value)) {
+                context.HttpContext.Response.Headers["Retry-After"] = (60 - DateTimeOffset.UtcNow.ToUnixTimeSeconds() % 60).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                context.Result = new ObjectResult(new { code = "RateLimited" }) { StatusCode = 429 }; return;
+            }
             entered = await ConcurrentOperations.WaitAsync(0, context.HttpContext.RequestAborted);
-            if (!entered) { context.Result = new StatusCodeResult(429); return; }
+            if (!entered) {
+                context.Result = Failure(new QueueException("QueueBusy"), context.HttpContext.Response); return;
+            }
             if (request.Method is not ("GET" or "HEAD"))
             {
                 LiveIdentity.RequireSameOrigin(request);
                 if (request.Method == "DELETE" && request.ContentLength is null or 0 && !request.Headers.ContainsKey("Transfer-Encoding"))
                 { invokedNext = true; await next(); return; }
-                request.EnableBuffering(bufferThreshold: 32768, bufferLimit: 32769);
+                if (maximumBodyBytes is < 1024 or > 262144) throw new QueueException("InvalidRequestBudget");
+                request.EnableBuffering(bufferThreshold: 32768, bufferLimit: maximumBodyBytes + 1L);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.HttpContext.RequestAborted);
                 timeout.CancelAfter(TimeSpan.FromSeconds(5));
                 using var json = await JsonDocument.ParseAsync(request.Body, new JsonDocumentOptions { MaxDepth = 16 }, timeout.Token);
@@ -47,8 +55,9 @@ public sealed class QueueApiFilter : IAsyncResourceFilter, IAsyncActionFilter
             }
             // Existing consent/Undo/history remain reachable when a dependency
             // fails. Only new intake requires the shared notification owner.
-            if (request.Method == "POST" && (request.Path == "/DeletionQueue/proposals" ||
-                request.Path.StartsWithSegments("/DeletionQueue/targets") && request.Path.Value!.EndsWith("/preview", StringComparison.Ordinal)))
+            var path = new PathString(request.Path.Value?.TrimEnd('/'));
+            if (HttpMethods.IsPost(request.Method) && (path == "/DeletionQueue/proposals" ||
+                path.StartsWithSegments("/DeletionQueue/targets") && path.Value!.EndsWith("/preview", StringComparison.OrdinalIgnoreCase)))
             {
                 var services = context.HttpContext.RequestServices;
                 if (!await new NotificationsClient(services).ReadyForRegisteredTypesAsync(context.HttpContext.RequestAborted))
@@ -57,13 +66,13 @@ public sealed class QueueApiFilter : IAsyncResourceFilter, IAsyncActionFilter
             invokedNext = true;
             var executed = await next();
             if (executed.Exception is not null && !executed.ExceptionHandled)
-            { executed.ExceptionHandled = true; await Fail(Failure(executed.Exception)); }
+            { executed.ExceptionHandled = true; await Fail(Failure(executed.Exception, context.HttpContext.Response)); }
         }
         catch (JsonException) { await Fail(new BadRequestObjectResult(new { code = "InvalidJson" })); }
         catch (BadHttpRequestException e) { await Fail(new StatusCodeResult(e.StatusCode)); }
         catch (IOException) { await Fail(new StatusCodeResult(413)); }
         catch (OperationCanceledException) { await Fail(new StatusCodeResult(408)); }
-        catch (Exception e) { await Fail(Failure(e)); }
+        catch (Exception e) { await Fail(Failure(e, context.HttpContext.Response)); }
         finally { if (entered) ConcurrentOperations.Release(); }
     }
 
@@ -73,9 +82,9 @@ public sealed class QueueApiFilter : IAsyncResourceFilter, IAsyncActionFilter
         {
             var executed = await next();
             if (executed.Exception is not null && !executed.ExceptionHandled)
-            { executed.Result = Failure(executed.Exception); executed.ExceptionHandled = true; }
+            { executed.Result = Failure(executed.Exception, context.HttpContext.Response); executed.ExceptionHandled = true; }
         }
-        catch (Exception e) { context.Result = Failure(e); }
+        catch (Exception e) { context.Result = Failure(e, context.HttpContext.Response); }
     }
 
     private static bool UniqueProperties(JsonElement element)
@@ -102,11 +111,12 @@ public sealed class QueueApiFilter : IAsyncResourceFilter, IAsyncActionFilter
         return budget.Count <= 120;
     }
 
-    private static ObjectResult Failure(Exception e)
+    private static ObjectResult Failure(Exception e, HttpResponse response)
     {
         var code = e switch
         {
             QueueException qe => qe.Code,
+            UnauthorizedAccessException => "AccessDenied",
             IntegrityException => "IntegrityUnavailable",
             HttpRequestException or TaskCanceledException => "UpstreamUnavailable",
             _ => "OperationUnavailable"
@@ -115,10 +125,12 @@ public sealed class QueueApiFilter : IAsyncResourceFilter, IAsyncActionFilter
         {
             "NotFound" or "TargetUnavailable" => 404,
             "UserSessionRequired" => 401,
-            "AccessDenied" or "OwnerOnly" or "ProposalNotPermitted" or "OriginRejected" => 403,
+            "AccessDenied" or "OwnerOnly" or "ProposalNotPermitted" or "ConsentNotPermitted" or "OriginRejected" => 403,
             "IntegrityUnavailable" or "UpstreamUnavailable" or "OperationUnavailable" => 503,
+            "QueueBusy" => 429,
             _ => 409
         };
+        if (code == "QueueBusy" && !response.HasStarted) response.Headers["Retry-After"] = "2";
         return new ObjectResult(new { code }) { StatusCode = status };
     }
 }

@@ -50,6 +50,7 @@ public sealed record NotificationAction(string Label, string Link, string Size =
 public sealed record NotificationCommand(string Id, string Label, long Revision, string Snapshot, bool Enabled = true)
 {
     public bool Selected { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool Interactive { get; init; }
 }
 public sealed record NotificationCommandRequest(string Id, Guid CommandId, long Revision, string Snapshot);
 public sealed record AuditEvent(

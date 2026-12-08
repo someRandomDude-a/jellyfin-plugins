@@ -23,7 +23,7 @@ on:
         description: Suite or independent plugin checks
         type: choice
         default: all
-        options: [all, account-hub, discord-bridge, private-syncplay, deletion-queue, notifications, automatic-deletion-requests]
+        options: [all, account-hub, discord-bridge, private-syncplay, deletion-queue, notifications]
 permissions:
   contents: read
 env:
@@ -55,7 +55,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        plugin: ${{ (inputs.plugin == 'all' || inputs.plugin == '') && fromJSON('["account-hub","discord-bridge","private-syncplay","deletion-queue","notifications","automatic-deletion-requests"]') || fromJSON(format('["{0}"]', inputs.plugin)) }}
+        plugin: ${{ (inputs.plugin == 'all' || inputs.plugin == '') && fromJSON('["account-hub","discord-bridge","private-syncplay","deletion-queue","notifications"]') || fromJSON(format('["{0}"]', inputs.plugin)) }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -77,10 +77,9 @@ jobs:
         env:
           PLUGIN: ${{ matrix.plugin }}
         run: |
-          $keys = @{ 'account-hub'='hub'; 'discord-bridge'='discord'; 'private-syncplay'='syncplay'; 'deletion-queue'='deletion'; 'notifications'='notifications'; 'automatic-deletion-requests'='automatic' }
+          $keys = @{ 'account-hub'='hub'; 'discord-bridge'='discord'; 'private-syncplay'='syncplay'; 'deletion-queue'='deletion'; 'notifications'='notifications' }
           $library = if ($env:PLUGIN -eq 'notifications') { @('--library') } else { @() }
-          $studio = if ($env:PLUGIN -eq 'notifications') { @('--notification-studio') } else { @() }
-          node scripts/integration.mjs --packages=artifacts/plugin-packages "--plugins=$($keys[$env:PLUGIN])" --notifications-restart @library @studio
+          node scripts/integration.mjs --packages=artifacts/plugin-packages "--plugins=$($keys[$env:PLUGIN])" --notifications-restart @library
           if ($LASTEXITCODE) { throw 'Standalone installed test failed' }
           node scripts/integration.mjs --packages=artifacts/plugin-packages "--plugins=$($keys[$env:PLUGIN])" --security=latest --notifications-restart @library
           if ($LASTEXITCODE) { throw 'Standalone Security compatibility failed' }
@@ -111,17 +110,15 @@ jobs:
       - name: Build local-only disposable packages
         shell: pwsh
         run: ./scripts/package.ps1 -Tag v0.2.0 -Runtime linux-x64 -OutputDirectory artifacts/browser-packages
-      - name: Installed native themes and notification browser checks (no public tunnel or credentials)
-        run: node scripts/integration.mjs --packages=artifacts/browser-packages --permissions-check --wiring-check --library --theme-check --notification-studio --account-responsive --v1-flows --database-safety --storage-recovery --root="${{ runner.temp }}/suite-browser-fixture"
+      - name: Installed core workflows and authorization (synthetic effects, no public tunnel)
+        run: node scripts/integration.mjs --packages=artifacts/browser-packages --permissions-check --wiring-check --library --browser-workflows --public-onboarding-ui --public-link-ui --diagnostics-ui --v1-flows --database-safety --storage-recovery --root="${{ runner.temp }}/suite-browser-fixture"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: installed-theme-results
+          name: installed-workflow-results
           path: |
-            ${{ runner.temp }}/suite-browser-fixture/theme-results.json
-            ${{ runner.temp }}/suite-browser-fixture/account-responsive-results.json
-            ${{ runner.temp }}/suite-browser-fixture/studio-results.json
-            ${{ runner.temp }}/suite-browser-fixture/studio-screenshots/*.png
+            ${{ runner.temp }}/suite-browser-fixture/browser-results.json
+            ${{ runner.temp }}/suite-browser-fixture/diagnostics-screenshots/diagnostics-results.json
   root:
     needs: targets
     strategy:

@@ -26,6 +26,8 @@ public sealed class Policy
     public bool ActivityWaitTimeoutEnabled { get; set; }
     public int ActivityWaitTimeoutDays { get; set; } = 45;
     public int RecentHistoryDays { get; set; } = 7;
+    public bool FilterDisplayedRequestsByUserActivity { get; set; }
+    public int RejectionDays { get; set; } = 30;
     public bool AutomaticDeletion { get; set; }
     public bool RequireAdministratorApproval { get; set; }
     // Absent in older previews: an old preview-only opt-in must never silently enable a new destructive transport.
@@ -54,6 +56,7 @@ public sealed record VerifiedTarget(
     public int? RequestId { get; init; }
     public Guid? RequestOwnerId { get; init; }
     public bool RequestOnly { get; init; }
+    public ArrRemovalTarget? ArrTarget { get; init; }
 }
 
 public sealed class Activity
@@ -65,21 +68,26 @@ public sealed class Activity
     public HashSet<string> Sessions { get; set; } = [];
 }
 
-public sealed record Consent(Answer Answer, string Snapshot, DateTimeOffset At);
+public sealed record Consent(Answer Answer, string Snapshot, DateTimeOffset At)
+{
+    public DateTimeOffset? RejectionUntil { get; init; }
+}
 public sealed record AdministratorApproval(Guid UserId, string Snapshot, DateTimeOffset At);
 public sealed record ExecutionClaim(Guid Id, DateTimeOffset At, string TargetFingerprint, long ProposalRevision)
 {
     public long? ActivityGeneration { get; init; }
+    public Workflows.WorkflowExecutionProof? Workflow { get; init; }
 }
 // Trusted, read-only upstream observation; never a request-body deletion grant.
-public sealed record ExternalTargetChange(string Reason)
-{
-    // A single observation's concurrency fence, not persistent media identity.
-    public long? ConnectionRevision { get; init; }
-}
+public sealed record ExternalTargetChange(string Reason);
 
 public sealed class Proposal
 {
+    public int? HistoricalMediaReviewVersion { get; set; }
+    public List<Workflows.RequestContribution> Contributions { get; set; } = [];
+    public Dictionary<string, Workflows.RequestWorkflowState> RetainedHandlers { get; set; } = [];
+    public List<Workflows.ContributionChange> ContributionHistory { get; set; } = [];
+    public Workflows.RequestWorkflowState? Workflow { get; set; }
     public bool RequiresAutomaticRuleValidation { get; set; }
     public string? AutomaticRuleId { get; set; }
     public Guid? AutomaticAuthorizerId { get; set; }
@@ -109,6 +117,7 @@ public sealed class Proposal
     public Dictionary<Guid, Consent> Consents { get; set; } = [];
     public AdministratorApproval? AdministratorApproval { get; set; }
     public ExecutionClaim? Claim { get; set; }
+    public ArrExecutionState? ArrExecution { get; set; }
     public DateTimeOffset? FilesDeletedAt { get; set; }
     public DateTimeOffset? ClosedAt { get; set; }
     public string? ClosedCheckpoint { get; set; }
@@ -128,6 +137,9 @@ public sealed class QueueState
     public Dictionary<Guid, AdapterReceipt> AdapterReceipts { get; set; } = [];
     public Policy Policy { get; set; } = new();
     public SeerrSettings Seerr { get; set; } = new();
+    public ArrSettings Arr { get; set; } = new();
+    public Workflows.WorkflowConfiguration? RequestWorkflows { get; set; }
+    public List<AutomaticSubmissionReview> AutomaticSubmissionReviews { get; set; } = [];
     public Dictionary<Guid, Preferences> Preferences { get; set; } = [];
     public List<Proposal> Proposals { get; set; } = [];
     public List<Activity> Activity { get; set; } = [];
@@ -146,6 +158,10 @@ public sealed class SeerrSettings
     public string BaseUrl { get; set; } = "";
     public string ApiKey { get; set; } = "";
     public string JellyfinServerId { get; set; } = "";
+
+    public bool UsesSameTransportAs(SeerrSettings other) =>
+        BaseUrl == other.BaseUrl && ApiKey == other.ApiKey &&
+        string.Equals(JellyfinServerId, other.JellyfinServerId, StringComparison.OrdinalIgnoreCase);
 }
 
 public sealed record Notice(Guid Id, Guid UserId, Guid ProposalId, string Text, DateTimeOffset? ReadAt = null, string Delivery = "local");
@@ -159,6 +175,7 @@ public sealed record EvaluationEvidence(
     public bool AutomaticRuleVerified { get; init; }
     public bool NativeHistoryVerified { get; init; }
     public bool AdministratorCreatorAuthorized { get; init; }
+    public string? WorkflowContributionId { get; init; }
 }
 
 // Deliberately does not contain another user's identity, vote, activity, paths or request IDs.
@@ -167,6 +184,10 @@ public sealed record UserProposal(
     long Revision, DateTimeOffset? NotBefore, bool CanUndo,
     string OwnSnapshot, Answer? OwnAnswer, DateTimeOffset? OwnActivityAt, string RequiredAction)
 {
+    public string? HandlerName { get; init; }
+    public string? HandlerProblem { get; init; }
+    public string? HandlerOutcome { get; init; }
+    public bool HandlerAuthorityIntegrated { get; init; }
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset? ExpiresAt { get; init; }
     public string Stage { get; init; } = "Consent";
@@ -183,6 +204,7 @@ public sealed record UserProposal(
     public string? ClosureExplanation { get; init; }
     public string MediaKind { get; init; } = "Movie";
     public bool CanConsent { get; init; }
+    public DateTimeOffset? OwnRejectionUntil { get; init; }
     public string ConsentStatus { get; init; } = "Checking";
     public string ActivityStatus { get; init; } = "Checking";
     public string RequesterLabel { get; init; } = "Another requester";

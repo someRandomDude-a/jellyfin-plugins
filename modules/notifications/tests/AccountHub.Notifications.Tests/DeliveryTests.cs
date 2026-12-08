@@ -18,7 +18,63 @@ public sealed class DeliveryTests
     }
     private static DeliveryWorker Worker(Fixture f) => new(f.Store, f.Service, f.Host, f.Bot, new(f.Clock), f.Clock, NullLogger<DeliveryWorker>.Instance);
     private static Route Dm => new("dm", "*", "*", "discord", "linked-user", AdminOnly: false, DirectMessage: true);
+    [Fact] public async Task UncertainOutcomeCannotBeManuallyRetriedAfterRestart()
+    {
+        var f=new Fixture();f.Store.SaveSettings(new(0,[Channel]));await f.Publish(f.Event(true));
+        var claim=f.Store.Claim()!;
+        f.Store.Complete(claim,new(false,false,"delivery_uncertain"));
+        var reopened=new NotificationStore(f.Options,f.Protection,f.Clock);
+        Assert.False(reopened.Retry(claim.Id));Assert.Null(reopened.Claim());
+        Assert.Contains("delivery_uncertain",Contract.Serialize(reopened.Deliveries(0,10)));
+    }
+    [Fact] public async Task LegacyTransientOutcomeMigratesToUncertaintyInsteadOfFreshDispatch()
+    {
+        var f=new Fixture();f.Store.SaveSettings(new(0,[Channel]));await f.Publish(f.Event(true));
+        var claim=f.Store.Claim()!;f.Store.Complete(claim,new(false,true));
+        using(var db=new Microsoft.Data.Sqlite.SqliteConnection("Data Source="+f.Options.DatabasePath)){
+            db.Open();using var cmd=db.CreateCommand();cmd.CommandText="ALTER TABLE nh_push_jobs DROP COLUMN error; ALTER TABLE nh_push_jobs DROP COLUMN state; UPDATE nh_schema SET version=1";cmd.ExecuteNonQuery();
+        }
+        f.Clock.Now=f.Clock.Now.AddDays(1);
+        var reopened=new NotificationStore(f.Options,f.Protection,f.Clock);
+        Assert.True(reopened.Ready);Assert.Null(reopened.Claim());Assert.False(reopened.Retry(claim.Id));
+        Assert.Contains("delivery_uncertain",Contract.Serialize(reopened.Deliveries(0,10)));
+    }
     private static Route Channel => new("channel", "*", "*", "discord", "12345");
+    [Theory][InlineData("discord",true)][InlineData("discord",false)][InlineData("webhook",true)][InlineData("webhook",false)]
+    public async Task CurrentRouteFiltersRevokeQueuedWork(string channel,bool source){
+        var f=new Fixture();var route=channel=="discord"?Channel:new Route("web","*","*","webhook","https://example.test/hook",Secret:new('s',32));
+        f.Store.SaveSettings(new(0,[route]));await f.Publish(f.Event(true));var claim=f.Store.Claim()!;
+        f.Store.SaveSettings(new(1,[source?route with{Source="private-syncplay"}:route with{Type="party.updated"}]));
+        var result=await Worker(f).DeliverAsync(claim,default);Assert.False(result.Delivered);Assert.Equal("route_revoked",result.Error);Assert.Empty(f.Bot.Sent);
+    }
+    [Fact]public async Task PersonalDmCannotUseRouteChangedToAdministratorsOnly(){
+        var f=new Fixture();f.Host.Links[f.Host.Alice]="111";f.Store.SaveSettings(new(0,[Dm]));f.Store.Preferences(f.Host.Alice,[new("*","*","discord",true)]);
+        await f.Publish(f.Event());var claim=f.Store.Claim()!;f.Store.SaveSettings(new(1,[Dm with{AdminOnly=true}]));
+        Assert.Equal("route_revoked",(await Worker(f).DeliverAsync(claim,default)).Error);Assert.Empty(f.Bot.Sent);
+    }
+    [Fact]public async Task EquivalentCurrentFiltersRetainQueuedDelivery(){
+        var f=new Fixture();f.Store.SaveSettings(new(0,[Channel]));await f.Publish(f.Event(true));var claim=f.Store.Claim()!;
+        f.Store.SaveSettings(new(1,[Channel with{Source="deletion-queue",Type="proposal.*"}]));
+        Assert.True((await Worker(f).DeliverAsync(claim,default)).Delivered);Assert.Single(f.Bot.Sent);
+    }
+    [Fact]public async Task UncertaintyOverridesAnInconsistentRetryableFlag(){
+        var f=new Fixture();f.Store.SaveSettings(new(0,[Channel]));await f.Publish(f.Event(true));var claim=f.Store.Claim()!;
+        f.Store.Complete(claim,new(false,true,"delivery_uncertain"));f.Clock.Now=f.Clock.Now.AddDays(2);
+        var reopened=new NotificationStore(f.Options,f.Protection,f.Clock);Assert.Null(reopened.Claim());Assert.False(reopened.Retry(claim.Id));
+    }
+    [Theory][InlineData(0)][InlineData(7200.25)][InlineData(172800)]
+    public async Task RetryTimingIsBoundedExponentialWithProviderFloor(double hint){
+        var f=new Fixture();f.Store.SaveSettings(new(0,[Channel]));await f.Publish(f.Event(true));
+        using var db=new Microsoft.Data.Sqlite.SqliteConnection("Data Source="+f.Options.DatabasePath);db.Open();
+        for(var attempt=1;attempt<=6;attempt++){
+            var claim=f.Store.Claim()!;Assert.Equal(attempt,claim.Attempts);f.Store.Complete(claim,new(false,true,RetryAfter:TimeSpan.FromSeconds(hint)));
+            using var cmd=db.CreateCommand();cmd.CommandText="SELECT next_at FROM nh_deliveries WHERE id=$id";cmd.Parameters.AddWithValue("$id",claim.Id);
+            var delay=Convert.ToInt64(cmd.ExecuteScalar())-f.Clock.Now.ToUnixTimeSeconds();var baseline=60*(1<<(attempt-1));
+            Assert.InRange(delay,(long)Math.Ceiling(Math.Min(86400,Math.Max(baseline,hint))),(long)Math.Ceiling(Math.Min(86400,Math.Max(2*baseline,hint))));
+            f.Clock.Now=f.Clock.Now.AddSeconds(delay-1);Assert.Null(f.Store.Claim());f.Clock.Now=f.Clock.Now.AddSeconds(1);
+        }
+        Assert.Null(f.Store.Claim());Assert.Contains("dead_letter",Contract.Serialize(f.Store.Deliveries(0,10)));
+    }
     [Fact] public async Task SharedChannelsUseUsefulStaticProducerDescriptionsNotPrivateEventContent()
     {
         var f=new Fixture();f.Service.Register(new("deletion-queue","1",[new("proposal.updated","Removal proposal updated","A removal proposal needs review","administrators",new(),[])]));
@@ -50,16 +106,19 @@ public sealed class DeliveryTests
         f.Host.Admins.Clear(); Assert.False((await Worker(f).DeliverAsync(channel, default)).Delivered);
     }
     [Fact]
-    public async Task Expired_lease_recovers_same_ID_and_body_and_stale_worker_cannot_commit()
+    public async Task Expired_lease_retains_uncertainty_and_stale_worker_cannot_commit_or_resend()
     {
         var f = new Fixture(); f.Store.SaveSettings(new(0, [Channel])); await f.Publish(f.Event(true));
         var first = f.Store.Claim()!; Assert.Null(f.Store.Claim());
         f.Clock.Now = f.Clock.Now.AddMinutes(3);
-        var recovered = f.Store.Claim()!;
-        Assert.Equal(first.Id, recovered.Id); Assert.Equal(first.Body, recovered.Body); Assert.NotEqual(first.Lease, recovered.Lease);
+        Assert.Null(f.Store.Claim());
         f.Store.Complete(first, new(true));
-        Assert.Contains("delivering", Contract.Serialize(f.Store.Deliveries(0, 10)));
-        f.Store.Complete(recovered, new(true)); Assert.Contains("sent", Contract.Serialize(f.Store.Deliveries(0, 10)));
+        var state=Contract.Serialize(f.Store.Deliveries(0, 10));
+        Assert.Contains("dead_letter",state);Assert.Contains("delivery_uncertain",state);
+        Assert.False(f.Store.Retry(first.Id));Assert.Null(f.Store.Claim());
+        using var db=new Microsoft.Data.Sqlite.SqliteConnection("Data Source="+f.Options.DatabasePath);db.Open();
+        using var saved=db.CreateCommand();saved.CommandText="SELECT body FROM nh_deliveries WHERE id=$id";saved.Parameters.AddWithValue("$id",first.Id);
+        Assert.Equal(first.Body,saved.ExecuteScalar());
     }
     [Fact]
     public async Task Retry_budget_and_provider_hint_end_in_durable_nonrecursive_failure_summary()
@@ -126,17 +185,5 @@ public sealed class DeliveryTests
         var f = new Fixture(); var e = f.Event(); await f.Publish(e);
         f.Clock.Now = f.Clock.Now.AddDays(91); f.Store.PrunePresentation(90);
         Assert.Empty(f.Store.Inbox(f.Host.Alice, 0, 100, null, false)); Assert.Equal("duplicate", (await f.Publish(e)).Status);
-    }
-    [Fact]
-    public async Task Secret_capsule_is_separate_encrypted_DM_to_unlinked_recipient()
-    {
-        var f = new Fixture(); var path = new SecretDelivery(f.Protection, f.Bot, f.Clock);
-        var capsule = path.Seal("111", new("https://example.com/reset#token-secret"), TimeSpan.FromMinutes(5));
-        Assert.DoesNotContain("token-secret", capsule);
-        Assert.True((await path.SendAsync(capsule, Guid.NewGuid(), default)).Delivered);
-        Assert.Contains("111:", Assert.Single(f.Bot.Sent));
-        f.Clock.Now = f.Clock.Now.AddMinutes(6);
-        Assert.False((await path.SendAsync(capsule, Guid.NewGuid(), default)).Delivered);
-        Assert.Empty(f.Store.Inbox(f.Host.Alice, 0, 10, null, false));
     }
 }

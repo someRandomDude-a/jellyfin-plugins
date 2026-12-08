@@ -26,10 +26,12 @@ public sealed class RuleTests
         RuleEngine.Validate(new(0, false, Guid.Empty, Guid.Empty, 24, [rule]));
         Assert.True(RuleEngine.Matches(rule, new Dictionary<string, JsonElement> { ["year"] = Value(1990), ["kind"] = Value("movie") }, DateTimeOffset.UtcNow));
     }
-    [Fact] public void MissingEvidenceDoesNotMatchEvenUnderOr()
+    [Fact] public void MissingEvidenceRemainsUnknownButIndependentTrueOrMayQualify()
     {
         var rule = new Rule("test", "Unknown rating", true, "any", [new("year", "greater", Value(1900)), new("rating", "less", Value(5))]);
-        Assert.False(RuleEngine.Matches(rule, new Dictionary<string, JsonElement> { ["year"] = Value(2020) }, DateTimeOffset.UtcNow));
+        Assert.True(RuleEngine.Matches(rule, new Dictionary<string, JsonElement> { ["year"] = Value(2020) }, DateTimeOffset.UtcNow));
+        Assert.Null(RuleEngine.Evaluate(rule, new Dictionary<string, JsonElement> { ["year"] = Value(1800) }, DateTimeOffset.UtcNow));
+        Assert.Null(RuleEngine.Evaluate(rule with { Match = "all" }, new Dictionary<string, JsonElement> { ["year"] = Value(2020) }, DateTimeOffset.UtcNow));
     }
     [Fact] public void RelativeDatesUseTheCapturedEvaluationTime()
     {
@@ -42,12 +44,16 @@ public sealed class RuleTests
     [InlineData("rating", "1e999", "5")]
     [InlineData("seerr.ownRequest", "\"false\"", "false")]
     [InlineData("added", "\"invalid-date\"", "30")]
-    public void MalformedEvidenceNeverMatchesUnderNotEqualsOrOr(string field, string actual, string expected)
+    public void MalformedEvidenceNeverMatchesNegativeComparisonButDoesNotVetoIndependentOr(string field, string actual, string expected)
     {
         using var input = JsonDocument.Parse(actual); using var target = JsonDocument.Parse(expected);
         var rule = new Rule("bad", "Bad evidence", true, "any", [new("kind", "equals", Value("movie")), new(field, field == "added" ? "older-days" : "not-equals", target.RootElement)]);
         RuleEngine.Validate(new(0, false, Guid.Empty, Guid.Empty, 24, [rule]));
-        Assert.False(RuleEngine.Matches(rule, new Dictionary<string, JsonElement> { ["kind"] = Value("movie"), [field] = input.RootElement }, DateTimeOffset.UtcNow));
+        var evidence = new Dictionary<string, JsonElement> { ["kind"] = Value("movie"), [field] = input.RootElement };
+        Assert.True(RuleEngine.Matches(rule, evidence, DateTimeOffset.UtcNow));
+        Assert.Null(RuleEngine.TestCondition(rule.Conditions[1], evidence, DateTimeOffset.UtcNow));
+        evidence["kind"] = Value("series"); Assert.False(RuleEngine.Matches(rule, evidence, DateTimeOffset.UtcNow));
+        Assert.Null(RuleEngine.Evaluate(rule, evidence, DateTimeOffset.UtcNow));
     }
     [Fact] public void UnsupportedProvidersAndEmptyRulesAreRejected()
     {

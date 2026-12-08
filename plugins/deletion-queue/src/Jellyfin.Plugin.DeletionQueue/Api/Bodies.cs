@@ -14,6 +14,8 @@ public sealed record ConsentBody(Guid CommandId, [Range(0, long.MaxValue)] long 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record RevisionBody(Guid CommandId, [Range(0, long.MaxValue)] long Revision);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record RemovalPauseBody(Guid CommandId, [Range(0, long.MaxValue)] long Revision, [Required] bool? Paused);
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record PreferencesBody(Guid CommandId, [Range(0, long.MaxValue)] long Revision,
     [Range(48, 8760)] int DelayHours, bool Notifications)
 {
@@ -34,7 +36,7 @@ public sealed record PolicyBody(Guid CommandId, long Revision, [Required] Policy
 }
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record IntegrationBody(Guid CommandId, [Range(0, long.MaxValue)] long Revision,
-    [Required, StringLength(2048)] string BaseUrl, [StringLength(512)] string? ApiKey);
+    [StringLength(2048)] string? BaseUrl, [StringLength(512)] string? ApiKey);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record NoticeReadBody(Guid CommandId);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]

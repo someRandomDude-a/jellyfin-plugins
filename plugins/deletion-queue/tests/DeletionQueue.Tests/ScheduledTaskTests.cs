@@ -22,4 +22,47 @@ public sealed class ScheduledTaskTests
             using var provider = services.BuildServiceProvider(); Assert.False(await new AutomaticRuleValidationClient(provider).MatchesAsync(request, default));
         }
     }
+    [Theory]
+    [InlineData("{\"matches\":true,\"evaluation\":true}", true)]
+    [InlineData("{\"matches\":false,\"evaluation\":false}", false)]
+    [InlineData("{\"matches\":false,\"evaluation\":null}", null)]
+    [InlineData("{\"matches\":false}", null)]
+    [InlineData("{\"matches\":true}", true)]
+    [InlineData("{\"matches\":true,\"evaluation\":false}", null)]
+    [InlineData("{\"matches\":false,\"evaluation\":true}", null)]
+    [InlineData("{\"matches\":true,\"evaluation\":\"true\"}", null)]
+    [InlineData("null", null)]
+    public async Task LifecycleRequiresExplicitConfirmedNoMatchAndRejectsContradictoryEvidence(string response, bool? expected)
+    {
+        var services = new ServiceCollection();
+        services.AddKeyedSingleton<Func<string, CancellationToken, Task<string>>>(AutomaticRuleValidationClient.ServiceKey,
+            (_, _) => (_, _) => Task.FromResult(response));
+        using var provider = services.BuildServiceProvider();
+        var client = new AutomaticRuleValidationClient(provider);
+        var request = new AutomaticRuleCheck(Guid.NewGuid(), Guid.NewGuid(), "rule");
+        Assert.Equal(expected, await client.EvaluateAsync(request, default));
+        Assert.Equal(expected == true, await client.MatchesAsync(request, default));
+    }
+
+    [Fact]
+    public async Task LifecycleProviderFailureIsUnavailableAndCallerCancellationPropagates()
+    {
+        var request = new AutomaticRuleCheck(Guid.NewGuid(), Guid.NewGuid(), "rule");
+        using var missing = new ServiceCollection().BuildServiceProvider();
+        Assert.Null(await new AutomaticRuleValidationClient(missing).EvaluateAsync(request, default));
+        foreach (var cancel in new[] { false, true })
+        {
+            using var cancellation = new CancellationTokenSource();
+            var services = new ServiceCollection();
+            services.AddKeyedSingleton<Func<string, CancellationToken, Task<string>>>(AutomaticRuleValidationClient.ServiceKey,
+                (_, _) => (_, token) => {
+                    if (cancel) { cancellation.Cancel(); return Task.FromCanceled<string>(token); }
+                    throw new InvalidOperationException("Synthetic unavailable provider");
+                });
+            using var provider = services.BuildServiceProvider();
+            var client = new AutomaticRuleValidationClient(provider);
+            if (cancel) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.EvaluateAsync(request, cancellation.Token));
+            else Assert.Null(await client.EvaluateAsync(request, cancellation.Token));
+        }
+    }
 }

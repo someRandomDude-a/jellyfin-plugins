@@ -16,12 +16,12 @@
 <video id="video" class="htmlvideoplayer privateSyncPlayVideo" playsinline disablepictureinpicture disableremoteplayback controlslist="nodownload noremoteplayback" tabindex="-1"></video>
 <div class="videoOsdHeader privateSyncPlayPlayerHeader">
 <button is="paper-icon-button-light" id="leave" type="button" class="paper-icon-button-light btnBack autoSize" title="Leave party" aria-label="Leave party"><span class="material-icons arrow_back" aria-hidden="true"></span></button>
-<span class="osdTextContainer">Watch party</span>
+<span id="playerStatus" class="osdTextContainer" role="status" aria-live="polite">Connecting…</span>
 </div>
-<button is="emby-button" id="play" type="button" class="emby-button raised button-submit privateSyncPlayEnablePlayback" hidden><span>Enable playback</span></button>
+<button is="emby-button" id="play" type="button" class="emby-button raised button-submit privateSyncPlayEnablePlayback" hidden><span>Start watching</span></button>
 <div class="videoOsdBottom videoOsdBottom-maincontrols">
 <div class="osdControls">
-<div class="osdTextContainer osdMainTextContainer" data-guest-feature="title"><h2 id="playerStatus" class="osdTitle" role="status" aria-live="polite">Waiting for party…</h2></div>
+<div class="osdTextContainer osdMainTextContainer" data-guest-feature="title"><h2 id="mediaTitle" class="osdTitle"></h2></div>
 <div class="privateSyncPlayPositionRow" dir="ltr" data-guest-feature="position"><span id="position" class="osdTextContainer osdPositionText">0:00</span>
 <div id="progress" class="sliderContainer privateSyncPlayProgress" role="progressbar" aria-label="Party playback position (read only)" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="mdl-slider-background-lower" id="positionProgress"></div></div>
 <span id="duration" class="osdTextContainer osdDurationText">0:00</span></div>
@@ -38,5 +38,4 @@
 <div id="subtitleSettings" class="verticalSection" hidden><div class="selectContainer"><label class="selectLabel" for="subtitles">Subtitles</label><select is="emby-select" id="subtitles" class="emby-select emby-select-withcolor"><option value="-1">Off</option></select><div class="selectArrowContainer"><span class="selectArrow material-icons keyboard_arrow_down" aria-hidden="true"></span></div></div>
 <p id="subtitleStatus" class="fieldDescription" role="status"></p></div>
 </div></div></section>
-<p class="fieldDescription">Playback is controlled by the party. Volume, captions and fullscreen affect only your player. Guest access ends with the party.</p>
 </main></body></html>

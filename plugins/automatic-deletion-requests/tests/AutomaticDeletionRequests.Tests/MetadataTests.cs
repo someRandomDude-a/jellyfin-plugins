@@ -3,8 +3,7 @@ using Jellyfin.Plugin.AutomaticDeletionRequests;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
-using MediaBrowser.Common.Configuration;
-using MediaBrowser.Common.Plugins;
+using DeletionQueue.Core;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
@@ -14,6 +13,12 @@ namespace AutomaticDeletionRequests.Tests;
 
 public sealed class MetadataTests
 {
+    [Fact]public void PreviewEvidenceIsReferencedTypedBoundedAndDoesNotInventMissingProof(){
+        var fields=new[]{"year","missing","absent","large"};var conditions=fields.Select(field=>new Condition(field,"equals",V(1))).ToArray();
+        var facts=new Dictionary<string,JsonElement>{{"year",V(1985)},{"absent",MetadataEvidence.Absent},{"large",V(new string('x',3000))},{"unrelated",V("must not be exposed")}};
+        var preview=MetadataEvidence.Preview(conditions,facts);Assert.Equal(fields.Order(),preview.Keys.Order());Assert.Equal(1985,preview["year"].Value!.Value.GetInt32());Assert.Equal("unavailable",preview["missing"].State);Assert.Null(preview["missing"].Value);Assert.Equal("confirmed-absent",preview["absent"].State);Assert.True(preview["large"].Truncated);Assert.Null(preview["large"].Value);Assert.Equal("available",preview["large"].State);
+        Assert.Equal(256,MetadataEvidence.Preview(Enumerable.Range(0,300).Select(i=>new Condition("field"+i,"equals",V(0))),facts).Count);
+    }
     [Fact]public void EveryEpisodeFinishedByListCanContainTheVerifiedRequester(){
         var requester=Guid.NewGuid();var c=new Condition("jellyfin.allEpisodesSeenBy","contains",V(null)){ReferenceField="seerr.requesterId"};
         var rule=new Rule("finished","Requester finished the show",true,"all",[c]){Circuit=new(2,[new("j","metadata",0,0,[]){Source="jellyfin"},new("s","metadata",0,200,[]){Source="seerr"},new("c","condition",300,0,["j","s"]){Condition=c},new("n","not",600,0,["c"]),new("out","delete",900,0,["n"])])};
@@ -110,25 +115,46 @@ public sealed class MetadataTests
         Assert.Throws<InvalidOperationException>(()=>native.Read(series,["jellyfin.episodeCount"],default));Assert.Equal(0,queries);
         exists=true;Assert.Equal(1,native.Read(series,["jellyfin.episodeCount"],default)["jellyfin.episodeCount"].GetInt32());Assert.Equal(1,queries);
     }
-    [Fact]public async Task ArrMetadataIsReadOnlyProviderMatchedAndKeysAreNotReturnedOrStoredAsPlaintext(){
-        var root=Path.Combine(Path.GetTempPath(),"arr-metadata-"+Guid.NewGuid().ToString("N"));
+    [Fact]public async Task ArrMetadataUsesReadOnlyExactProviderLookup(){
         var socket=new TcpListener(IPAddress.Loopback,0);socket.Start();var port=((IPEndPoint)socket.LocalEndpoint).Port;socket.Stop();
         using var server=new HttpListener();server.Prefixes.Add($"http://127.0.0.1:{port}/");server.Start();
         using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(15));
         try{
-            var connections=new ArrConnections(Fake<IApplicationPaths>(m=>m.Name=="get_DataPath"?root:throw new NotSupportedException()),Fake<IPluginManager>(_=>throw new NotSupportedException()));
-            var url=$"http://127.0.0.1:{port}";connections.Save("radarr",new(0,url,"fixture-key"));
-            Assert.DoesNotContain("fixture-key",File.ReadAllText(Path.Combine(root,"automatic-deletion-requests","metadata","radarr.json")));
-            Assert.DoesNotContain("fixture-key",JsonSerializer.Serialize(connections.Status("radarr")));
-            Assert.Throws<InvalidOperationException>(()=>connections.Save("radarr",new(0,url,"other")));
-            Assert.Throws<InvalidOperationException>(()=>connections.Save("radarr",new(1,"http://different.invalid",null)));
+            using var fixture = new ArrMetadataFixture();
+            fixture.Connect(ArrSource.Radarr, $"http://127.0.0.1:{port}", "fixture-key");
             var response=Task.Run(async()=>{var request=await server.GetContextAsync().WaitAsync(deadline.Token);Assert.Equal("GET",request.Request.HttpMethod);Assert.Equal("fixture-key",request.Request.Headers["X-Api-Key"]);Assert.Equal("/api/v3/movie?tmdbId=42",request.Request.RawUrl);var bytes=System.Text.Encoding.UTF8.GetBytes("""[{"id":9,"tmdbId":999,"title":"Wrong movie"},{"id":10,"tmdbId":42,"title":"Correct movie","monitored":true,"sizeOnDisk":1048576}]""");request.Response.ContentType="application/json";await request.Response.OutputStream.WriteAsync(bytes,deadline.Token);request.Response.Close();},deadline.Token);
             var movie=new Movie{Id=Guid.NewGuid(),Name="Movie"};movie.ProviderIds["Tmdb"]="42";
-            var facts=await new ArrMetadata(connections).ReadAsync(movie,["radarr.title","radarr.monitored","radarr.sizeOnDisk"],deadline.Token);await response;
+            var facts=await fixture.Metadata.ReadAsync(movie,["radarr.title","radarr.monitored","radarr.sizeOnDisk"],deadline.Token);await response;
             Assert.Equal("Correct movie",facts["radarr.title"].GetString());Assert.True(facts["radarr.monitored"].GetBoolean());Assert.Equal(1,facts["radarr.sizeOnDisk"].GetDouble());
-            var file=Path.Combine(root,"automatic-deletion-requests","metadata","radarr.json");File.Move(file,file+".fixture");
-            Assert.Throws<InvalidOperationException>(()=>connections.Read("radarr"));
-        }finally{server.Stop();if(Directory.Exists(root))Directory.Delete(root,true);}
+        }finally{server.Stop();}
+    }
+    [Theory]
+    [InlineData("\"not-a-date\"",false)]
+    [InlineData("42",false)]
+    [InlineData("{}",false)]
+    [InlineData("null",true)]
+    public async Task SonarrMalformedDatesCannotSupplyAbsenceOrExtrema(string date,bool known){
+        var socket=new TcpListener(IPAddress.Loopback,0);socket.Start();var port=((IPEndPoint)socket.LocalEndpoint).Port;socket.Stop();
+        using var server=new HttpListener();server.Prefixes.Add($"http://127.0.0.1:{port}/");server.Start();
+        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        try{
+            using var fixture = new ArrMetadataFixture();
+            fixture.Connect(ArrSource.Sonarr, $"http://127.0.0.1:{port}", "fixture-key");
+            var response=Task.Run(async()=>{for(var i=0;i<2;i++){
+                var request=await server.GetContextAsync().WaitAsync(deadline.Token);Assert.Equal("GET",request.Request.HttpMethod);
+                var body=i==0?"[{\"id\":9,\"tvdbId\":42}]":"[{\"seriesId\":9,\"seasonNumber\":1,\"airDateUtc\":"+date+"}]";
+                request.Response.ContentType="application/json";await request.Response.OutputStream.WriteAsync(System.Text.Encoding.UTF8.GetBytes(body),deadline.Token);request.Response.Close();
+            }},deadline.Token);
+            var series=new Series{Id=Guid.NewGuid()};series.ProviderIds["Tvdb"]="42";
+            var facts=await fixture.Metadata.ReadAsync(series,["sonarr.nextEpisodeAirs","sonarr.lastEpisodeAired"],deadline.Token);await response;
+            foreach(var field in new[]{"sonarr.nextEpisodeAirs","sonarr.lastEpisodeAired"}){
+                Assert.Equal(known,facts.ContainsKey(field));
+                var condition=new Condition(field,"not-exists",V(null));
+                Assert.Equal(known?(bool?)true:null,RuleEngine.TestCondition(condition,facts,DateTimeOffset.UtcNow));
+                var graph=new RuleCircuit(2,[new("data","metadata",0,0,[]){Source="sonarr"},new("test","condition",200,0,["data"]){Condition=condition with{Operator="exists"}},new("not","not",400,0,["test"]),new("result","delete",600,0,["not"])]);
+                Assert.Equal(known,RuleEngine.Matches(new("date","Date",true,"all",[condition]){Circuit=graph},facts,DateTimeOffset.UtcNow));
+            }
+        }finally{server.Stop();}
     }
     private static JsonElement V(object? value)=>JsonSerializer.SerializeToElement(value);
     private static RuleCircuit Circuit(string source="jellyfin")=>new(2,[
@@ -157,13 +183,12 @@ public sealed class MetadataTests
         Assert.DoesNotContain("contains",MetadataCatalog.Find("sonarr.monitored")!.Operators);
         Assert.DoesNotContain("greater",MetadataCatalog.Find("radarr.added")!.Operators);
     }
-    public sealed class EnhancedLegacy { public string SonarrUrl{get;set;}="https://sonarr.invalid"; public string SonarrApiKey{get;set;}="secret";public string SonarrInstances{get;set;}="[]"; }
-    [Fact]public void EnhancedImportRejectsAmbiguityAndUnsafeUrls(){
-        Assert.NotNull(ArrConnections.Discover(new EnhancedLegacy(),"sonarr"));
-        Assert.Null(ArrConnections.Discover(new EnhancedLegacy{SonarrInstances="[{\"Url\":\"https://one.invalid\"},{\"Url\":\"https://two.invalid\"}]"},"sonarr"));
-        Assert.Null(ArrConnections.Discover(new EnhancedLegacy{SonarrInstances="bad-json"},"sonarr"));
-        Assert.False(ArrConnections.Valid("https://user:pass@host.invalid","secret"));
-        Assert.False(ArrConnections.Valid("https://host.invalid?key=secret","secret"));
-        Assert.False(ArrConnections.Valid("https://host.invalid","bad\nkey"));
+    [Theory]
+    [InlineData("https://user:pass@host.invalid", "synthetic-key")]
+    [InlineData("https://host.invalid?key=fixture", "synthetic-key")]
+    [InlineData("https://host.invalid", "bad\nkey")]
+    public void CurrentArrSettingsRejectUnsafeEndpointsAndKeys(string url, string key)
+    {
+        Assert.Throws<QueueException>(() => ArrRemovalRules.Change(new(), new(0, url, key, false)));
     }
 }

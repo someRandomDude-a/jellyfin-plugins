@@ -162,7 +162,8 @@ internal static class SuiteDiagnostics
                 }
             }else{context.Response.StatusCode=404;return;}
             await context.Response.WriteAsJsonAsync(new{ok=true,data=result},Json);
-        }catch(Exception error)when(error is ArgumentException or JsonException or KeyNotFoundException or InvalidOperationException or FormatException){context.Response.StatusCode=400;await context.Response.WriteAsJsonAsync(new{ok=false,error=new{code="invalid_request",message="Check the diagnostics request."}},Json);}
+        }catch(Exception error)when(DiagnosticStore.IsContention(error)){context.Response.StatusCode=503;await context.Response.WriteAsJsonAsync(new{ok=false,error=new{code="diagnostics_busy",message="Diagnostics are busy. Retry this read after the current operation finishes. No application action was replayed.",retryable=true}},Json);}
+        catch(Exception error)when(error is ArgumentException or JsonException or KeyNotFoundException or InvalidOperationException or FormatException){context.Response.StatusCode=400;await context.Response.WriteAsJsonAsync(new{ok=false,error=new{code="invalid_request",message="Check the diagnostics request."}},Json);}
         catch{context.Response.StatusCode=503;await context.Response.WriteAsJsonAsync(new{ok=false,error=new{code="diagnostics_unavailable",message="Diagnostics storage is unavailable. Restore the original shared database; it was not replaced."}},Json);}
     }
     private sealed class DiagnosticsResultFilter : IAsyncAlwaysRunResultFilter,IOrderedFilter

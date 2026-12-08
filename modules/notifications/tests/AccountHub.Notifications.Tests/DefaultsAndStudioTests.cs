@@ -61,11 +61,11 @@ public sealed class DefaultsAndStudioTests
     [Fact] public async Task LegacyLibraryChoicesAreAliasedButNewOwnerRulesTakePrecedence()
     {
         var f = new Fixture(); var type = "library.movie.added";
-        f.Store.Preferences(f.Host.Alice, [new("account-hub", type, "in-app", false), new("notifications", type, "in-app", true) { Importance = "low" }]);
-        var entry = f.Event() with { Source = "notifications", Type = type };
+        f.Store.Preferences(f.Host.Alice, [new("account-hub", type, "in-app", false), new("notifications", type, "in-app", true) { Importance = "low" },new("notifications","category.library.requested","in-app",true)]);
+        var entry = f.Event() with { Source = "notifications", Type = type,Metadata=new(){["libraryCategories"]="requested"} };
         Assert.Equal("low",(await f.Service.PresentAsync(f.Host.Alice,entry,[],default)).Importance);
         f.Store.SetPreference(f.Host.Alice, new("notifications", type, "in-app", false));
-        Assert.All(f.Store.Preferences(f.Host.Alice), rule => Assert.False(rule.Enabled));
+        Assert.All(f.Store.Preferences(f.Host.Alice).Where(rule=>rule.Type==type), rule => Assert.False(rule.Enabled));
         Assert.Equal("silent",(await f.Service.PresentAsync(f.Host.Alice,entry with{Source="account-hub"},[],default)).Importance);
     }
     [Fact] public async Task LegacyNativeLibraryDrainDoesNotDependOnAnAbsentHubAccessProvider()
@@ -73,7 +73,8 @@ public sealed class DefaultsAndStudioTests
         var f=new Fixture();f.Service.Register(new("account-hub","old",[new("account.*","Accounts","Account changes","explicit-users",new(),[])]){RequireAccess=true});
         f.Host.MissingAccessProviders.Add("account-hub");
         f.Service.Register(new("notifications","1",[new("library.movie.added","Movies","An addition","explicit-users",new(),[]){Defaults=new(Importance:"low")} ]));
-        var e=f.Event() with{Source="account-hub",Type="library.movie.added",Metadata=new Dictionary<string,string>{["itemId"]=Guid.NewGuid().ToString("D")}};
+        f.Store.SetPreference(f.Host.Alice,new("notifications","category.library.requested","in-app",true));
+        var e=f.Event() with{Source="account-hub",Type="library.movie.added",Metadata=new Dictionary<string,string>{["itemId"]=Guid.NewGuid().ToString("D"),["libraryCategories"]="requested"}};
         await Assert.ThrowsAsync<NotificationException>(()=>f.Publish(e));
         Assert.Single((await f.Service.PublishLibraryAsync(e,default)).NotificationIds);
         Assert.Equal("low",(await f.Service.PresentAsync(f.Host.Alice,e,f.Service.Catalog(),default)).Importance);

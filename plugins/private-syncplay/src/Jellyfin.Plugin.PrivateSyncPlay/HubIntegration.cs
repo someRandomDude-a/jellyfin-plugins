@@ -15,12 +15,12 @@ public sealed class HubIntegration(PartyStore store, HubOutbox outbox, AccountHu
     HubPolicyService policies, ILogger<HubIntegration> logger, ISessionManager sessions) : BackgroundService
 {
     private DateTimeOffset _warned;
-    private bool _ready;
+    private volatile bool _ready;
     private string _lastError = "none";
     private Plugin? _plugin;
     public object Status()
     {
-        try { return new { available = client.IsAvailable, ready = _ready, lastError = _lastError, outbox = outbox.Counts() }; }
+        try { return new { available = client.IsAvailable, ready = configuration().HubIntegrationEnabled && _ready, lastError = _lastError, outbox = outbox.Counts() }; }
         catch { return new { available = false, ready = false, lastError = "outbox_unavailable", outbox = new Dictionary<string, long>() }; }
     }
     private void Warn(string code)
@@ -117,27 +117,30 @@ public sealed class HubIntegration(PartyStore store, HubOutbox outbox, AccountHu
     {
         var config = configuration();
         var rows = outbox.Claim(DateTimeOffset.UtcNow);
-        _ready = false;
+        var hubReady = false;
         if (config.HubIntegrationEnabled)
         {
             var hello = await client.InvokeAsync("hello", JsonSerializer.SerializeToElement(new { }), token).ConfigureAwait(false);
             if (hello is { } h && h.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True
                 && h.TryGetProperty("data", out var data) && data.TryGetProperty("apiVersion", out var version) && version.GetString() == "1"
                 && data.TryGetProperty("operations", out var operations) && operations.ValueKind == JsonValueKind.Array
-                && new[] { "health", "notifications.publish", "audit.publish" }.All(op => operations.EnumerateArray().Any(o => o.ValueKind == JsonValueKind.String && o.GetString() == op)))
+                && new[] { "health", "notifications.publish" }.All(op => operations.EnumerateArray().Any(o => o.ValueKind == JsonValueKind.String && o.GetString() == op)))
             {
                 var health = await client.InvokeAsync("health", JsonSerializer.SerializeToElement(new { }), token).ConfigureAwait(false);
-                _ready = health is { } result && result.TryGetProperty("ok", out var success) && success.ValueKind == JsonValueKind.True
+                hubReady = health is { } result && result.TryGetProperty("ok", out var success) && success.ValueKind == JsonValueKind.True
                     && result.TryGetProperty("data", out var status) && status.TryGetProperty("ready", out var ready) && ready.ValueKind == JsonValueKind.True;
             }
         }
+        _ready = hubReady;
         foreach (var row in rows)
         {
             var result = "unavailable";
             if (row.Kind == "notification" && (config.NotificationMode is NotificationMode.Local or NotificationMode.Disabled
-                || !config.HubIntegrationEnabled || (!_ready && config.NotificationMode == NotificationMode.Auto))) result = "local_fallback";
+                || !config.HubIntegrationEnabled || (!hubReady && config.NotificationMode == NotificationMode.Auto))) result = "local_fallback";
             else if (row.Kind == "audit" && (!config.HubIntegrationEnabled || !config.PublishAudit)) result = "local_fallback";
-            else if (_ready)
+            // Audit has a separate owner and acknowledgment path. Inbox health
+            // must not consume audit retries or suppress an otherwise ready owner.
+            else if (row.Kind == "audit" || hubReady)
             {
                 using var document = JsonDocument.Parse(row.Payload);
                 var reply = await client.InvokeAsync(row.Kind == "audit" ? "audit.publish" : "notifications.publish", document.RootElement, token).ConfigureAwait(false);
@@ -145,7 +148,9 @@ public sealed class HubIntegration(PartyStore store, HubOutbox outbox, AccountHu
                     && r.TryGetProperty("data", out var data) && data.TryGetProperty("status", out var status) && status.GetString() is { } s && s is "accepted" or "duplicate" or "rejected") result = s;
                 else if (reply is { } failure && failure.TryGetProperty("error", out var error) && error.TryGetProperty("retryable", out var retry) && retry.ValueKind == JsonValueKind.False) result = "rejected";
             }
-            outbox.Complete(row, result, DateTimeOffset.UtcNow);
+            // A stale worker cannot acknowledge or emit fallback native effects
+            // after another claim owns the row (or this lease has expired).
+            if (!outbox.Complete(row, result, DateTimeOffset.UtcNow)) continue;
             if (result is "rejected" or "local_fallback")
             {
                 Warn("local_fallback");
@@ -175,9 +180,29 @@ public sealed class HubIntegration(PartyStore store, HubOutbox outbox, AccountHu
     {
         try
         {
-            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
-            while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
-            { try { await DispatchOnce(stoppingToken).ConfigureAwait(false); } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; } catch { Warn("dispatch_unavailable"); } }
+            var pace = TimeSpan.FromSeconds(5);
+            var failures = 0;
+            await Task.Delay(pace, stoppingToken).ConfigureAwait(false);
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                try
+                {
+                    await DispatchOnce(stoppingToken).ConfigureAwait(false);
+                    await Task.Delay(pace, stoppingToken).ConfigureAwait(false);
+                    await outbox.WaitForWorkAsync(DateTimeOffset.UtcNow.AddMinutes(1),
+                        TimeProvider.System, stoppingToken).ConfigureAwait(false);
+                    failures = 0;
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+                catch
+                {
+                    _ready = false;
+                    Warn("dispatch_unavailable");
+                    failures = Math.Min(failures + 1, 5);
+                    await Task.Delay(TimeSpan.FromSeconds(Math.Min(60, 5 * (1 << (failures - 1))))
+                        + TimeSpan.FromMilliseconds(Random.Shared.Next(100, 500)), stoppingToken).ConfigureAwait(false);
+                }
+            }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
         finally

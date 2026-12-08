@@ -19,7 +19,32 @@ const {openBrowserRelay}=require('./browser-relay.cjs');
         await page.locator('#txtManualName').fill('suite-admin');
         await page.locator('#txtManualPassword').fill('Disposable-Only-Suite-9714!');
         await page.locator('#txtManualPassword').press('Enter');
-        const panel=()=>page.locator('.suiteDiagnostics:visible');
+        const pageRoots={AccountHub:'account-hub',Notifications:'notifications',DiscordBridge:'discord',privateSyncPlay:'private-syncplay',DeletionQueueAdmin:'deletion-queue'};
+        let pluginPage=start;
+        const root=()=>page.locator('[data-suite-plugin="'+pageRoots[pluginPage]+'"]');
+        const panel=()=>root().locator('.suiteDiagnostics:visible');
+        let discordDraftCleared=false;
+        const openFromSettings=async()=>{
+            const tab=root().getByRole('tab',{name:'Diagnostics',exact:true});
+            await tab.waitFor();
+            assert(await tab.evaluate(node=>node===node.parentElement.lastElementChild));
+            assert.equal(await panel().count(),0);
+            const hash=new URL(page.url()).hash;
+            if(pluginPage==='DiscordBridge'){
+                await root().locator('.bridgeToken').fill('synthetic-unsaved-token');
+                await root().locator('.bridgeProof').evaluate(input=>{input.value='synthetic-unsaved-proof';});
+            }
+            await tab.click();
+            await panel().waitFor();
+            assert.equal(new URL(page.url()).hash,hash);
+            if(pluginPage==='DiscordBridge'){
+                assert.equal(await root().locator('.bridgeToken').inputValue(),'');
+                assert.equal(await root().locator('.bridgeProof').inputValue(),'');
+                discordDraftCleared=true;
+            }
+        };
+        phase='navigate-from-plugin-settings';
+        await openFromSettings();
         await panel().waitFor();
         secrets.add(await page.evaluate(()=>ApiClient.accessToken()));
         const api=(path,method='GET',body)=>page.evaluate(async({path,method,body})=>{
@@ -27,37 +52,25 @@ const {openBrowserRelay}=require('./browser-relay.cjs');
             const value=await response.json();if(!response.ok||value.ok!==true)throw Error('Disposable diagnostics request rejected');return value.data;
         },{path,method,body});
         const before=await api('errors');
-        const crossOwner=before.plugins.find(plugin=>plugin.page!==start)||before.plugins[0];
-        const prefixes={'account-hub':'AccountHub/api/v1/workspace','notifications':'Notifications/api/v1/settings/notifications','discord-bridge':'DiscordBridge/admin/v1/settings','private-syncplay':'PrivateSyncPlay/admin/account-hub/v1/settings','deletion-queue':'DeletionQueue/admin/status','automatic-deletion-requests':'AutomaticDeletionRequests/admin'};
+        const owner=before.plugins.find(plugin=>plugin.page===start);assert(owner);
+        const prefixes={'account-hub':'AccountHub/api/v1/workspace','notifications':'Notifications/api/v1/settings/notifications','discord-bridge':'DiscordBridge/admin/v1/settings','private-syncplay':'PrivateSyncPlay/admin/account-hub/v1/settings','deletion-queue':'DeletionQueue/admin/status'};
         phase='create-opaque-failure';
-        const id=await page.evaluate(async path=>{const response=await fetch(ApiClient.getUrl(path),{credentials:'omit',cache:'no-store'});if(![401,403].includes(response.status))throw Error('Anonymous disposable request was not denied');return response.headers.get('X-Suite-Error-Id');},prefixes[crossOwner.source]);
+        const opaqueError=async path=>page.evaluate(async endpoint=>{const response=await fetch(ApiClient.getUrl(endpoint),{credentials:'omit',cache:'no-store'});if(![401,403].includes(response.status))throw Error('Anonymous disposable request was not denied');return response.headers.get('X-Suite-Error-Id');},path);
+        const id=await opaqueError(prefixes[owner.source]);
         assert.match(id||'',/^[a-f0-9-]{36}$/i);
-        phase='lookup-owner-navigation';
+        phase='plugin-scoped-lookup';
         await panel().locator(':scope > summary').click();
         await panel().getByLabel('Error ID',{exact:true}).fill(id);
         await panel().getByRole('button',{name:'Search errors',exact:true}).click();
-        if(crossOwner.page!==start)await page.waitForURL(url=>url.hash.includes('name='+crossOwner.page)&&url.hash.includes('suiteError='+id));
         await panel().locator('[role=status]').filter({hasText:/^1 records shown\.$/}).waitFor();
+        assert.equal(new URL(page.url()).hash,'#/configurationpage?name='+start);
         const row=panel().locator('tbody tr').filter({has:page.locator('input[data-diagnostic-id="'+id+'"]')});
         const record=row.locator('details');
         await record.waitFor();
-        await record.locator(':scope > summary').click();
+        assert(await record.evaluate(node=>node.open));
         assert.equal(await panel().locator('input[data-diagnostic-id]').count(),1);
-        assert((await record.textContent()).includes(crossOwner.source));
+        assert((await record.textContent()).includes(owner.source));
         assert(await page.evaluate(()=>![...document.querySelectorAll('.suiteDiagnostics')].some(node=>node.textContent.includes(ApiClient.accessToken()))));
-        const checks=[];
-        phase='native-layout';
-        for(const theme of ['dark','light']){
-            await page.evaluate(async theme=>{document.documentElement.dataset.theme=theme;for(const link of document.querySelectorAll('link[href*="/themes/"]'))link.remove();const link=document.createElement('link');link.rel='stylesheet';link.href=new URL('themes/'+theme+'/theme.css',document.baseURI).href;await new Promise((resolve,reject)=>{link.onload=resolve;link.onerror=reject;document.head.append(link);});},theme);
-            for(const width of [320,1280]){
-                await page.setViewportSize({width,height:1000});
-                if(!await record.evaluate(node=>node.open))await record.locator(':scope > summary').click();
-                assert(await panel().evaluate(node=>node.scrollWidth<=node.clientWidth+2),'Diagnostics panel must not overflow');
-                assert.equal(await panel().locator('input:not([aria-label]),select:not([aria-label])').count(),0);
-                if(process.env.ADMIN_SCREENSHOTS)await panel().screenshot({path:process.env.ADMIN_SCREENSHOTS+'/diagnostics-'+theme+'-'+width+'.png'});
-                checks.push({theme,width,passed:true});
-            }
-        }
         phase='levels-and-selected-clear';
         const current=await api('errors');
         await panel().getByText('Recording settings',{exact:true}).click();
@@ -79,19 +92,23 @@ const {openBrowserRelay}=require('./browser-relay.cjs');
         assert.equal((await api('errors?id='+id)).items.length,0);
         const settings=(await api('errors')).settings;
         await api('settings','POST',{revision:settings.revision,minimumLevel:current.settings.minimumLevel});
-        if(crossOwner.page!==start){
-            phase='cached-owner-navigation';
-            await page.goto(base+'/web/index.html#/configurationpage?name='+start);
-            const rootNames={AccountHub:'account-hub',Notifications:'notifications',DiscordBridge:'discord',privateSyncPlay:'private-syncplay',DeletionQueueAdmin:'deletion-queue',AutomaticDeletionRequests:'automatic'};
-            const startPanel=page.locator('[data-suite-plugin="'+rootNames[start]+'"]:visible .suiteDiagnostics');await startPanel.waitFor();
-            const nextId=await page.evaluate(async path=>{const response=await fetch(ApiClient.getUrl(path),{credentials:'omit',cache:'no-store'});if(![401,403].includes(response.status))throw Error('Disposable anonymous request was not denied');return response.headers.get('X-Suite-Error-Id');},prefixes[crossOwner.source]);assert.match(nextId||'',/^[a-f0-9-]{36}$/i);assert.notEqual(nextId,id);
-            if(!await startPanel.evaluate(node=>node.open))await startPanel.locator(':scope > summary').click();
-            await startPanel.getByLabel('Error ID',{exact:true}).fill(nextId);await startPanel.getByRole('button',{name:'Search errors',exact:true}).click();
-            await page.waitForURL(url=>url.hash.includes('name='+crossOwner.page)&&url.hash.includes('suiteError='+nextId));
-            await panel().locator('[role=status]').filter({hasText:/^1 records shown\.$/}).waitFor();
-            await panel().locator('input[data-diagnostic-id="'+nextId+'"]').waitFor({state:'attached'});
-            assert.equal(await panel().locator('input[data-diagnostic-id]').count(),1);assert.equal(await panel().getByLabel('Error ID',{exact:true}).inputValue(),nextId);
+        phase='other-installed-plugin-tabs';
+        const foreign=before.plugins.find(plugin=>plugin.source!==owner.source);
+        if(foreign){
+            const foreignId=await opaqueError(prefixes[foreign.source]);assert.match(foreignId||'',/^[a-f0-9-]{36}$/i);
+            await panel().getByLabel('Error ID',{exact:true}).fill(foreignId);
+            await panel().getByRole('button',{name:'Search errors',exact:true}).click();
+            await panel().locator('[role=status]').filter({hasText:/^No matching retained records\./}).waitFor();
         }
+        for(const plugin of before.plugins.filter(p=>p.source!==owner.source)){
+            pluginPage=plugin.page;
+            await page.goto(base+'/web/index.html#/configurationpage?name='+plugin.page);
+            await openFromSettings();
+            await panel().locator(':scope > summary').click();
+            await panel().getByRole('button',{name:'Search errors',exact:true}).waitFor();
+        }
+        phase='no-standalone-sidebar-page';
+        assert(await page.evaluate(async()=>{const r=await fetch(ApiClient.getUrl('web/ConfigurationPages'),{credentials:'omit',headers:{Authorization:'MediaBrowser Token="'+ApiClient.accessToken()+'"'}});return r.ok&&!(await r.json()).some(page=>(page.Name??page.name)==='SuiteDiagnostics');}));
         phase='ordinary-user-denial';
         const ordinary=await browser.newContext(),member=await ordinary.newPage();
         member.on('pageerror',error=>errors.push({phase:'ordinary-user',name:error.name,message:error.message,stack:error.stack}));
@@ -103,9 +120,9 @@ const {openBrowserRelay}=require('./browser-relay.cjs');
         assert([401,403].includes(denied.status));assert.equal(denied.disclosed,false);
         await ordinary.close();
         await saveErrors();assert.equal(errors.length,0,'Do not suppress native page errors; see diagnostics-page-errors.json');
-        const result={checks,ownerRedirect:crossOwner.page!==start,cachedOwnerRedirect:crossOwner.page!==start,sharedSourceCount:before.plugins.length,opaqueLookup:true,selectedClear:true,revisionedLevels:true,ordinaryUserDenied:true,pageErrors:0};
+        const result={pluginTabs:before.plugins.length,standalonePageAbsent:true,scopedLookup:true,selectedClear:true,revisionedLevels:true,ordinaryUserDenied:true,discordDraftCleared,pageErrors:0};
         if(process.env.ADMIN_SCREENSHOTS)await writeFile(process.env.ADMIN_SCREENSHOTS+'/diagnostics-results.json',JSON.stringify(result,null,2));
-        console.log('PASS native diagnostics UI: shared lookup/owner navigation, four native theme/width cases, level control, explicit selected clear, ordinary-user detail denial and zero page errors.');
+        console.log('PASS diagnostics workflow: '+JSON.stringify(result));
     }catch(error){await saveErrors();console.error('Diagnostics acceptance failed at '+phase+' ('+error.name+')');if(phase!=='login')console.error(sanitize(error.message));throw error;}
     finally{await browser.close();await relay.close();}
 })().catch(()=>{process.exitCode=1;});

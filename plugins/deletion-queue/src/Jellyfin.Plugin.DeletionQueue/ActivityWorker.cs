@@ -36,7 +36,6 @@ public sealed class ActivityWorker(QueueRuntime runtime, TargetResolver resolver
             runtime.Write(Guid.NewGuid(), "collector", "CollectionStarted", state =>
             {
                 QueueRules.BreakCoverage(state, "RestartWarmup", clock.GetUtcNow());
-                foreach (var p in state.Proposals.Where(p => p.Status == ProposalStatus.Claimed)) QueueRules.Uncertain(state, p.Id);
                 return true;
             });
             runtime.MarkCollectorStarted();
@@ -45,7 +44,8 @@ public sealed class ActivityWorker(QueueRuntime runtime, TargetResolver resolver
             while (!stoppingToken.IsCancellationRequested)
             {
                 // Bounded batch prevents playback traffic starving coverage checks or shutdown.
-                for (var i = 0; i < 64 && events.Reader.TryRead(out var captured); i++)
+                var processed = 0;
+                for (; processed < 64 && !stoppingToken.IsCancellationRequested && events.Reader.TryRead(out var captured); processed++)
                 {
                     try{
                         var key = resolver.ActivityKey(captured.Item);
@@ -55,12 +55,43 @@ public sealed class ActivityWorker(QueueRuntime runtime, TargetResolver resolver
                             foreach (var user in captured.Users) QueueRules.RecordActivity(state, user, key, captured.Session, captured.Stopped, captured.At);
                             return true;
                         });
-                    }catch{runtime.MarkCollectorFailed();if(!runtime.Available)throw;logger.LogWarning("Activity observation was incomplete; a new verified coverage window is required.");}
+                     }
+                     catch
+                     {
+                         var wasHealthy = runtime.CollectorHealthy;
+                         runtime.MarkCollectorFailed();
+                         if (!runtime.Available) throw;
+                         if (wasHealthy) logger.LogWarning("Activity processing was incomplete; fresh playback verification is required.");
+                     }
                     finally{fence.Captured();}
                 }
+                stoppingToken.ThrowIfCancellationRequested();
                 if (Stopwatch.GetTimestamp() >= nextTick)
-                { Tick(); nextTick = Stopwatch.GetTimestamp() + (30 * Stopwatch.Frequency); }
-                await Task.Delay(100, stoppingToken);
+                {
+                    try { Tick(); }
+                    catch (QueueException e) when (e.Code == "QueueBusy")
+                    {
+                        // Coverage remains incomplete until a later heartbeat
+                        // commits and the native activity scan is verified.
+                        runtime.MarkCollectorFailed();
+                    }
+                    nextTick = Stopwatch.GetTimestamp() + (30 * Stopwatch.Frequency);
+                }
+                if (processed > 0)
+                {
+                    // Preserve write pacing even when a flood arrives as many small batches.
+                    await Task.Delay(100, stoppingToken);
+                    continue;
+                }
+                var remaining = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), nextTick);
+                if (remaining <= TimeSpan.Zero) continue;
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                deadline.CancelAfter(remaining);
+                try
+                {
+                    if (!await events.Reader.WaitToReadAsync(deadline.Token)) break;
+                }
+                catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested) { /* Heartbeat due. */ }
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
@@ -78,15 +109,16 @@ public sealed class ActivityWorker(QueueRuntime runtime, TargetResolver resolver
             try { sessions.PlaybackStopped -= Stopped; } catch (Exception) { }
             try { userData.UserDataSaved -= Interaction; } catch (Exception) { }
             events.Writer.TryComplete();
+            while (events.Reader.TryRead(out _)) fence.Captured();
         }
     }
 
     private void Tick()
     {
         var now = clock.GetUtcNow();
-        var elapsed = Stopwatch.GetElapsedTime(lastTimestamp);
+        var timestamp = Stopwatch.GetTimestamp();
+        var elapsed = Stopwatch.GetElapsedTime(lastTimestamp, timestamp);
         var clockHealthy = Math.Abs(((now - lastUtc) - elapsed).TotalSeconds) < 10;
-        lastUtc = now; lastTimestamp = Stopwatch.GetTimestamp();
         var gap=runtime.CollectorFailureGeneration;
         var recovering=!runtime.CollectorHealthy;
         runtime.Write(Guid.NewGuid(), "collector", "CoverageHeartbeatAndEvaluation", state =>
@@ -95,15 +127,18 @@ public sealed class ActivityWorker(QueueRuntime runtime, TargetResolver resolver
             if (recovering) QueueRules.BreakCoverage(state, "CollectorFailure", now);
             state.CoverageHealthy = runtime.CollectorHealthy && state.ClockHealthy;
             state.LastHeartbeat = now;
-            if (state.CoverageHealthy) state.CoverageProblem = "ContinuousObservationWarmup";
-            foreach (var p in state.Proposals.Where(p => !p.Terminal && p.Claim is null))
+            if (state.CoverageHealthy) state.CoverageProblem = "NativeHistoryVerificationRequired";
+            foreach (var p in state.Proposals.Where(p => !p.Terminal && p.Claim is null && !QueueRules.HistoricalMediaNeedsReview(p)))
             {
                 var previous = (p.Status, p.Reason, p.NotBefore, p.EligibleSince, p.DelayFloorHours);
-                var owner = identity.Account(p.OwnerId);
-                QueueRules.Expire(state, p, now);
-                var authorized = owner.Enabled && (p.AutomaticAuthorizerId is not {} authorizer || identity.Account(authorizer) is {Enabled:true,Administrator:true}) && resolver.Accessible(owner.Id, p.Target) &&
-                    QueueRules.Authority(state, owner.Id) != ProposalAuthority.Denied &&
-                    (QueueRules.Authority(state, owner.Id) == ProposalAuthority.AnyAccessibleItem || p.Target.OwnRequestVerified);
+                 QueueRules.Expire(state, p, now);
+                 if (p.Terminal) continue;
+                 var owner = identity.Account(p.OwnerId);
+                 var authority = QueueRules.Authority(state, owner.Id);
+                 var authorized = owner.Enabled && authority != ProposalAuthority.Denied &&
+                     (authority == ProposalAuthority.AnyAccessibleItem || p.Target.OwnRequestVerified) &&
+                     (p.AutomaticAuthorizerId is not { } authorizer || identity.Account(authorizer) is { Enabled: true, Administrator: true }) &&
+                     resolver.Accessible(owner.Id, p.Target);
                 // The execution worker supplies fresh target/inventory evidence. Do not erase its eligibility epoch here.
                 if (!authorized || !state.CoverageHealthy)
                     QueueRules.Evaluate(state, p, new EvaluationEvidence(authorized, false, false, true, true), now);
@@ -111,8 +146,9 @@ public sealed class ActivityWorker(QueueRuntime runtime, TargetResolver resolver
             }
             return true;
         });
-        // A recorded gap starts a NEW observation epoch; never restore missed
-        // history. A newer concurrent fault is not acknowledged by this write.
+        lastUtc = now; lastTimestamp = timestamp;
+        // A newer concurrent fault is not acknowledged by this write. Recovering
+        // collector health does not replace a fresh native-history verification.
         if(recovering)runtime.AcknowledgeCollectorGap(gap);
     }
 

@@ -5,12 +5,12 @@
 | Workflow | Trigger and purpose |
 |---|---|
 | `tests.yml` | Push, pull request, manual or reusable call: one Windows/Linux unit matrix, standalone installation matrix, lint and suite browser acceptance. Select `all` or one plugin. |
-| `integration.yml` | Weekly, manual or reusable call: disposable combinations, native Security and external-service acceptance. The public sentinel tunnel is manual opt-in only. |
+| `integration.yml` | Weekly, manual or reusable call: disposable combinations, native Security, installed Account Hub against Seerr, and Arr provider reads. The public sentinel tunnel is manual opt-in only. |
 | `.github/dependabot.yml` | Native hourly grouped discovery for NuGet, npm, SDK, Actions and Compose; no custom discovery secret. |
 | `dependency-maintenance.yml` | Hourly/manual residual updater for embedded tools/images and upstream markers. Supplements a pending Dependabot PR or opens a residual-only PR. |
 | `dependency-validation.yml` | Eligible same-repository bot PRs: dependency-only scope and full shared acceptance, without custom secrets. |
 | `dependency-promotion.yml` | Trusted default-branch `workflow_run` phase: verify the successful exact-head/base run, protected merge and immutable patch release. |
-| `release-all.yml` | **Release plugins**: one manual selector for `all` or an independent plugin, plus plugin-prefixed tag triggers. Exact source, immutable tags and protected approval remain required. |
+| `release-all.yml` | **Release plugins**: one selector for `all` or one plugin; plugin-prefixed tag triggers also work. Tests and packages use the selected merged SHA. New tags are created inside protected publication. |
 | `update-manifest.yml` | Update platform catalogs and live README metadata from validated published assets; no rebuild. |
 
 ## Shared implementation
@@ -38,8 +38,8 @@ drop their test coverage. Repository protection settings are not edited here.
 
 ## Safety and operation
 
-Read [dependency maintenance](../docs/dependency-maintenance.md) for bot setup,
-latest-only rules and update scope, and the [release checklist](../docs/github-release-checklist.md)
+Read [dependency maintenance](../docs/dev/dependency-maintenance.md) for bot setup,
+latest-only rules and update scope, and the [release checklist](../docs/dev/independent-plugin-releases.md#release-checklist)
 before publishing. Freshness or discovery failures stop tests/releases; immutable
 release source is not silently rewritten. The `plugin-release` environment,
 exact-head/base assertions and catalog validation remain in force.
@@ -52,4 +52,4 @@ workflow run history may remain visible in Actions after the files are removed.
 
 No default workflow loads the local `.env` or starts human Discord testing.
 Local results do not prove hosted CI, physical Windows/ARM or production safety.
-See [current review status](../docs/review-status.md) for actual acceptance gaps.
+See [current review status](../docs/dev/review-status.md) for actual acceptance gaps.

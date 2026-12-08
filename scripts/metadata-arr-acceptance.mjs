@@ -9,19 +9,23 @@ import { ensureTargets, assertRuntimeVersion, freshDockerArguments } from './lat
 const docker=(...args)=>execFileSync('docker',freshDockerArguments(args),{encoding:'utf8',stdio:['ignore','pipe','pipe'],maxBuffer:2*1024*1024}).trim();
 const targets=[['sonarr','8989'],['radarr','7878']];
 const env={...process.env};
-const releases = await ensureTargets(['jellyfin', 'sonarr', 'radarr'], { pull: ['sonarr', 'radarr'] });
-// Bootstrap .NET against the same Jellyfin snapshot as this external fixture.
-execFileSync(process.execPath, ['scripts/prepare-test-targets.mjs', '--services=jellyfin', '--output=' + process.env.SUITE_TEST_TARGETS], { env: process.env, stdio: 'pipe' });
-env.SUITE_TEST_TARGETS = process.env.SUITE_TEST_TARGETS;
-env.SUITE_TEST_RUN_ID = process.env.SUITE_TEST_RUN_ID;
-env.SUITE_JELLYFIN_PROPS = join(dirname(process.env.SUITE_TEST_TARGETS), 'Jellyfin.Latest.props');
 const suffix = randomUUID().slice(0, 8), owned = [];
+const network = 'suite-metadata-' + suffix;
+let networkCreated = false;
 // undici can wait on unreferenced handles during early API startup on Windows.
 const keepAlive = setInterval(() => {}, 1000);
 try {
-for(const [source,port]of targets){
+ const releases = await ensureTargets(['jellyfin', 'sonarr', 'radarr'], { pull: ['sonarr', 'radarr'] });
+ // Bootstrap .NET against the same Jellyfin snapshot as this external fixture.
+ execFileSync(process.execPath, ['scripts/prepare-test-targets.mjs', '--services=jellyfin', '--output=' + process.env.SUITE_TEST_TARGETS], { env: process.env, stdio: 'pipe' });
+ env.SUITE_TEST_TARGETS = process.env.SUITE_TEST_TARGETS;
+ env.SUITE_TEST_RUN_ID = process.env.SUITE_TEST_RUN_ID;
+ env.SUITE_JELLYFIN_PROPS = join(dirname(process.env.SUITE_TEST_TARGETS), 'Jellyfin.Latest.props');
+ docker('network', 'create', '--label', 'jellyfin.suite.metadata-test=' + suffix, network);
+ networkCreated = true;
+ for(const [source,port]of targets){
     const name='suite-metadata-'+source+'-'+suffix;
-    docker('create', '--name', name, '--label', 'jellyfin.suite.metadata-test=' + suffix, '-p', '127.0.0.1::' + port, '-v', '/config', '--tmpfs', '/test-media', releases[source].imageDigest);
+     docker('create', '--name', name, '--network', network, '--label', 'jellyfin.suite.metadata-test=' + suffix, '-p', '127.0.0.1::' + port, '-v', '/config', '--tmpfs', '/test-media', releases[source].imageDigest);
     owned.push(name); docker('start', name);
     let config;
     for (let attempt=0; attempt<90; attempt++) {
@@ -59,5 +63,15 @@ console.log('PASS synthetic Sonarr/Radarr real API metadata provider reads; no d
 } finally {
     clearInterval(keepAlive);
     // Never inspect, stop or seed retained fixed-name/operator containers.
-    for (const name of owned.reverse()) docker('rm', '-f', '-v', name);
+    const cleanup = [];
+    for (const name of owned.reverse()) {
+        try { docker('rm', '-f', '-v', name); } catch { cleanup.push(name); }
+    }
+    if (networkCreated) {
+        try { docker('network', 'rm', network); } catch { cleanup.push(network); }
+    }
+    if (cleanup.length) {
+        console.error('Could not remove owned fixtures: ' + cleanup.join(', '));
+        process.exitCode = 1;
+    }
 }

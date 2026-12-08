@@ -45,9 +45,9 @@ public sealed class SettingsController(BridgeStore store, BridgeRuntime runtime,
             permissionUsers = users.Take(500).Select(user => (object)new { id = user.Id.ToString("D"), name = user.Username }).ToArray();
         } catch { permissionUsersStatus = "unavailable"; }
         return Envelope(new { revision = value.Revision, settings = value.Settings, effectivePublicServerUrl=publicUrl?.AbsoluteUri.TrimEnd('/'), tokenConfigured = value.Token is not null, connected = runtime.Connected, state = runtime.State, instanceCode=runtime.InstanceCode, botUsername=runtime.BotUsername, botId=runtime.ApplicationId, interactions = runtime.Interactions.Snapshot(),
-            permissionActions = BridgePermissions.Catalog, permissionUsers, permissionUsersStatus,
+            permissionActions = BridgePermissions.Catalog, permissionUsers, permissionUsersStatus, libraryEmbedExample = LibraryEmbedTemplate.Example,
             authorization = "Native Jellyfin administrator authorization; no fresh factor or typed confirmation for Discord transport settings",
-            security = security.State, libraryFolders = libraries, libraryStatus, libraryHealth = services.GetRequiredService<Jellyfin.LibraryNotifications.LibraryNoticeStore>().Health(), libraryCaptureOwner = notifications ? "Notifications (single observer; Discord Bridge owns channel delivery)" : "Unavailable — install Notifications; Bridge retains transport history only",
+            security = security.State, libraryFolders = libraries, libraryStatus, libraryHealth = services.GetRequiredKeyedService<Jellyfin.LibraryNotifications.LibraryNoticeStore>(ServiceRegistrator.LibraryStoreKey).Health(), libraryCaptureOwner = notifications ? "Notifications (single observer; Discord Bridge owns channel delivery)" : "Unavailable — install Notifications; Bridge retains transport history only",
             features = new[] {
                 new { id = "transport", name = "Bot / generic Discord delivery", available = true, reason = "No other suite plugin is required.", fix = "Configure this bot and its Discord permissions." },
                 new { id = "notifications", name = "Library, queue, automation and account notifications", available = notifications, reason = notifications?"Notifications observes library additions and routes registered producers; private DMs require a verified account link and personal preferences.":"Notifications is missing; no new library events are observed. Generic bot transport remains independent.", fix = "Install Notifications, restart, then configure library events, approved channel routes or linked-user DMs." },
@@ -55,6 +55,29 @@ public sealed class SettingsController(BridgeStore store, BridgeRuntime runtime,
                 new { id = "watchparty", name = "Native watch-party invitations", available = hub && syncplay, reason = !hub ? "A verified account link from Account Hub is required." : !syncplay ? "Private SyncPlay's native party provider is missing or unavailable." : "Required identity and native party providers are installed.", fix = "Install and enable Account Hub and Private SyncPlay, restart, link your account, then open a real Jellyfin playback session." }
             } });
     }
+    [HttpPost("library-embed/preview"), RequestSizeLimit(65536)]
+    public async Task<IActionResult> PreviewEmbed(LibraryEmbedPreview body)
+    {
+        if (!await Administrator()) return Envelope(new { code = "unauthorized" }, 403, false);
+        if (body.Kind is not ("movie" or "episode")) return Envelope(new { code = "invalid_request" }, 400, false);
+        try
+        {
+            var sample = LibraryEmbedTemplate.Sample(body.Kind);
+            var card = body.Template is null ? LibraryDiscordCard.Create(sample, body.Artwork)
+                : LibraryEmbedTemplate.Parse(body.Template).Render(sample, body.Artwork);
+            return Envelope(new
+            {
+                card.Title, card.Description, color = card.Color?.RawValue, card.Timestamp,
+                author = card.Author?.Name, footer = card.Footer?.Text,
+                fields = card.Fields.Select(field => new { field.Name, field.Value, field.Inline }),
+                image = card.Image is not null, thumbnail = card.Thumbnail is not null
+            });
+        }
+        catch (LibraryEmbedException ex) { return Envelope(new { code = ex.Code, message = ex.Message }, 400, false); }
+    }
+
+    public sealed record LibraryEmbedPreview(string Kind, string? Template, bool Artwork);
+
     [HttpPost("connection/test")]
     public async Task<IActionResult> TestConnection(CancellationToken ct)
     {
@@ -101,24 +124,34 @@ public sealed class SettingsController(BridgeStore store, BridgeRuntime runtime,
                 // do not add a fresh-factor or typed-confirmation requirement.
                 evidence = await services.GetRequiredService<CommandAuthorization>().AuthorizeAsync(new(caller.UserId, caller.Token!, trusted), new(StepUpLevel.Everything), CommandRisk.Operational, false, confirmation, "CONFIRM ACCOUNT HUB CHANGE", proof, ct);
             }
-            var config = body.GetProperty("settings").Deserialize<Configuration>(Json) ?? throw new ArgumentException();
-            // Older compatible settings clients do not know this new section.
-            // Omission must not erase explicit permission denials/overrides.
-            if (!body.GetProperty("settings").TryGetProperty("permissions", out _)) config.Permissions = store.Read().Settings.Permissions;
-            if (!body.GetProperty("settings").TryGetProperty("inviteMaxUses",out _)) { var old=store.Read().Settings; config.InviteDefaultUses=old.InviteDefaultUses;config.InviteMaxUses=old.InviteMaxUses;config.InviteDefaultExpiryMinutes=old.InviteDefaultExpiryMinutes;config.InviteMaxExpiryMinutes=old.InviteMaxExpiryMinutes; }
-            if (!body.GetProperty("settings").TryGetProperty("watchPartyUses",out _)) { var old=store.Read().Settings;config.WatchPartyUses=old.WatchPartyUses;config.WatchPartyExpiryMinutes=old.WatchPartyExpiryMinutes;config.WatchPartyGuests=old.WatchPartyGuests; }
+            var settings = body.GetProperty("settings");
+            var config = settings.Deserialize<Configuration>(Json) ?? throw new ArgumentException();
+            Configuration? previous = null;
+            Configuration Old() => previous ??= store.Read().Settings;
+            // Older clients omit these sections. Preserve the saved choices.
+            if (!settings.TryGetProperty("permissions", out _)) config.Permissions = Old().Permissions;
+            if (!settings.TryGetProperty("inviteMaxUses",out _)) { var old = Old(); config.InviteDefaultUses=old.InviteDefaultUses;config.InviteMaxUses=old.InviteMaxUses;config.InviteDefaultExpiryMinutes=old.InviteDefaultExpiryMinutes;config.InviteMaxExpiryMinutes=old.InviteMaxExpiryMinutes; }
+            if (!settings.TryGetProperty("watchPartyUses",out _)) { var old = Old(); config.WatchPartyUses=old.WatchPartyUses;config.WatchPartyExpiryMinutes=old.WatchPartyExpiryMinutes;config.WatchPartyGuests=old.WatchPartyGuests; }
+            if (!settings.TryGetProperty("libraryArtworkEnabled", out _)) config.LibraryArtworkEnabled = Old().LibraryArtworkEnabled;
+            if (!settings.TryGetProperty("libraryEmbedTemplateV1", out _)) config.LibraryEmbedTemplateV1 = Old().LibraryEmbedTemplateV1;
             var token = body.TryGetProperty("token", out var secret) && secret.ValueKind == JsonValueKind.String ? secret.GetString() : null;
             var clear = body.TryGetProperty("clearToken", out var clearToken) && clearToken.ValueKind == JsonValueKind.True;
             var info = await authorization.GetAuthorizationInfo(HttpContext);
-            var audit = await new AccountHub.Api.AccountHubClient(services).CallAsync("audit.publish", new { schemaVersion = 1, eventId = Guid.NewGuid(), source = "account-hub", eventType = "discord.settings.changing", actorUserId = info.UserId, outcome = "success", occurredAt = DateTimeOffset.UtcNow, metadata = new { reason = "discord_configuration" } }, ct);
             // Core settings and their local non-secret audit are one durable transaction.
             // Optional Hub audit forwarding must never be a dependency of standalone settings.
-            store.Save(config, body.GetProperty("revision").GetInt64(), token, clear, info.UserId, evidence.Method, evidence.FallbackReason);
-            return Envelope(new { status = "saved", revision = body.GetProperty("revision").GetInt64() + 1 });
+            var revision = body.GetProperty("revision").GetInt64();
+            store.Save(config, revision, token, clear, info.UserId, evidence.Method, evidence.FallbackReason);
+            try
+            {
+                await new AccountHub.Api.AccountHubClient(services).CallAsync("audit.publish", new { schemaVersion = 1, eventId = Guid.NewGuid(), source = "account-hub", eventType = "discord.settings.changing", actorUserId = info.UserId, outcome = "success", occurredAt = DateTimeOffset.UtcNow, metadata = new { reason = "discord_configuration" } }, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { /* The local change is already committed. */ }
+            return Envelope(new { status = "saved", revision = revision + 1 });
         }
         catch (SecurityFailure ex) { return Envelope(new { code = ex.Code }, ex.Status, false); }
         catch (NativeAuthorizationFailure) { return Envelope(new { code = "unauthorized" }, 403, false); }
         catch (InvalidOperationException) { return Envelope(new { code = "revision_changed" }, 409, false); }
+        catch (LibraryEmbedException ex) { return Envelope(new { code = ex.Code, message = ex.Message }, 400, false); }
         catch (Exception ex) when (ex is ArgumentException or JsonException or KeyNotFoundException) { return Envelope(new { code = "invalid_request" }, 400, false); }
     }
     private IActionResult Envelope(object data, int status = 200, bool ok = true) => new JsonResult(ok ? (object)new { apiVersion = "1", ok, data } : new { apiVersion = "1", ok, error = data }, Json) { StatusCode = status };

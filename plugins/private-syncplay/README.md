@@ -1,32 +1,21 @@
 # Private SyncPlay
 
-## Current dependencies and installation
+## Set up and start a party
 
 Install Private SyncPlay from the [combined platform catalog](../../README.md#installation-and-upgrades),
-restart Jellyfin and configure **Dashboard → Plugins → Private SyncPlay**. Core
-parties require no other suite plugin. Optional notices use Notifications; Hub
-supplies identity/audit and Bridge supplies Discord commands/delivery. Guest
-viewing requires HTTPS, Jellyfin's FFmpeg and current owner media/conversion
-permissions. Guest sharing is off by default. Do not combine with another plugin
-replacing `ISyncPlayManager`.
+and restart Jellyfin. Open **Watch parties** from the Web toolbar or player.
+Choose a public party to show it in the list, or a private party to share by code
+or link. Start playback using Jellyfin's usual controls.
 
-Current monorepo commands, run from the repository root:
+To invite someone without an account, enable guest invitations in
+**Dashboard → Plugins → Private SyncPlay**, then create a guest-enabled link.
+Open both Jellyfin and the link over HTTPS. Review **Existing links** to revoke
+one, **Party members** to manage participants, or **Party permissions** to
+change party-wide access or end the party.
+Ending the party or restarting Jellyfin invalidates its links.
 
-```powershell
-npm ci --ignore-scripts --prefix plugins/private-syncplay
-pwsh -File scripts/test.ps1 -Plugin private-syncplay
-```
-
-Use the SDK in `global.json`, current stable Node.js and PowerShell 7+. Test/package
-wrappers discover current stable Jellyfin automatically; `Jellyfin.Target.props`
-is an IDE baseline, not the CI target. Use **Release plugins → private-syncplay**
-and the [release policy](../../docs/independent-plugin-releases.md).
-Local builds do not publish catalogs. Check [current evidence](../../docs/review-status.md)
-before deployment; hardware, proxy, skin and human playback acceptance remain separate.
-
-## Overview
-
-Native .NET 10 plugin with private SyncPlay groups, limited invite links, administrator-controlled guest viewing, and bundled Jellyfin Web controls.
+Parties do not require other suite plugins. Do not install alongside another
+plugin that replaces Jellyfin's SyncPlay manager.
 
 ## Features
 
@@ -55,23 +44,44 @@ archive as a plugin or mix dependency DLLs from different package sets.
 - Server/per-user plugin configuration persists across upgrades. Parties, invitations and guest cookies are deliberately invalidated on restart; hosts must create new parties/links. No temporary guest is turned into an account during an upgrade.
 - Back up Jellyfin's data/configuration before upgrading. For manual updates, stop Jellyfin and replace the DLLs together in the existing manual-install directory; do not mix plugin and API DLLs from different packages or create duplicate unversioned copies. Prefer catalog installation for native version selection and update tracking.
 
-## Development and configuration
-
-Use the root selected-plugin test/package wrappers described above and the
-[testing guide](../../docs/testing.md). The package embeds its Web scripts and
-hls.js with its license; do not bundle Jellyfin server assemblies.
+## Using Watch parties
 
 Configure **Dashboard → Plugins → Private SyncPlay**. Use the **Watch parties** toolbar button in Jellyfin Web to create a party, select its mode and concurrent-viewer cap, join by code, and manage invitations. The usual SyncPlay controls continue to handle signed-in playback.
 
-New invitation links are copied automatically when clipboard permission is available; otherwise the link is selected for manual copying. Creating another link replaces the displayed secret without revoking the previous invitation. Revocation clears the displayed link and disables copying. Group creation and joining wait for this device's native realtime connection and close plugin dialogs before sending the action, leaving native player navigation unobstructed. SyncPlay synchronizes playback, not members' browsing pages. Uncertain join responses are not automatically replayed.
+**Create party** suggests `username's party` using your Jellyfin username.
+You can edit it and, when both modes are allowed, select **Private** or
+**Public** under **Visibility**. After creation the same dialog shows the
+party controls.
 
-While a party/invitation dialog is open, typing and scrolling stay in that dialog instead of triggering player shortcuts or volume commands. An early input guard loads before Jellyfin's scripts, intercepting window capture handlers rather than relying on dialog bubbling. Normal text entry, tab navigation, Escape and scrolling are preserved; player shortcuts resume after all party dialogs close. After updating the plugin, restart Jellyfin and reload existing web tabs to load this early guard.
+**Public parties** opens below **Join by code**. Your parties appear first,
+followed by newer parties. The table shows viewer counts, up to four viewer
+icons, playback state and, when your account can access the media, the title,
+artwork and progress. The browser is available outside an active party. Administrators
+can enable **Let administrators browse and join private parties** in the
+plugin settings. For eligible administrators, the same list includes private
+parties marked **Private**. Party admission and Jellyfin library access still
+apply.
 
-Guest links must be created and opened over **HTTPS**. The web controls disable guest-link creation on an HTTP connection; account-only invitations remain available.
+Create invites directly from **Link options**. The options are hidden after
+creation and the link is copied if the browser allows it. **Done** clears the
+displayed link but keeps it active under **Existing links**, where expiries
+show as time remaining. **Revoke** stops the link and disconnects its guests.
+
+Creation and joining wait for this device's native realtime connection.
+Joining or rejoining closes the dialog so Jellyfin can open the party's current
+queue. **Watch parties** is available in the Web toolbar and player controls;
+click outside the dialog or press Escape to dismiss it. **SyncPlay settings**
+opens Jellyfin’s settings for the active group on supported Web layouts. If
+the device is in a native group that the plugin cannot match to a party, it
+offers **Leave SyncPlay group**. Uncertain changes are not automatically repeated.
+
+After updating, restart Jellyfin and reload open Web tabs to load the new controls.
+
+Guest links must be created and opened over **HTTPS**. On HTTP, the link options only allow account invitations.
 
 ### Optional Account Hub integration
 
-The [Account Hub adapter/outbox documentation](docs/account-hub-integration.md) covers the shared v1 administrator API, revisions, replay-safe commands, administrator exclusions, event redaction, native fallback and rollback. Account Hub remains optional; it never authorizes guest playback or owns party credentials. Installed Hub/Security acceptance applies only to its recorded package set.
+The [Account Hub adapter/outbox documentation](../../docs/main/private-syncplay-hub-adapter.md) covers the shared v1 administrator API, revisions, replay-safe commands, administrator exclusions, event redaction, native fallback and rollback. Account Hub remains optional; it never authorizes guest playback or owns party credentials. Installed Hub/Security acceptance applies only to its recorded package set.
 
 ### Guest player and account invitations
 
@@ -89,9 +99,12 @@ GUID/API identity, numeric version/ABI, direct immutable ZIP URL, root DLL layou
 and exact MD5 required by Jellyfin. MD5 is not a signature; trust only approved
 repositories. The SDK keeps its API version independently of plugin releases.
 
-### Releases
+### Development and releases
 
-Use **Release plugins → private-syncplay** and the [release guide](../../docs/independent-plugin-releases.md).
+Run `pwsh -File scripts/test.ps1 -Plugin private-syncplay` from the repository
+root after installing the frontend dependencies in the [testing guide](../../docs/dev/testing.md).
+
+Use **Release plugins → private-syncplay** and the [release guide](../../docs/dev/independent-plugin-releases.md).
 Tests, packages and publication share current-run targets; existing versions/assets
 are never overwritten. Catalog-only repair uses the existing published bytes, not
 a rebuild. Local builds do not publish or update installed servers.
@@ -143,7 +156,9 @@ Only the party owner can issue or revoke links. Revoking a link disconnects gues
 
 ### Owner moderation
 
-The owner's **Watch parties** dialog includes a native-styled participant table and party-only controls:
+**Party members** updates while the dialog is open. Party-wide changes in
+**Party permissions** save after a short pause or when the popup closes.
+Disabling guest access asks for confirmation in place of the switch.
 
 - Lock/unlock new viewers, disable guest access, adjust the viewer cap within the administrator's limit, and end the party for everyone.
 - Restrict signed-in participants' playback and queue permissions, with both party-wide ceilings and per-account switches. Queue editing requires playback permission to prevent queue changes becoming an indirect seek/skip bypass. Account permissions apply to every device of that account in this party and survive leaving/rejoining it.
@@ -151,7 +166,7 @@ The owner's **Watch parties** dialog includes a native-styled participant table 
 - **Kick and block** removes all of a signed-in account's sessions and blocks rejoining this party by public list, code, or invitation, including new devices. **Allow rejoining** removes the block but does not automatically rejoin the account or reset its permissions. Other parties and Jellyfin account permissions are unaffected.
 - **Kick and revoke link** removes a guest by revoking its admission invitation. The confirmation shows how many guest sessions share that link: **all of those sessions** are disconnected and the old link can no longer admit anyone. Anonymous people cannot be reliably identified across cleared cookies, new browsers, or newly issued invitations; this is not an identity-based permanent ban. Use separate links when individual guest removal is important.
 
-Locking joins preserves existing viewers. Disabling guest access permanently revokes current guest-enabled links and their leases; turning it back on does not resurrect them. The owner retains control and cannot kick/demote themselves; they may leave or end the party. Destructive actions require UI confirmation. Permissions and participant targets are revalidated on every server request; non-owners cannot fetch the management roster or call moderation operations. Restricted signed-in viewers are excluded from group buffering waits, and their buffering/readiness/ignore-wait reports cannot pause or reposition the group. Their ordinary session-progress reports cannot become an alternate authority for guest media either: if no playback-authorized signed-in member is playing, guests wait instead of following a read-only viewer. A native removal/wait-policy cleanup failure ends the affected party rather than leaving a partially enforced group. These are party controls, not restrictions on a signed-in account's pre-existing access to Jellyfin outside the party.
+Locking joins preserves existing viewers. Disabling guest access permanently revokes current guest-enabled links and their leases; turning it back on does not resurrect them. The owner retains control and cannot kick/demote themselves; they may leave or end the party. Ending the party, kicking a member or guest, and disabling guest access require confirmation. Permissions and participant targets are revalidated on every server request; non-owners cannot fetch the management roster or call moderation operations. Restricted signed-in viewers are excluded from group buffering waits, and their buffering/readiness/ignore-wait reports cannot pause or reposition the group. Their ordinary session-progress reports cannot become an alternate authority for guest media either: if no playback-authorized signed-in member is playing, guests wait instead of following a read-only viewer. A native removal/wait-policy cleanup failure ends the affected party rather than leaving a partially enforced group. These are party controls, not restrictions on a signed-in account's pre-existing access to Jellyfin outside the party.
 
 ## Guest security model
 
@@ -161,7 +176,7 @@ Guests receive an opaque HttpOnly, Secure, SameSite=Strict, path-scoped session 
 
 Guest endpoints expose only current playback state and a generated, sliding-window HLS stream. They never accept a source URL, library item ID, media path, or FFmpeg options from the guest. Every manifest and segment request checks the party, guest lease, owner sharing permission, current item, and owner library access. The player exposes local volume but no party controls; guests cannot send buffering/pause/seek/queue commands to SyncPlay.
 
-Guest playback prefers a compatible **existing native HLS stream from a signed-in party member**, read-only through scoped guest delivery. Otherwise it uses **one shared guest HLS process per party**, through Jellyfin's configured FFmpeg executable. It follows an authenticated participant's reported playback position; it does not add guest sessions to Jellyfin's core SyncPlay engine or pause members while guests buffer. Expect browser/network synchronization tolerance, not frame-accurate playback. Administrator guest permission is an explicit delegation to stream the party's current video to unauthenticated people. The owner must retain media playback and SyncPlay permissions, plus remuxing/audio/video conversion permissions **only for the operations actually required**.
+Guest playback takes its item, position and play/pause state from the native group. An eligible controlling participant must be on that exact item; their ordinary session reports can supply track choices but cannot select guest media or move the group. The plugin borrows a compatible **existing native HLS stream** read-only, or uses **one shared guest HLS process per party** through Jellyfin's FFmpeg. Guests do not join the native waiting set. Expect browser/network synchronization tolerance, not frame-accurate playback. Administrator guest permission explicitly delegates the party's current video to unauthenticated viewers. The owner must retain media playback and SyncPlay permissions, plus the conversion permissions needed for that stream.
 
 ### Failure containment
 
@@ -175,7 +190,7 @@ Party/guest state is in memory: there are no party tables, durable party resurre
 
 The plugin-owned guest encoder stops when the final guest lease is removed, including leave, revocation, expiry and party teardown; signed-in viewers alone do not keep it running. A borrowed member stream is only detached: the plugin never kills, pings to prolong, or deletes the signed-in viewer's native stream/cache. Other guests/parties and normal Jellyfin transcodes are unaffected.
 
-See [security review and regression coverage](docs/security-review.md). These safeguards are not a guarantee against all crashes or corruption: plugins and FFmpeg run with the server's privileges. Keep backups and Jellyfin/FFmpeg patched, use trusted plugins and media, run Jellyfin as an unprivileged user/container with read-only media and appropriate CPU/memory limits, and verify proxy behavior before Internet exposure. Jellyfin's existing public login, branding and server-info endpoints remain public even without this plugin.
+See [security review and regression coverage](../../docs/dev/private-syncplay-security-review.md). These safeguards are not a guarantee against all crashes or corruption: plugins and FFmpeg run with the server's privileges. Keep backups and Jellyfin/FFmpeg patched, use trusted plugins and media, run Jellyfin as an unprivileged user/container with read-only media and appropriate CPU/memory limits, and verify proxy behavior before Internet exposure. Jellyfin's existing public login, branding and server-info endpoints remain public even without this plugin.
 
 ### Encoding policy: follow Jellyfin
 
@@ -282,8 +297,8 @@ Automated tests exercise admission limits, private ID/list guards, invitation an
 
 ## References
 
-- [Current installation](../../README.md#installation-and-upgrades) · [Dependencies](../../docs/dependencies.md)
-- [Testing](../../docs/testing.md) · [Current release procedures](../../docs/independent-plugin-releases.md)
-- [Plugin/guest UI SDK](docs/plugin-api.md) · [Hub adapter](docs/account-hub-integration.md)
-- [Security review](docs/security-review.md) · [Current evidence](../../docs/review-status.md)
+- [Current installation](../../README.md#installation-and-upgrades) · [Dependencies](../../docs/main/dependencies.md)
+- [Testing](../../docs/dev/testing.md) · [Current release procedures](../../docs/dev/independent-plugin-releases.md)
+- [Plugin/guest UI SDK](docs/plugin-api.md) · [Hub adapter](../../docs/main/private-syncplay-hub-adapter.md)
+- [Security review](../../docs/dev/private-syncplay-security-review.md) · [Current evidence](../../docs/dev/review-status.md)
 - [Jellyfin transcoding](https://jellyfin.org/docs/general/post-install/transcoding/)

@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><IsPackable>false</IsPackable></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../plugins/notifications/src/Jellyfin.Plugin.Notifications/Jellyfin.Plugin.Notifications.csproj" />
+  </ItemGroup>
+</Project>

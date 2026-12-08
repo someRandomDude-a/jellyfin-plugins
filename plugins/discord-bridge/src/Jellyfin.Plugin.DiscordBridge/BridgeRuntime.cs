@@ -13,82 +13,129 @@ public sealed class BridgeRuntime(IServiceProvider services, ILogger<BridgeRunti
 {
     public string InstanceCode { get; }=Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(3));
     public string Failure(string code,string message,string? errorId=null)=>AccountHub.Api.UserErrors.Message(code)+"\nError ID: "+(Guid.TryParseExact(errorId,"D",out _)?errorId:Jellyfin.PluginSupport.SuiteDiagnostics.Record(services,"discord-bridge",code,"Discord command"));
-    private DiscordSocketClient? client;
+    private sealed record GatewaySession(DiscordSocketClient Socket, long Revision, Task SettingsChanged)
+    {
+        public bool Connected => !SettingsChanged.IsCompleted && Socket.ConnectionState == ConnectionState.Connected;
+    }
+
+    private volatile GatewaySession? gateway;
+    private volatile string state = "starting";
     private DateTimeOffset nextAlert;
-    private async Task ReportAlertAsync(string type, long revision, CancellationToken ct)
+    internal async Task ReportAlertAsync(string type, long revision, CancellationToken ct)
     {
         if (DateTimeOffset.UtcNow < nextAlert) return;
         nextAlert = DateTimeOffset.UtcNow.AddMinutes(5);
         try {
-            await services.GetRequiredService<AccountHub.Api.NotificationsClient>().AlertAdministratorsAsync("discord-bridge", type, "Discord needs attention",
-                "Check the saved bot settings and test the Discord connection.", link: "#/configurationpage?name=DiscordBridge",
+            var notice=type switch {
+                "transport.token_missing" => ("Discord bot token required","Discord Bridge is enabled but has no saved bot token. Add the bot token in Discord settings, then test the connection."),
+                "transport.commands_failed" => ("Discord commands unavailable","The bot connected, but slash-command registration failed. Review the configured guild and bot application permissions in Discord settings."),
+                _ => ("Discord connection unavailable","Discord Bridge could not complete its work. Review the connection status and saved bot settings, then test the connection. Uncertain message deliveries are not automatically resent.")
+            };
+            await services.GetRequiredService<AccountHub.Api.NotificationsClient>().AlertAdministratorsAsync("discord-bridge", type, notice.Item1,
+                notice.Item2, link: "#/configurationpage?name=DiscordBridge",
                 actions: [new("Open Discord settings", "#/configurationpage?name=DiscordBridge")],
                 dedupeKey: $"discord-alert:{type}:{revision}:{DateTimeOffset.UtcNow:yyyy-MM-dd}", ct: ct);
         } catch { /* Optional reporting must not disrupt transport recovery. */ }
     }
-    public string? ApplicationId => client?.CurrentUser?.Id.ToString();
-    public string? BotUsername => client?.CurrentUser?.Username;
+    public string? ApplicationId => gateway is { Connected: true } session ? session.Socket.CurrentUser?.Id.ToString() : null;
+    public string? BotUsername => gateway is { Connected: true } session ? session.Socket.CurrentUser?.Username : null;
     public async Task TestConnectionAsync(CancellationToken ct)
     {
-        var socket = client;
-        if (!Store.Read().Settings.Enabled || socket?.ConnectionState != ConnectionState.Connected)
+        var session = gateway;
+        if (!Store.Read().Settings.Enabled || session is not { Connected: true })
             throw new InvalidOperationException("Discord unavailable");
         // Authenticated read only: never create DMs, send messages or register commands.
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(15));
-        await socket.GetApplicationInfoAsync(new RequestOptions { CancelToken = deadline.Token })
-            .WaitAsync(TimeSpan.FromSeconds(15), ct);
+        await session.Socket.Rest.GetCurrentBotInfoAsync(SingleAttempt(deadline.Token)).WaitAsync(deadline.Token);
+        if (!ReferenceEquals(gateway, session) || !session.Connected)
+            throw new InvalidOperationException("Discord connection changed");
     }
     public InteractionHealth Interactions { get; } = new();
-    public bool Connected => client?.ConnectionState == ConnectionState.Connected;
-    public string State { get; private set; } = "starting";
+    public bool Connected => gateway is { Connected: true };
+    public string State => gateway is { Connected: false } && state is ("connected" or "command_registration_failed")
+        ? "connecting" : state;
     private BridgeStore Store => services.GetRequiredService<BridgeStore>();
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var failures = 0;
+        long? lastRevision = null;
         while (!stoppingToken.IsCancellationRequested)
         {
             long revision = 0;
+            Task? settingsChange = null;
             try
             {
-                var snapshot = Store.Read();
+                var (snapshot, changed) = Store.ReadForRuntime();
+                settingsChange = changed;
                 revision = snapshot.Revision;
-                if (!snapshot.Settings.Enabled) { State = "disabled"; await Task.Delay(5000, stoppingToken); continue; }
+                if (lastRevision != revision) { failures = 0; lastRevision = revision; }
+                if (!snapshot.Settings.Enabled) { state = "disabled"; await changed.WaitAsync(stoppingToken); continue; }
                 if (string.IsNullOrEmpty(snapshot.Token)) {
-                    State = "token_required"; await ReportAlertAsync("transport.token_missing", snapshot.Revision, stoppingToken);
-                    await Task.Delay(5000, stoppingToken); continue;
+                    state = "token_required"; await ReportAlertAsync("transport.token_missing", snapshot.Revision, stoppingToken);
+                    try { await changed.WaitAsync(TimeSpan.FromMinutes(5), stoppingToken); }
+                    catch (TimeoutException) { /* Retry optional alert delivery without polling settings. */ }
+                    continue;
                 }
                 using var socket = new DiscordSocketClient(new DiscordSocketConfig { GatewayIntents = GatewayIntents.Guilds, AlwaysDownloadUsers = false, MessageCacheSize = 0 });
                 using var interactions = new InteractionService(socket.Rest);
-                client = socket; State = "connecting";
+                var session = new GatewaySession(socket, revision, changed);
+                state = "connecting";
+                gateway = session;
                 await interactions.AddModulesAsync(typeof(SlashCommands).Assembly, services);
                 socket.Ready += async () =>
                 {
-                    try { await interactions.RegisterCommandsToGuildAsync(ulong.Parse(snapshot.Settings.GuildId)); State = "connected"; }
-                    catch { State = "command_registration_failed"; await ReportAlertAsync("transport.commands_failed", snapshot.Revision, stoppingToken); }
+                    if (changed.IsCompleted || stoppingToken.IsCancellationRequested || !ReferenceEquals(gateway, session)) return;
+                    try
+                    {
+                        await interactions.RegisterCommandsToGuildAsync(ulong.Parse(snapshot.Settings.GuildId));
+                        if (!changed.IsCompleted && ReferenceEquals(gateway, session)) state = "connected";
+                    }
+                    catch
+                    {
+                        if (changed.IsCompleted || stoppingToken.IsCancellationRequested || !ReferenceEquals(gateway, session)) return;
+                        state = "command_registration_failed";
+                        await ReportAlertAsync("transport.commands_failed", snapshot.Revision, stoppingToken);
+                    }
                 };
                 socket.InteractionCreated += async interaction =>
                 {
+                    if (changed.IsCompleted || stoppingToken.IsCancellationRequested || !ReferenceEquals(gateway, session)) return;
                     try
                     {
                         await new InteractionGate(Store).HandleAsync(interaction.Id.ToString(),interaction.GuildId?.ToString(),async()=>{
+                            if (changed.IsCompleted || stoppingToken.IsCancellationRequested || !ReferenceEquals(gateway, session)) return;
                             var result = await interactions.ExecuteCommandAsync(new SocketInteractionContext(socket, interaction), services);
                             if(!result.IsSuccess){logger.LogWarning("Discord command dispatch was rejected ({Failure}); no interaction payload is logged.",result.Error);
-                                if(!interaction.HasResponded)await interaction.RespondAsync(Failure("command_unavailable","Unable to complete this command."),ephemeral:true,allowedMentions:AllowedMentions.None);}
-                        },denial=>interaction.RespondAsync(Failure(denial.Code,denial.Message),ephemeral:true,allowedMentions:AllowedMentions.None));
+                                if(!interaction.HasResponded)await interaction.RespondAsync(Failure("command_unavailable","Unable to complete this command."),ephemeral:true,allowedMentions:AllowedMentions.None,options:SingleAttempt(stoppingToken));}
+                        },denial=>interaction.RespondAsync(Failure(denial.Code,denial.Message),ephemeral:true,allowedMentions:AllowedMentions.None,options:SingleAttempt(stoppingToken)));
                     }
-                    catch { if (!interaction.HasResponded) { try { await interaction.RespondAsync(Failure("gateway_unavailable","Discord is unavailable. Contact an administrator."), ephemeral: true, allowedMentions: AllowedMentions.None); } catch { } } }
+                    catch { if (!interaction.HasResponded) { try { await interaction.RespondAsync(Failure("gateway_unavailable","Discord is unavailable. Contact an administrator."), ephemeral: true, allowedMentions: AllowedMentions.None, options: SingleAttempt(stoppingToken)); } catch { } } }
                 };
                 await socket.LoginAsync(TokenType.Bot, snapshot.Token).WaitAsync(TimeSpan.FromSeconds(30), stoppingToken);
                 await socket.StartAsync().WaitAsync(TimeSpan.FromSeconds(30), stoppingToken);
-                while (!stoppingToken.IsCancellationRequested && Store.Read().Revision == snapshot.Revision) await Task.Delay(5000, stoppingToken);
-                await socket.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                failures = 0;
+                try { await changed.WaitAsync(stoppingToken); }
+                finally { await socket.StopAsync().WaitAsync(TimeSpan.FromSeconds(10)); }
+                continue;
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch { State = "unavailable"; logger.LogWarning("Discord Bridge work deferred. Inspect configuration/credential and key health; no message, URL or credential is logged."); await ReportAlertAsync("transport.unavailable", revision, stoppingToken); }
-            finally { client = null; }
-            try { await Task.Delay(5000, stoppingToken); } catch (OperationCanceledException) { break; }
+            catch { state = "unavailable"; logger.LogWarning("Discord Bridge work deferred. Inspect configuration/credential and key health; no message, URL or credential is logged."); await ReportAlertAsync("transport.unavailable", revision, stoppingToken); }
+            finally { gateway = null; }
+            // The SDK handles gateway liveness after startup. Pace failed starts;
+            // a settings commit should take effect without waiting for the backoff.
+            var seconds = Math.Min(300, 5 * (1 << Math.Min(failures++, 6)) * (1 + Random.Shared.NextDouble() / 4));
+            failures = Math.Min(failures, 6);
+            var delay = TimeSpan.FromSeconds(seconds);
+            try
+            {
+                if (settingsChange is null) await Task.Delay(delay, stoppingToken);
+                else await settingsChange.WaitAsync(delay, stoppingToken);
+            }
+            catch (TimeoutException) { }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
         }
-        State = "stopped";
+        state = "stopped";
     }
 
     public async Task<JsonElement> IdentityAsync(string operation, ulong discordId, CancellationToken ct,string? discordUsername=null, object? options=null)
@@ -97,14 +144,14 @@ public sealed class BridgeRuntime(IServiceProvider services, ILogger<BridgeRunti
         if (operation != "identity")
         {
             Guid? user = null;
-            if (operation != "link.prepare") user = (await InvokeIdentityAsync("identity", discordId, ct)).GetProperty("userId").GetGuid();
+            if (operation is not ("link.prepare" or "signup.verify")) user = (await InvokeIdentityAsync("identity", discordId, ct)).GetProperty("userId").GetGuid();
             try {
                 var config = Store.Read().Settings;
                 // Unlinked Discord users have no native ID yet. A challenge is not
                 // a grant: confirmation must check the actual signed-in account.
                 if (operation == "link.prepare") {
                     if (!BridgePermissions.Allowed(config, "link") && !config.Permissions.Users.Keys.Any(id => BridgePermissions.Allowed(config, "link", id))) throw new UnauthorizedAccessException();
-                } else BridgePermissions.Require(config, operation, user);
+                } else if (operation != "signup.verify") BridgePermissions.Require(config, operation, user);
             }
             catch (UnauthorizedAccessException) { throw new AccountCommandException("This command is disabled for your account. Ask the Jellyfin administrator to review Discord permissions.", "permission_denied"); }
         }
@@ -126,32 +173,71 @@ public sealed class BridgeRuntime(IServiceProvider services, ILogger<BridgeRunti
         return doc.RootElement.GetProperty("data").Clone();
     }
 
-    public async Task SendAsync(string destination, bool directMessage, string text, CancellationToken ct, Embed? mediaCard = null)
+    internal async Task SendAsync(string destination, bool directMessage, string? text, long revision,
+        CancellationToken ct, Embed? mediaCard = null, Func<bool>? disclosureAllowed = null, DateTimeOffset? expiresAt = null,
+        byte[]? artwork = null)
     {
-        if (!BridgeStore.Snowflake(destination) || text.Length is < 1 or > 2000) throw new ArgumentException("Invalid delivery.");
-        var current = Store.Read();
-        var socket = client;
-        if (!current.Settings.Enabled || socket?.ConnectionState != ConnectionState.Connected) throw new InvalidOperationException("Discord unavailable.");
+        if (!BridgeStore.Snowflake(destination) || text is { Length: > 2000 } ||
+            (string.IsNullOrEmpty(text) && mediaCard is null)) throw new ArgumentException("Invalid delivery.");
+        var (current, changed) = Store.ReadForRuntime();
+        var session = gateway;
+        if (!current.Settings.Enabled || current.Revision != revision ||
+            session is not { Connected: true } || session.Revision != revision)
+            throw new InvalidOperationException("Discord unavailable.");
+        var socket = session.Socket;
+        var id = ulong.Parse(destination);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var options = SingleAttempt(deadline.Token);
         IMessageChannel target;
-        var options = new RequestOptions { CancelToken = ct };
         if (directMessage)
         {
-            var recipient = await socket.Rest.GetUserAsync(ulong.Parse(destination), options);
-            target = await recipient.CreateDMChannelAsync(options);
+            var recipient = await socket.Rest.GetUserAsync(id, options).WaitAsync(deadline.Token);
+            if (recipient?.Id != id) throw new UnauthorizedAccessException("Wrong DM recipient.");
+            VerifySession();
+            var dm = await recipient.CreateDMChannelAsync(options).WaitAsync(deadline.Token);
+            if (dm?.Recipient.Id != id) throw new UnauthorizedAccessException("Wrong DM recipient.");
+            target = dm;
         }
         else
         {
             if (!current.Settings.AllowedChannelIds.Contains(destination)) throw new UnauthorizedAccessException("Channel not approved.");
-            var channel = await socket.Rest.GetChannelAsync(ulong.Parse(destination), options);
-            if (channel is not IMessageChannel messageChannel || channel is not IGuildChannel guildChannel || guildChannel.GuildId.ToString() != current.Settings.GuildId) throw new UnauthorizedAccessException("Wrong guild or channel type.");
+            var channel = await socket.Rest.GetChannelAsync(id, options).WaitAsync(deadline.Token);
+            if (channel is not IMessageChannel messageChannel || channel.Id != id || channel is not IGuildChannel guildChannel || guildChannel.GuildId.ToString() != current.Settings.GuildId)
+                throw new UnauthorizedAccessException("Wrong guild or channel type.");
             target = messageChannel;
         }
-        await target.SendMessageAsync(text, embed: mediaCard, allowedMentions: AllowedMentions.None, options: options).WaitAsync(TimeSpan.FromSeconds(20), ct);
+        if (disclosureAllowed is not null && !disclosureAllowed())
+            throw new UnauthorizedAccessException("Library disclosure no longer approved.");
+        VerifySession();
+        await SendToChannelAsync(target, text, mediaCard, deadline.Token, artwork).WaitAsync(deadline.Token);
+
+        void VerifySession()
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            if (changed.IsCompleted || !ReferenceEquals(gateway, session) || !session.Connected)
+                throw new InvalidOperationException("Discord connection changed.");
+            if (expiresAt <= DateTimeOffset.UtcNow)
+                throw new UnauthorizedAccessException("Discord delivery expired.");
+        }
+    }
+    // Discord.Net otherwise retries timeouts and HTTP 502 inside a single durable claim.
+    internal static RequestOptions SingleAttempt(CancellationToken ct = default) => new() { CancelToken = ct, RetryMode = RetryMode.AlwaysFail };
+    internal static async Task<IUserMessage> SendToChannelAsync(IMessageChannel target, string? text, Embed? mediaCard, CancellationToken ct,
+        byte[]? artwork = null)
+    {
+        var options = SingleAttempt(ct);
+        if (artwork is null)
+            return await target.SendMessageAsync(text, embed: mediaCard, allowedMentions: AllowedMentions.None, options: options);
+        using var stream = new MemoryStream(artwork, writable: false);
+        return await target.SendFileAsync(stream, LibraryDiscordCard.ArtworkName, text, embed: mediaCard,
+            allowedMentions: AllowedMentions.None, options: options);
     }
 
     public async Task<string> DispatchAsync(string request, CancellationToken ct)
     {
         object response;
+        var deliveryMayHaveStarted=false;
         try
         {
             if (System.Text.Encoding.UTF8.GetByteCount(request) > 16384) throw new ArgumentException();
@@ -168,16 +254,23 @@ public sealed class BridgeRuntime(IServiceProvider services, ILogger<BridgeRunti
             }
             else if(operation=="identity.profile"){
                 var id=root.GetProperty("payload").GetProperty("discordId").GetString();if(!BridgeStore.Snowflake(id))throw new ArgumentException();
-                var socket=client;if(!Store.Read().Settings.Enabled||socket?.ConnectionState!=ConnectionState.Connected)throw new InvalidOperationException();
+                var session=gateway;if(!Store.Read().Settings.Enabled||session is not { Connected: true })throw new InvalidOperationException();
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);deadline.CancelAfter(TimeSpan.FromSeconds(5));
-                var user=await socket.Rest.GetUserAsync(ulong.Parse(id!),new RequestOptions{CancelToken=deadline.Token}).WaitAsync(deadline.Token);
+                var user=await session.Socket.Rest.GetUserAsync(ulong.Parse(id!),SingleAttempt(deadline.Token)).WaitAsync(deadline.Token);
+                if (!session.Connected || !ReferenceEquals(gateway,session)) throw new InvalidOperationException();
                 response=new{apiVersion="1",ok=true,data=new{discordId=user.Id.ToString(),username=DiscordIdentityLabel.Username(user.Username)}};
             }
             else if (operation is "send" or "send.secret")
             {
                 var payload = root.GetProperty("payload");
                 var direct = payload.GetProperty("directMessage").GetBoolean();
-                if (operation == "send.secret" && (!direct || payload.GetProperty("expiresAt").GetDateTimeOffset() <= DateTimeOffset.UtcNow || payload.GetProperty("expiresAt").GetDateTimeOffset() > DateTimeOffset.UtcNow.AddHours(6))) throw new ArgumentException();
+                DateTimeOffset? expiresAt = null;
+                if (operation == "send.secret")
+                {
+                    expiresAt = payload.GetProperty("expiresAt").GetDateTimeOffset();
+                    var now = DateTimeOffset.UtcNow;
+                    if (!direct || expiresAt <= now || expiresAt > now.AddHours(6)) throw new ArgumentException();
+                }
                 var destination=payload.GetProperty("destination").GetString()!;var text=payload.GetProperty("text").GetString()!;
                 if(!BridgeStore.Snowflake(destination)||text is not {Length:>0 and <=2000})throw new ArgumentException();
                 var current=Store.Read();if(!direct&&!current.Settings.AllowedChannelIds.Contains(destination))throw new UnauthorizedAccessException();
@@ -187,12 +280,15 @@ public sealed class BridgeRuntime(IServiceProvider services, ILogger<BridgeRunti
                     var fingerprint=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new{operation,destination,direct,text}))));
                     // Read an existing receipt even when offline; a delivered message
                     // may be acknowledged, but claimed/uncertain work is never resent.
-                    ct.ThrowIfCancellationRequested();var status=Store.BeginDelivery(parsed,fingerprint,current.Settings.Enabled&&Connected);
+                    ct.ThrowIfCancellationRequested();deliveryMayHaveStarted=true;
+                    var claimAllowed = current.Settings.Enabled && gateway is { Connected: true } session && session.Revision == current.Revision;
+                    var status=Store.BeginDelivery(parsed,fingerprint,claimAllowed);
                     if(status=="unavailable")return JsonSerializer.Serialize(new{apiVersion="1",ok=false,error=new{code="unavailable",retryable=true}});
                     if(status=="delivered")return JsonSerializer.Serialize(new{apiVersion="1",ok=true,data=new{delivered=true,deduplicated=true}});
                     if(status!="new")return JsonSerializer.Serialize(new{apiVersion="1",ok=false,error=new{code="outcome_uncertain",retryable=false}});
                 }
-                try{await SendAsync(destination,direct,text,ct);if(deliveryId is {} sent)Store.CompleteDelivery(sent,true);}
+                deliveryMayHaveStarted=true;
+                try{await SendAsync(destination,direct,text,current.Revision,ct,expiresAt:expiresAt);if(deliveryId is {} sent)Store.CompleteDelivery(sent,true);}
                 catch{if(deliveryId is {} failed){Store.CompleteDelivery(failed,false);ct.ThrowIfCancellationRequested();return JsonSerializer.Serialize(new{apiVersion="1",ok=false,error=new{code="outcome_uncertain",retryable=false}});}throw;}
                 response = new { apiVersion = "1", ok = true, data = new { delivered = true } };
             }
@@ -201,7 +297,7 @@ public sealed class BridgeRuntime(IServiceProvider services, ILogger<BridgeRunti
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (UnauthorizedAccessException) { response = new { apiVersion = "1", ok = false, error = new { code = "denied", retryable = false } }; }
         catch (ArgumentException) { response = new { apiVersion = "1", ok = false, error = new { code = "invalid_request", retryable = false } }; }
-        catch { response = new { apiVersion = "1", ok = false, error = new { code = "unavailable", retryable = true } }; }
+        catch { response = new { apiVersion = "1", ok = false, error = new { code = deliveryMayHaveStarted ? "outcome_uncertain" : "unavailable", retryable = !deliveryMayHaveStarted } }; }
         return JsonSerializer.Serialize(response);
     }
 }

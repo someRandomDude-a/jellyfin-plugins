@@ -45,9 +45,9 @@ public sealed class DiagnosticsTests:IDisposable
     [Fact] public void MissingOrUnknownDiagnosticStorageIsNeverSilentlyReplaced()
     {
         var store=Store();Call(store,"Settings");var file=Path.Combine(root,"diagnostics.db");File.Move(file,file+".preserved");
-        Assert.IsType<InvalidOperationException>(Assert.Throws<TargetInvocationException>(()=>Call(store,"Settings")).InnerException);Assert.False(File.Exists(file));
+        Assert.IsType<Jellyfin.Diagnostics.DiagnosticStorageException>(Assert.Throws<TargetInvocationException>(()=>Call(store,"Settings")).InnerException);Assert.False(File.Exists(file));
         File.Move(file+".preserved",file);using(var db=new SqliteConnection("Data Source="+file)){db.Open();using var command=db.CreateCommand();command.CommandText="PRAGMA user_version=99";command.ExecuteNonQuery();}
-        Assert.IsType<InvalidOperationException>(Assert.Throws<TargetInvocationException>(()=>Call(store,"Settings")).InnerException);
+        Assert.IsType<Jellyfin.Diagnostics.DiagnosticStorageException>(Assert.Throws<TargetInvocationException>(()=>Call(store,"Settings")).InnerException);
     }
     [Fact] public void FrameworkDelegateOwnerRegistersOnceWithoutRequiringHubOrNotifications()
     {
@@ -90,8 +90,54 @@ public sealed class DiagnosticsTests:IDisposable
     }
     [Fact] public async Task ConcurrentPluginWritersInitializeAndAppendWithoutResettingSharedHistory()
     {
-        await Task.WhenAll(Enumerable.Range(0,12).Select(index=>Task.Run(()=>new Jellyfin.Diagnostics.DiagnosticStore(root).Record(new(Guid.NewGuid().ToString("D"),index%2==0?"notifications":"discord-bridge","error","test_failure","Owned test",DateTimeOffset.UtcNow)))));
-        Assert.Equal(12,new Jellyfin.Diagnostics.DiagnosticStore(root).Search("","","",0).Length);
+        var sources = new[] { "notifications", "discord-bridge" };
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writers = sources.Select(async source =>
+        {
+            await start.Task;
+            var store = new Jellyfin.Diagnostics.DiagnosticStore(root);
+            for (var i = 0; i < 6; i++)
+                store.Record(new(Guid.NewGuid().ToString("D"), source, "error", "test_failure", "Owned test", DateTimeOffset.UtcNow));
+        }).ToArray();
+        start.SetResult();
+        await Task.WhenAll(writers);
+        var records = new Jellyfin.Diagnostics.DiagnosticStore(root).Search("", "", "", 0);
+        foreach (var source in sources) Assert.Equal(6, records.Count(row => row.Source == source));
+    }
+    [Fact] public void DiagnosticLockExhaustionIsContainedWithoutResetOrReplay()
+    {
+        var store=new Jellyfin.Diagnostics.DiagnosticStore(root);var original=Guid.NewGuid().ToString("D");
+        store.Record(new(original,"notifications","error","original_failure","Owned fixture",DateTimeOffset.UtcNow));
+        var attempts=0;Exception? observed=null;using var services=new ServiceCollection().AddKeyedSingleton<Func<string,string>>("Suite.Diagnostics.1",(_,_)=>payload=>{
+            attempts++;try{return store.Record(JsonSerializer.Deserialize<Jellyfin.Diagnostics.DiagnosticRecord>(payload,new JsonSerializerOptions(JsonSerializerDefaults.Web))!);}catch(Exception error){observed=error;throw;}
+        }).BuildServiceProvider();
+        var record=Assembly.GetType("Jellyfin.PluginSupport.SuiteDiagnostics",true)!.GetMethod("Record",BindingFlags.Static|BindingFlags.NonPublic,null,[typeof(IServiceProvider),typeof(string),typeof(string),typeof(string)],null)!;
+        string id;var elapsed=System.Diagnostics.Stopwatch.StartNew();
+        using(var db=new SqliteConnection("Pooling=False;Data Source="+Path.Combine(root,"diagnostics.db")))
+        {
+            db.Open();using var held=db.BeginTransaction(deferred:false);
+            id=(string)record.Invoke(null,[services,"notifications","write_unavailable","Owned locked fixture"])!;
+        }
+        elapsed.Stop();Assert.Equal(1,attempts);Assert.True(Guid.TryParseExact(id,"D",out _));
+        Assert.NotNull(observed);Assert.True(Jellyfin.Diagnostics.DiagnosticStore.IsContention(observed));
+        Assert.True(elapsed.Elapsed<TimeSpan.FromSeconds(20),"Diagnostic contention must remain bounded, not replay or indefinitely block the caller");
+        Assert.Equal(original,Assert.Single(store.Search("","","",0)).Id);Assert.Empty(store.Search(id,"","",0));
+        // The caller gets an opaque correlation ID, not a false promise that an
+        // exhausted diagnostics store retained it. Original history remains intact.
+    }
+    [Fact] public void EstablishedDiagnosticsNeverAdoptsAnEmptyReplacementDatabase()
+    {
+        var store=new Jellyfin.Diagnostics.DiagnosticStore(root);var id=Guid.NewGuid().ToString("D");
+        store.Record(new(id,"notifications","error","retained_failure","Owned fixture",DateTimeOffset.UtcNow));
+        var file=Path.Combine(root,"diagnostics.db");File.Move(file,file+".owned-original");File.WriteAllBytes(file,[]);
+        var reopened=new Jellyfin.Diagnostics.DiagnosticStore(root);
+        var unavailable=Assert.Throws<Jellyfin.Diagnostics.DiagnosticStorageException>(()=>reopened.Settings());Assert.False(Jellyfin.Diagnostics.DiagnosticStore.IsContention(unavailable));
+        Assert.Throws<Jellyfin.Diagnostics.DiagnosticStorageException>(()=>reopened.Record(new(Guid.NewGuid().ToString("D"),"notifications","error","new_failure","Owned fixture",DateTimeOffset.UtcNow)));
+        using(var db=new SqliteConnection("Pooling=False;Data Source="+file)){
+            db.Open();using var command=db.CreateCommand();command.CommandText="SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'";Assert.Equal(0L,command.ExecuteScalar());
+        }
+        File.Delete(file);File.Move(file+".owned-original",file);
+        Assert.Equal(id,Assert.Single(new Jellyfin.Diagnostics.DiagnosticStore(root).Search("","","",0)).Id);
     }
     [Fact] public async Task ErrorResponsesExposeOpaqueIdsAndSafeCodesButNeverProviderDetailsOrModelStateValues()
     {

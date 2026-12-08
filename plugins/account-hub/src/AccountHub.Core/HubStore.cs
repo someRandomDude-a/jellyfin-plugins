@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Threading.Channels;
 using AccountHub.Api.Contracts;
 using AccountHub.Core.Data;
 using Microsoft.AspNetCore.DataProtection;
@@ -14,14 +15,38 @@ public sealed record HubPaths(string DataDirectory)
 }
 
 /// <summary>One writer and consistent read snapshots. No Jellyfin/external writes inside this transaction.</summary>
-public sealed class HubStore(HubPaths paths, TimeProvider clock) : IDisposable
+public sealed partial class HubStore(HubPaths paths, TimeProvider clock) : IDisposable
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly Channel<bool> _invitationWork = Channel.CreateBounded<bool>(
+        new BoundedChannelOptions(1) { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite });
     private volatile bool _ready;
     private IDataProtectionProvider? _protection;
     private byte[]? _fingerprintKey;
     public bool Ready => _ready;
+    internal void SignalInvitationWork() => _invitationWork.Writer.TryWrite(true);
+
+    public async Task WaitForInvitationWorkAsync(TimeSpan? delay, CancellationToken ct)
+    {
+        if (delay is null)
+        {
+            await _invitationWork.Reader.ReadAsync(ct);
+            return;
+        }
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(delay.Value);
+        try { await _invitationWork.Reader.ReadAsync(timeout.Token); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+    }
     public IDataProtectionProvider Protection => _ready ? _protection! : throw new HubException("unavailable", "Storage is not ready", true);
+    public Task<string?> ReadBoundSeerrKeyAsync(string? endpoint,CancellationToken ct=default) => ReadAsync(async(db,token)=>
+    {
+        var values=await db.Secrets.AsNoTracking().Where(s=>s.Name=="seerr.apiKey"||s.Name=="seerr.endpointBinding").ToListAsync(token);
+        var binding=values.SingleOrDefault(s=>s.Name=="seerr.endpointBinding");
+        if(binding is null||!SeerrCredentialBinding.Matches(Protector(binding.Name).Unprotect(binding.Ciphertext),endpoint))return null;
+        var key=values.SingleOrDefault(s=>s.Name=="seerr.apiKey");
+        return key is null?null:Protector(key.Name).Unprotect(key.Ciphertext);
+    },ct);
     public async Task<string?> ReadSecretAsync(string name, CancellationToken ct = default)
     {
         var cipher = await ReadAsync(async (db, token) => (await db.Secrets.FindAsync([name], token))?.Ciphertext, ct);
@@ -60,20 +85,44 @@ public sealed class HubStore(HubPaths paths, TimeProvider clock) : IDisposable
             if (!knownMigrations.SetEquals(appliedMigrations)) await db.Database.MigrateAsync(ct);
             if (!await db.State.AnyAsync(ct))
             {
+                // Only an empty first initialization may seed this singleton.
+                // Recreating it would reset revisions, safety settings and the
+                // retained audit checkpoint even when no presentation rows remain.
+                await using var identity = db.Database.GetDbConnection().CreateCommand();
+                identity.CommandText = "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('plugin_installation_identity','hub_seerr_schema')";
+                var established = File.Exists(Path.Combine(paths.DataDirectory,"installation.id")) ||
+                    Convert.ToInt32(await identity.ExecuteScalarAsync(ct)) != 0 ||
+                    appliedMigrations.Count != 0 && Directory.Exists(paths.Keys) && Directory.EnumerateFiles(paths.Keys,"key-*.xml").Any() ||
+                    await db.Secrets.AnyAsync(ct) || await db.Audit.AnyAsync(ct) || await db.Receipts.AnyAsync(ct) || await db.Commands.AnyAsync(ct) ||
+                    await db.DiscordChallenges.AnyAsync(ct) || await db.OnboardingInvites.AnyAsync(ct) || await db.InviteProvisioning.AnyAsync(ct) || await db.InviteSecretDeliveries.AnyAsync(ct);
+                if (established) throw new InvalidDataException("Account Hub state is missing; restore the consistent original stopped database/key/identity set. Do not recreate the audit checkpoint");
                 db.State.Add(new HubState());
                 await db.SaveChangesAsync(ct);
             }
             var secrets = await db.Secrets.AsNoTracking().ToListAsync(ct);
+            var fingerprint = secrets.SingleOrDefault(x => x.Name == "internal.commandFingerprintKey");
+            if (fingerprint is null)
+            {
+                await using var identity = db.Database.GetDbConnection().CreateCommand();
+                identity.CommandText = "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('plugin_installation_identity','hub_seerr_schema','__HubGroupPolicyHistory')";
+                var state = await db.State.AsNoTracking().SingleAsync(ct);
+                var established = File.Exists(Path.Combine(paths.DataDirectory, "installation.id")) ||
+                    Convert.ToInt32(await identity.ExecuteScalarAsync(ct)) != 0 || secrets.Count != 0 ||
+                    CanonicalJson.Serialize(state) != CanonicalJson.Serialize(new HubState()) ||
+                    await db.Commands.AnyAsync(ct) || await db.Audit.AnyAsync(ct) || await db.Receipts.AnyAsync(ct) ||
+                    await db.DiscordChallenges.AnyAsync(ct) || await db.OnboardingInvites.AnyAsync(ct) ||
+                    await db.InviteProvisioning.AnyAsync(ct) || await db.InviteSecretDeliveries.AnyAsync(ct) ||
+                    await db.InviteSeerrHandoffs.AnyAsync(ct) || await db.InviteDiscordProofs.AnyAsync(ct);
+                if (established) throw new CryptographicException("Command fingerprint key is missing; restore the consistent original stopped database/key/identity set");
+            }
             if (secrets.Count != 0 && (!Directory.Exists(paths.Keys) || !Directory.EnumerateFiles(paths.Keys, "key-*.xml").Any()))
                 throw new CryptographicException("Restore the original Account Hub keys");
             Directory.CreateDirectory(paths.Keys);
             _protection = DataProtectionProvider.Create(new DirectoryInfo(paths.Keys),
                 builder => builder.SetApplicationName("AccountHub"));
             foreach (var secret in secrets) _ = Protector(secret.Name).Unprotect(secret.Ciphertext);
-            var fingerprint = secrets.SingleOrDefault(x => x.Name == "internal.commandFingerprintKey");
             if (fingerprint is null)
             {
-                if (secrets.Count != 0) throw new CryptographicException("Command fingerprint key is missing");
                 _fingerprintKey = RandomNumberGenerator.GetBytes(32);
                 db.Secrets.Add(new IntegrationSecret
                 {
@@ -84,15 +133,23 @@ public sealed class HubStore(HubPaths paths, TimeProvider clock) : IDisposable
                 await db.SaveChangesAsync(ct);
             }
             else _fingerprintKey = Convert.FromBase64String(Protector(fingerprint.Name).Unprotect(fingerprint.Ciphertext));
+            if (_fingerprintKey.Length != 32) throw new CryptographicException("Unsupported command fingerprint key; restore the original protected state");
             var verification = await AuditLedger.VerifyAsync(db, ct);
             if (!verification.Valid) throw new InvalidDataException("Audit chain integrity check failed");
+            // Initialize before the first installation seal. Established optional
+            // Seerr state is validated by its own boundary/worker, so module damage
+            // cannot disable unrelated account administration or be reset here.
+            if (!File.Exists(Path.Combine(paths.DataDirectory, "installation.id")))
+                using (var seerr = new Seerr.SeerrStore(paths)) await seerr.ReadAsync(ct);
             installation.Seal((SqliteConnection)db.Database.GetDbConnection());
             FailureCode = null;
             _ready = true;
+            SignalInvitationWork();
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception)
         {
+            if (_fingerprintKey is not null) { CryptographicOperations.ZeroMemory(_fingerprintKey); _fingerprintKey = null; }
             _ready = false;
             FailureCode = "storage_recovery_required";
             throw;
@@ -190,6 +247,7 @@ public sealed class HubStore(HubPaths paths, TimeProvider clock) : IDisposable
     public void Dispose()
     {
         if (_fingerprintKey is not null) CryptographicOperations.ZeroMemory(_fingerprintKey);
+        _exportGate.Dispose();
         _gate.Dispose();
     }
 }

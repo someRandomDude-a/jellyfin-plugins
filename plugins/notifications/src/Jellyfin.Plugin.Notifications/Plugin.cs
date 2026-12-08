@@ -26,8 +26,12 @@ public sealed class Plugin(IApplicationPaths paths, IXmlSerializer serializer) :
 public sealed class Storage(IApplicationPaths paths)
 {
     public string DirectoryPath => Path.Combine(paths.PluginConfigurationsPath, "Notifications");
-    private readonly Lazy<string> database = new(() => NotificationsMigration.Initialize(paths.PluginConfigurationsPath));
-    public string Database => database.Value;
+    private readonly object gate = new();
+    private string? database;
+    public string Database
+    {
+        get { lock (gate) return database ??= NotificationsMigration.Initialize(paths.PluginConfigurationsPath); }
+    }
     public IDataProtectionProvider Protection()
     {
         _ = Database;
@@ -42,26 +46,34 @@ public sealed class Storage(IApplicationPaths paths)
 }
 public sealed class Registrator : IPluginServiceRegistrator
 {
+    public const string LibraryStoreKey = "Notifications.LibraryStore.1";
     public void RegisterServices(IServiceCollection services, IServerApplicationHost applicationHost)
     {
         Jellyfin.PluginSupport.SuiteDiagnostics.Register(services,"notifications");
         AccountHub.Api.NotificationIntegration.RegisterNotificationTypes(services, new("notifications", "1", [
-            new("notifications.*", "Notification alerts", "Delivery or notification configuration needs review", "administrators", new(), []) { Defaults=new(Importance:"high"), Example=new("Delivery needs attention","A notification could not be delivered. Review delivery health.","warning") },
-            new("library.movie.added", "New movies", "A new physical movie is added to a selected library", "explicit-users", new(), []) { Defaults=new(), Example=new("Example Movie (2026)","A new movie is available in your library.",Image:true) },
-            new("library.episode.added", "New episodes", "A new physical episode is added to a selected library", "explicit-users", new(), []) { Defaults=new(), Example=new("Example Series · S01E02 · A new adventure","Season 1, episode 2 is now available.",Image:true) }
-        ]) { Grouping=new("groupId","Show or movie","groupLabel") });
+            new("notifications.*", "Notification delivery issues", "Notification delivery or its settings need administrator review", "administrators", new(), []) { Defaults=new(Importance:"high"), Example=new("Delivery needs attention","A notification could not be delivered. Review delivery health.","warning") },
+            new("library.movie.added", "New movies", "A movie is added to a selected library", "explicit-users", new(), []) { PushNavigation="link", Defaults=new(Importance:"low"), Example=new("Example Movie (2026)","A new movie is available in your library.",Image:true) },
+            new("library.episode.added", "New episodes", "An episode is added to a selected library", "explicit-users", new(), []) { PushNavigation="link", Defaults=new(Importance:"low"), Example=new("Example Series · S01E02 · A new adventure","Season 1, episode 2 is now available.",Image:true) }
+        ]) { Grouping=new("groupId","Show or movie","groupLabel"), PreferenceCategories = [
+            new("library.movie.added", "New movies") { Groupable = true, Channels = ["in-app", "discord"] },
+            new("library.episode.added", "New episodes") { Groupable = true, Channels = ["in-app", "discord"] },
+            new("category.library.*", "Library updates") { Groupable = true, AppliesTo = ["library.movie.added", "library.episode.added"], Channels = ["in-app", "discord"] },
+            new("category.library.requested", "Requested media", false) { ParentType = "category.library.*", Groupable = true, AppliesTo = ["library.movie.added", "library.episode.added"], MatchMetadataKey = "libraryCategories", MatchMetadataValue = "requested", Channels = ["in-app", "discord"] },
+            new("category.library.watchlisted", "Watchlisted media", false) { ParentType = "category.library.*", Groupable = true, AppliesTo = ["library.movie.added", "library.episode.added"], MatchMetadataKey = "libraryCategories", MatchMetadataValue = "watchlisted", Channels = ["in-app", "discord"] },
+            new("category.library.favourite", "Favorited media", false) { ParentType = "category.library.*", Groupable = true, AppliesTo = ["library.movie.added", "library.episode.added"], MatchMetadataKey = "libraryCategories", MatchMetadataValue = "favourite", Channels = ["in-app", "discord"] }
+        ] });
         services.AddSingleton<Storage>();
-        services.AddSingleton<Jellyfin.LibraryNotifications.LibraryNoticeStore>(sp => {
+        services.AddKeyedSingleton<Jellyfin.LibraryNotifications.LibraryNoticeStore>(LibraryStoreKey,(sp,_) => {
             var storage=sp.GetRequiredService<Storage>(); var library=new Jellyfin.LibraryNotifications.LibraryNoticeStore(storage.Database);
             var paths=sp.GetRequiredService<IApplicationPaths>();
             library.Import(Path.Combine(paths.PluginConfigurationsPath,"AccountHub","account-hub.db"),true);
             library.Import(Path.Combine(paths.PluginConfigurationsPath,"DiscordBridge","discord-bridge.db"),false);
             return library;
         });
-        services.AddSingleton<LibraryNotifications>();
+        services.AddSingleton<LibraryNotifications>(sp => new(sp,sp.GetRequiredKeyedService<Jellyfin.LibraryNotifications.LibraryNoticeStore>(LibraryStoreKey)));
         services.AddHostedService<NotificationLibraryWorker>();
         services.AddKeyedSingleton<Func<string,CancellationToken,Task<string>>>("Notifications.LibrarySettings.1",(sp,_) => (json,ct) => {
-            var library=sp.GetRequiredService<Jellyfin.LibraryNotifications.LibraryNoticeStore>();
+            var library=sp.GetRequiredKeyedService<Jellyfin.LibraryNotifications.LibraryNoticeStore>(LibraryStoreKey);
             if(json!="read") { var settings=System.Text.Json.JsonSerializer.Deserialize<Jellyfin.LibraryNotifications.LibraryNoticeSettings>(json,AccountHub.Api.Contract.Json)??throw new ArgumentException("Missing library settings."); library.SaveSettings(settings); }
             var folders=sp.GetRequiredService<MediaBrowser.Controller.Library.ILibraryManager>().GetVirtualFolders().Select(f=>new{id=Guid.TryParse(f.ItemId,out var id)?id.ToString("D"):null,name=f.Name}).Where(f=>f.id is not null);
             return Task.FromResult(AccountHub.Api.Contract.Serialize(new{settings=library.Settings(),health=library.Health(),libraries=folders}));
@@ -79,7 +91,10 @@ public sealed class Registrator : IPluginServiceRegistrator
         services.AddAccountHubNotifications(sp => new() { DatabasePath=sp.GetRequiredService<Storage>().Database }, startWorker:false, registerProducer:false);
         services.AddHostedService<NotificationWorker>();
         services.AddKeyedSingleton<Func<string, CancellationToken, Task<string>>>(AccountHub.Api.NotificationIntegration.ServiceKey, (sp, _) => (json,ct)=>sp.GetRequiredService<NotificationService>().DispatchAsync(json,ct));
+        services.AddKeyedSingleton<Func<string, CancellationToken, Task<string>>>(AccountHub.Api.NotificationIntegration.InboxReceiptKey,
+            (sp, _) => sp.GetRequiredService<NotificationService>().InboxReceiptAsync);
         services.AddSingleton<EndpointAdapter>();
+        services.AddSingleton<LocalAuditReader>();
         services.AddSingleton<IStartupFilter, WebInjection>();
     }
 }

@@ -1,16 +1,19 @@
 <!doctype html><html><head><title>Notifications</title></head><body>
-<div id="notificationsAdmin" data-suite-plugin="notifications" data-role="page" class="page type-interior pluginConfigurationPage suiteAdmin"><div data-role="content"><div class="content-primary"><h2 class="sectionTitle" data-help="Manage the shared inbox and delivery routes. Discord delivery requires Discord Bridge.">Notifications</h2><div data-notification-settings></div><p role="status" data-status></p></div></div>
+<div id="notificationsAdmin" data-suite-plugin="notifications" data-role="page" class="page type-interior pluginConfigurationPage suiteAdmin"><div data-role="content"><div class="content-primary"><h1 class="sectionTitle">Notifications</h1><section data-suite-settings><p role="status" data-status>Loading settings…</p><button type="button" is="emby-button" class="emby-button raised" data-retry-settings hidden>Retry loading settings</button><div data-notification-settings></div><details class="suiteCard" hidden data-audit-disclosure><summary>Audit history</summary><section data-notification-audit></section></details></section><section data-suite-local-diagnostics hidden></section></div></div>
 <script>
 (() => {
     'use strict';
     const page = document.querySelector('#notificationsAdmin');
     if (!page || page.dataset.notificationsInitialized) return;
     page.dataset.notificationsInitialized = 'true';
-    let dispose, loading = false, generation = 0, controller;
+    const retry = page.querySelector('[data-retry-settings]');
+    let dispose, auditDispose, loading = false, generation = 0, controller;
     async function show() {
         if (loading || dispose) return;
         loading = true; const current = ++generation; controller = new AbortController(); const signal = controller.signal;
-        page.querySelector('[data-status]').textContent = '';
+        const status = page.querySelector('[data-status]');
+        status.textContent = 'Loading settings…';
+        retry.hidden = true;
         try {
             if (!document.querySelector('[data-notification-studio-style]')) { const link = document.createElement('link'); link.rel = 'stylesheet'; link.dataset.notificationStudioStyle = ''; link.href = ApiClient.getUrl('Notifications/assets/notification-studio.css'); document.head.append(link); }
             for (const [global, file] of [['NotificationCard', 'notification-card.js'], ['NotificationStudio', 'notification-studio.js']]) if (!window[global]) await new Promise((resolve, reject) => { const script = document.createElement('script'); script.src = ApiClient.getUrl('Notifications/assets/' + file); script.onload = resolve; script.onerror = reject; document.head.append(script); });
@@ -18,19 +21,34 @@
                 const script = document.createElement('script'); script.src = ApiClient.getUrl('Notifications/assets/settings.js'); script.onload = resolve; script.onerror = reject; document.head.append(script);
             });
             if (signal.aborted || current !== generation) return;
-            const cleanup = await window.AccountHubNotificationSettings.mount(page.querySelector('[data-notification-settings]'), async (path, method = 'GET', body) => {
+            const session = () => ApiClient.accessToken();
+            const token = session();
+            const request = async (path, method = 'GET', body) => {
                 if (signal.aborted) throw new DOMException('View changed', 'AbortError');
+                if (session() !== token) { hide(); throw new DOMException('Session changed', 'AbortError'); }
                 const response = await ApiClient.ajax({ url: ApiClient.getUrl('Notifications/api/v1/' + path), type: method, contentType: 'application/json', dataType: 'json', data: body === undefined ? undefined : JSON.stringify(body) }).catch(error=>{if(!signal.aborted)window.SuiteAdminUI?.reportError?.(page,error);throw error;});
                 if (signal.aborted) throw new DOMException('View changed', 'AbortError');
+                if (session() !== token) { hide(); throw new DOMException('Session changed', 'AbortError'); }
                 if (!response.ok) throw new Error(window.SuiteAdminUI?.failure?.(response,null,'Notification settings unavailable. Check authorization and storage.')||'Notification settings unavailable.');
                 return response.data;
-            }, { signal });
-            if (signal.aborted || current !== generation) cleanup(); else dispose = cleanup;
+            };
+             const cleanup = await window.AccountHubNotificationSettings.mount(page.querySelector('[data-notification-settings]'), request, { signal, diagnostics: page.querySelector('[data-suite-local-diagnostics]') });
+            if (signal.aborted || current !== generation) cleanup(); else { dispose = cleanup; status.textContent = ''; }
+            if (signal.aborted || current !== generation) return;
+            if (!window.NotificationsAudit) await new Promise((resolve, reject) => { const script = document.createElement('script'); script.src = ApiClient.getUrl('Notifications/assets/audit.js'); script.onload = resolve; script.onerror = reject; document.head.append(script); });
+            if (!signal.aborted && current === generation) {
+                auditDispose = window.NotificationsAudit.mount(page.querySelector('[data-notification-audit]'), request, { signal, session });
+                page.querySelector('[data-audit-disclosure]').hidden = false;
+            }
         } catch {
-            if (!signal.aborted && current === generation) page.querySelector('[data-status]').textContent = 'Could not load settings. Check administrator access and storage, then reopen this page.';
+            if (!signal.aborted && current === generation) {
+                status.textContent = dispose ? 'Could not load audit controls. Reopen Notifications to retry.' : 'Could not load settings. Check administrator access and try again.';
+                retry.hidden = !!dispose;
+            }
         } finally { if (current === generation) loading = false; }
     }
-    function hide() { generation++; controller?.abort(); controller = null; dispose?.(); dispose = null; loading = false; }
+    function hide() { generation++; controller?.abort(); controller = null; dispose?.(); dispose = null; auditDispose?.(); auditDispose = null; const audit = page.querySelector('[data-audit-disclosure]'); audit.open = false; audit.hidden = true; loading = false; }
+    retry.addEventListener('click', show);
     page.addEventListener('viewshow', show);
     for (const name of ['viewhide', 'viewdestroy']) page.addEventListener(name, hide);
     show();

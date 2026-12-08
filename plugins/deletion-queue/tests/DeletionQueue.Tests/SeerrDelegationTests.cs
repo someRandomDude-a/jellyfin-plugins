@@ -58,6 +58,37 @@ public sealed class SeerrDelegationTests
         Assert.Equal(1, handler.Calls);
     }
 
+    [Theory] [InlineData(false)] [InlineData(true)]
+    public async Task MediaReadsUseStockDetailRoutesAndPreserveDeletedNullReferences(bool series)
+    {
+        using var handler = new Handler(r => {
+            Assert.Equal(HttpMethod.Get, r.Method);
+            Assert.Equal($"/prefix/api/v1/{(series ? "tv" : "movie")}/123", r.RequestUri!.PathAndQuery);
+            return new(HttpStatusCode.OK) { Content = new StringContent($$$"""{"id":123,"mediaInfo":{"id":42,"tmdbId":123,"mediaType":"{{{(series ? "tv" : "movie")}}}","status":7,"serviceId":null,"externalServiceId":null,"jellyfinMediaId":null}}""") };
+        });
+        using var client = new SeerrClient(new Uri("https://seerr.invalid/prefix"), "fixture-secret", handler);
+        var record = await client.MediaRecordAsync(series, 123, 42, default);
+        Assert.Equal(7, record.GetProperty("status").GetInt32()); Assert.Equal(1, handler.Calls);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("null")]
+    [InlineData("{\"id\":123}")]
+    [InlineData("{\"id\":123,\"mediaInfo\":null}")]
+    [InlineData("{\"id\":124,\"mediaInfo\":{\"id\":42,\"tmdbId\":123,\"mediaType\":\"movie\"}}")]
+    [InlineData("{\"id\":123,\"mediaInfo\":{\"id\":43,\"tmdbId\":123,\"mediaType\":\"movie\"}}")]
+    [InlineData("{\"id\":123,\"mediaInfo\":{\"id\":42,\"tmdbId\":124,\"mediaType\":\"movie\"}}")]
+    [InlineData("{\"id\":123,\"mediaInfo\":{\"id\":42,\"tmdbId\":123,\"mediaType\":\"tv\"}}")]
+    [InlineData("{\"id\":123,\"mediaInfo\":{\"id\":\"42\",\"tmdbId\":123,\"mediaType\":\"movie\"}}")]
+    public async Task MediaReadsRejectMissingMalformedOrSwitchedIdentities(string json)
+    {
+        using var handler = new Handler(_ => new(HttpStatusCode.OK) { Content = new StringContent(json) });
+        using var client = new SeerrClient(new Uri("https://seerr.invalid"), "fixture-secret", handler);
+        await Assert.ThrowsAsync<QueueException>(() => client.MediaRecordAsync(false, 123, 42, default));
+        Assert.Equal(1, handler.Calls);
+    }
+
     [Fact] public async Task SeriesOwnershipRequiresEveryManagedSeasonAndNoOtherApprovedOwner()
     {
         var owner = Guid.NewGuid(); var other = Guid.NewGuid();

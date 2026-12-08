@@ -13,6 +13,7 @@ using Jellyfin.Plugin.UserManager.Security;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.AspNetCore.Mvc;
 
 namespace AccountHub;
 
@@ -22,11 +23,19 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
     {
         Jellyfin.PluginSupport.SuiteDiagnostics.Register(services,"account-hub");
         AccountHub.Api.NotificationIntegration.RegisterNotificationTypes(services, new("account-hub", "1", [
-            new("*", "Account notifications", "Account Hub publishes an account event", "event", new(), []),
-            new("account.updated", "Account alerts", "Account management changes", "administrators", new(), [])
+            new("*", "Other account activity", "Account activity without a more specific notification type", "event", new(), []) { Defaults = new(Importance: "low") },
+            new("account.updated", "Account changes", "An account management operation completes", "administrators", new(), []) { Defaults = new(Importance: "silent") },
+            new("notifications.delivery.failed", "Notification delivery problems", "A notification route needs review", "administrators", new(), []) { Defaults = new(Importance: "high") },
+            new(InvitationNotificationCommands.NotificationType, "Invitation approval requests", "An invitation needs administrator approval",
+                "administrators", new("standard", 300), []) { Commands = ["approve", "deny"], PushNavigation = "link", Defaults = new() },
+            new(InvitationNotificationCommands.LinkType, "Signup link ready", "An approved signup link is ready for the requester",
+                "explicit-users", new(), []) { Commands = ["reveal"], Defaults = new() }
         ]));
+        services.AddSingleton<InvitationNotificationCommands>();
+        AccountHub.Api.NotificationIntegration.RegisterNotificationCommands(services, "account-hub",
+            sp => sp.GetRequiredService<InvitationNotificationCommands>().ProjectAsync);
         AccountHub.Api.NotificationIntegration.RegisterNotificationTypes(services, new("jellyfin-security", "1", [
-            new("*", "Security alerts", "Native Security reports a supported event", "event", new("standard", 180), [])
+            new("*", "Security alerts", "Jellyfin Security reports an account or server security event", "event", new("standard", 180), []) { Defaults = new(Importance: "high") }
         ]));
         services.AddSingleton(sp => new HubPaths(Path.Combine(
             sp.GetRequiredService<IApplicationPaths>().PluginConfigurationsPath, "AccountHub")));
@@ -42,8 +51,13 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<IntegrationSecretService>();
         services.AddSingleton<HubHost>();
         services.AddSingleton<HubWorkerHealth>();
+        services.AddSingleton<HubIntegrationStatus>();
         services.AddSingleton<NativeUserWrites>();
-        services.AddSingleton<UserCreationOwnership>();
+        services.AddSingleton<UserCreationQueue>();
+        // Queue before Security and Jellyfin authenticate so neither evaluates
+        // a queued request against authority captured before the wait.
+        services.Insert(0, ServiceDescriptor.Singleton<IStartupFilter, NativeUserCreationStartup>());
+        services.Configure<MvcOptions>(options => options.Filters.Add(new NativeUserCreationFilter()));
         services.AddSingleton<NativeUserIntegrity>();
         services.AddHostedService(sp => sp.GetRequiredService<NativeUserIntegrity>());
         services.AddSingleton<IHubMaintenance, HubMaintenance>();
@@ -53,6 +67,19 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<IInviteNativeProvisioner, InviteNativeProvisioner>();
         services.AddSingleton<InviteOnboardingService>();
         services.AddSingleton<InviteDefaultsService>();
+        services.AddSingleton<InvitationOwnerService>();
+        services.AddSingleton<IInvitationDirectory, InvitationDirectory>();
+        services.AddSingleton<InvitationPolicyService>();
+        services.AddSingleton<ProfileInvitationService>();
+        services.AddSingleton<InvitationApplication>();
+        services.AddSingleton<IInvitationDiscordState, InvitationDiscordState>();
+        services.AddSingleton<InvitationAdmission>();
+        services.AddSingleton<IInviteAdmission>(sp => sp.GetRequiredService<InvitationAdmission>());
+        services.AddSingleton<InvitationSeerrQueue>();
+        services.AddHostedService<InvitationWorkWorker>();
+        services.DeferHubWorker<InvitationWorkWorker>();
+        services.AddHostedService<InviteInboxWorker>();
+        services.DeferHubWorker<InviteInboxWorker>();
         services.AddHostedService<InviteDeliveryWorker>();
         services.DeferHubWorker<InviteDeliveryWorker>();
         services.AddSingleton<Jellyfin.Plugin.PrivateSyncPlay.NativeWebStyles>();

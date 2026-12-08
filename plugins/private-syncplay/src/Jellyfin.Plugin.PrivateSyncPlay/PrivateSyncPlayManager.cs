@@ -11,6 +11,7 @@ namespace Jellyfin.Plugin.PrivateSyncPlay;
 public sealed class PrivateSyncPlayManager : ISyncPlayManager, IDisposable
 {
     private readonly ISyncPlayManager _inner;
+    private readonly NativePartyGroups? _groups;
     private readonly PartyStore _store;
     private readonly ISessionManager _sessions;
     private readonly Func<Configuration> _configuration;
@@ -22,6 +23,7 @@ public sealed class PrivateSyncPlayManager : ISyncPlayManager, IDisposable
         PluginStatus? status = null, ILogger<PrivateSyncPlayManager>? logger = null)
     {
         _inner = engine.Value;
+        _groups = engine.Groups;
         _store = store;
         _sessions = sessions;
         _configuration = configuration;
@@ -41,15 +43,18 @@ public sealed class PrivateSyncPlayManager : ISyncPlayManager, IDisposable
             var config = Config;
             var effective = mode ?? config.DefaultFor(session.UserId);
             if (!config.CanCreate(session.UserId, effective)) throw new PartyException(403, "This group mode is not permitted.");
-            if (string.IsNullOrWhiteSpace(request.GroupName) || request.GroupName.Length > 200) throw new PartyException(400, "A group name of 1–200 characters is required.");
+            if (string.IsNullOrWhiteSpace(request.GroupName) || request.GroupName.Length > Party.MaxNameLength)
+                throw new PartyException(400, $"A group name of 1–{Party.MaxNameLength} characters is required.");
             var max = capacity ?? config.MaxViewers;
             if (max < 1 || max > config.MaxViewers) throw new PartyException(400, "Invalid viewer limit.");
             // Native NewGroup already joins THIS session and seeds its current
             // playback/queue, emitting GroupJoined and state-specific updates.
             // A second JoinGroup here would duplicate/reset the native handoff.
-            var group = _inner.NewGroup(session, request, token);
+            token.ThrowIfCancellationRequested();
+            var group = _inner.NewGroup(session, request, CancellationToken.None);
             _store.RemoveSession(session.Id);
-            _store.Create(group.GroupId, session.UserId, session.Id, effective, max);
+            var party = _store.Create(group.GroupId, session.UserId, session.Id, effective, max, group.GroupName);
+            party.PlaybackAnchor = _groups?.Anchor(party.Id);
             return group;
         }
     }
@@ -60,10 +65,37 @@ public sealed class PrivateSyncPlayManager : ISyncPlayManager, IDisposable
         {
             Status.EnsureAvailable();
             var party = _store.Require(request.GroupId); // Unknown groups are never assumed public.
-            if (party.Mode == GroupMode.Private && !party.IsMember(session.Id, session.UserId))
+            if (party.Mode == GroupMode.Private && (!party.IsMember(session.Id, session.UserId) || !ContainsNativeSession(party, session.Id)))
                 throw new PartyException(404, "Party not found. Use an invitation.");
             JoinAuthorized(session, party, cancellationToken);
         }
+    }
+
+    // The controller checks live administrator authority and the opt-in under the store lock.
+    internal void JoinFromAdministratorBrowser(SessionInfo session, Guid id, CancellationToken token)
+        => JoinAuthorized(session, _store.Require(id), token);
+
+    internal Party? CurrentParty(SessionInfo session, out bool unmanaged)
+    {
+        var party = _store.ForSession(session.Id, session.UserId);
+        var native = _groups?.SessionGroup(session.Id);
+        unmanaged = native.HasValue && native != party?.Id;
+        return _groups is null || native == party?.Id ? party : null;
+    }
+
+    internal bool ContainsNativeSession(Party party, string session) => _groups?.ContainsSession(party.Id, session) != false;
+
+    internal NativePartyPlayback? Playback(Guid id) => _groups?.Playback(id);
+
+    internal HashSet<Guid> NativeAccessibleGroups(SessionInfo session)
+        => _inner.ListGroups(session, new ListGroupsRequest()).Select(group => group.GroupId).ToHashSet();
+
+    internal void ObservePlayback(Party party)
+    {
+        var anchor = _groups?.Anchor(party.Id);
+        if (anchor == party.PlaybackAnchor) return;
+        party.PlaybackAnchor = anchor;
+        _store.Changed(party);
     }
 
     public void JoinCode(SessionInfo session, string code, CancellationToken token)
@@ -101,10 +133,13 @@ public sealed class PrivateSyncPlayManager : ISyncPlayManager, IDisposable
         if (!party.Policy.AllowJoins && !party.IsMember(session.Id, session.UserId) && session.UserId != party.Owner)
             throw new PartyException(403, "This party is not accepting new viewers.");
         _store.CheckSeat(party, session.Id, Config);
-        if (_inner.GetGroup(session, party.Id) is null) throw new PartyException(403, "You cannot access this party's media.");
-        // Invitations/codes authorize admission only. Always execute native
-        // joining for the exact actor session so it receives GroupJoined/PlayQueue.
-        _inner.JoinGroup(session, new JoinGroupRequest(party.Id), token);
+        // Keep the native access check, queue handoff and membership confirmation
+        // together, including against Jellyfin's own session/wait callbacks.
+        if (_groups is null) JoinNative(session, party.Id, token);
+        else
+        {
+            lock (_groups.Gate) JoinNative(session, party.Id, token);
+        }
         if (!party.IsMember(session.Id, session.UserId))
         {
             _store.RemoveSession(session.Id);
@@ -112,6 +147,19 @@ public sealed class PrivateSyncPlayManager : ISyncPlayManager, IDisposable
         }
         party.Account(session.UserId);
         ApplyWaitPermissions(party);
+        _store.Changed(party);
+    }
+
+    private void JoinNative(SessionInfo session, Guid partyId, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (_inner.GetGroup(session, partyId) is null) throw new PartyException(403, "You cannot access this party's media.");
+        _groups?.RefreshJoinQueue(partyId);
+        // Once membership changes, deliver the native handoff even if the HTTP
+        // caller has already navigated as a result of receiving GroupJoined.
+        _inner.JoinGroup(session, new JoinGroupRequest(partyId), CancellationToken.None);
+        if (_groups?.ContainsSession(partyId, session.Id) == false)
+            throw new PartyException(409, "The party changed. Open Watch parties to try again.");
     }
 
     public void LeaveGroup(SessionInfo session, LeaveGroupRequest request, CancellationToken cancellationToken)
@@ -133,7 +181,8 @@ public sealed class PrivateSyncPlayManager : ISyncPlayManager, IDisposable
         lock (_store.Gate)
         {
             Status.EnsureAvailable();
-            if (!_store.Parties.TryGetValue(groupId, out var p) || p.BlockedUsers.Contains(session.UserId) || (p.Mode == GroupMode.Private && !p.IsMember(session.Id, session.UserId))) return null;
+            if (!_store.Parties.TryGetValue(groupId, out var p) || p.BlockedUsers.Contains(session.UserId)
+                || (p.Mode == GroupMode.Private && (!p.IsMember(session.Id, session.UserId) || !ContainsNativeSession(p, session.Id)))) return null;
             return _inner.GetGroup(session, groupId);
         }
     }
@@ -142,7 +191,7 @@ public sealed class PrivateSyncPlayManager : ISyncPlayManager, IDisposable
         lock (_store.Gate)
         {
             Status.EnsureAvailable();
-            var party = _store.ForSession(session.Id, session.UserId) ?? throw new PartyException(404, "Party not found.");
+            var party = CurrentParty(session, out _) ?? throw new PartyException(404, "Party not found.");
             if (party.BlockedUsers.Contains(session.UserId)) throw new PartyException(403, "You have been removed from this party.");
             if (request is null) throw new PartyException(400, "A playback request is required.");
             var control = party.CanControl(session.UserId);
@@ -158,8 +207,13 @@ public sealed class PrivateSyncPlayManager : ISyncPlayManager, IDisposable
             if (!permitted) throw new PartyException(403, "The owner has not allowed this party action.");
             ApplyWaitPermissions(party);
             // A read-only viewer must not pause/seek the group indirectly through buffering/readiness reports.
-            if (!control && request.Action is PlaybackRequestType.Buffer or PlaybackRequestType.Ready or PlaybackRequestType.IgnoreWait) return;
+            if (!control && request.Action is PlaybackRequestType.Buffer or PlaybackRequestType.Ready or PlaybackRequestType.IgnoreWait)
+            {
+                if (request is ReadyGroupRequest ready) _groups?.CatchUpReadOnlyMember(party.Id, session, ready.PlaylistItemId);
+                return;
+            }
             _inner.HandleRequest(session, request, cancellationToken);
+            if (request.Action != PlaybackRequestType.Ping) ObservePlayback(party);
         }
     }
     public bool IsUserActive(Guid userId) => _inner.IsUserActive(userId);
@@ -167,7 +221,7 @@ public sealed class PrivateSyncPlayManager : ISyncPlayManager, IDisposable
     {
         Status.EnsureAvailable();
         _store.Sweep(Config);
-        var party = _store.ForSession(actor.Id, actor.UserId);
+        var party = CurrentParty(actor, out _);
         if (party?.Id != id) throw new PartyException(404, "Party not found for this session.");
         if (party.Owner != actor.UserId) throw new PartyException(403, "Only the party owner may manage participants.");
         return party;
@@ -183,6 +237,7 @@ public sealed class PrivateSyncPlayManager : ISyncPlayManager, IDisposable
             if (!policy.AllowGuests) _store.RevokeGuestInvitations(party);
             ApplyWaitPermissions(party);
             _store.NotifyDomain(party, "party.settings.changed");
+            _store.Changed(party);
         }
     }
     public void SetAccountPermissions(SessionInfo actor, Guid partyId, Guid participant, bool control, bool queue)
@@ -193,7 +248,8 @@ public sealed class PrivateSyncPlayManager : ISyncPlayManager, IDisposable
             var account = party.Accounts.Values.FirstOrDefault(a => a.Id == participant) ?? throw new PartyException(404, "Participant not found.");
             if (account.UserId == party.Owner) throw new PartyException(400, "The owner retains management and playback control.");
             account.ControlPlayback = control; account.EditQueue = queue; ApplyWaitPermissions(party);
-            _store.NotifyDomain(party, "party.moderation", reason: "account_permissions");
+        _store.NotifyDomain(party, "party.moderation", reason: "account_permissions");
+            _store.Changed(party, discovery: false);
         }
     }
     public void Kick(SessionInfo actor, Guid partyId, Guid participant)
@@ -209,7 +265,11 @@ public sealed class PrivateSyncPlayManager : ISyncPlayManager, IDisposable
             party.BlockedUsers.Add(account.UserId);
             _store.NotifyDomain(party, "party.moderation", reason: "account_blocked");
             foreach (var session in targets) _store.RemoveSession(session.Id); // Revoke plugin access before native cleanup.
-            try { foreach (var session in targets) _inner.LeaveGroup(session, new LeaveGroupRequest(), CancellationToken.None); }
+            try
+            {
+                foreach (var session in targets.Where(s => ContainsNativeSession(party, s.Id)))
+                    _inner.LeaveGroup(session, new LeaveGroupRequest(), CancellationToken.None);
+            }
             catch (Exception error)
             {
                 _logger.LogWarning("Native participant removal failed ({ErrorType}); ending the party.", error.GetType().Name);
@@ -224,7 +284,8 @@ public sealed class PrivateSyncPlayManager : ISyncPlayManager, IDisposable
             var party = OwnedParty(actor, partyId);
             var account = party.Accounts.Values.FirstOrDefault(a => a.Id == participant) ?? throw new PartyException(404, "Participant not found.");
             party.BlockedUsers.Remove(account.UserId); // Does not rejoin, restore permissions, or redeem an invitation.
-            _store.NotifyDomain(party, "party.moderation", reason: "account_unblocked");
+        _store.NotifyDomain(party, "party.moderation", reason: "account_unblocked");
+            _store.Changed(party);
         }
     }
     private void ApplyWaitPermissions(Party party)
@@ -252,7 +313,7 @@ public sealed class PrivateSyncPlayManager : ISyncPlayManager, IDisposable
             var party = _store.Require(id);
             // Revoke before contacting the native engine: failed cleanup must never leave a valid lease.
             _store.Close(id);
-            foreach (var session in _sessions.Sessions.Where(s => party.IsMember(s.Id, s.UserId)).ToArray())
+            foreach (var session in _sessions.Sessions.Where(s => party.IsMember(s.Id, s.UserId) && ContainsNativeSession(party, s.Id)).ToArray())
             {
                 try { _inner.LeaveGroup(session, new LeaveGroupRequest(), CancellationToken.None); }
                 catch (Exception error) { _logger.LogWarning("Native SyncPlay group cleanup failed ({ErrorType}).", error.GetType().Name); }
@@ -285,5 +346,6 @@ public sealed class PrivateSyncPlayManager : ISyncPlayManager, IDisposable
 // Retains the actual registered core instance without a second SyncPlay engine or circular DI.
 public sealed record CoreEngine(ISyncPlayManager Value) : IDisposable
 {
+    internal NativePartyGroups? Groups { get; init; }
     public void Dispose() => (Value as IDisposable)?.Dispose();
 }

@@ -8,6 +8,8 @@ public sealed record DeletionProof(string Fingerprint, string Evidence);
 
 public interface IExecutionGateway
 {
+    Workflows.WorkflowContext? ClaimContext(QueueState state, Proposal proposal, DateTimeOffset now) => null;
+    Task VerifyEffectContractAsync(Proposal proposal, CancellationToken cancellationToken) => Task.CompletedTask;
     Task<ExecutionPreflight> PreflightAsync(Proposal proposal, CancellationToken cancellationToken);
     Task<bool> AnchorClaimAsync(ExecutionClaim claim, CancellationToken cancellationToken);
     Task<bool> RecheckBeforeDispatchAsync(Proposal proposal, CancellationToken cancellationToken);
@@ -22,10 +24,18 @@ public sealed class ExecutionCoordinator(IStateStore store, IExecutionGateway ga
     {
         var proposal = QueueRules.Find(store.Read(), id);
         if (proposal.Claim is not null) throw new QueueException("ClaimAlreadyConsumed");
+        if (QueueRules.HistoricalMediaNeedsReview(proposal)) throw new QueueException("HistoricalTargetReviewRequired");
+        await gateway.VerifyEffectContractAsync(proposal, cancellationToken);
         var preflight = await gateway.PreflightAsync(proposal, cancellationToken);
         if (preflight.ProposalRevision != proposal.Revision) throw new QueueException("RevisionChanged");
         var claim = store.Write(Guid.NewGuid(), "scheduler", "ExecutionClaimed", state => {
-            var current=QueueRules.Claim(state,id,preflight.ProposalRevision,preflight.Evidence,clock.GetUtcNow()) with { ActivityGeneration=preflight.ActivityGeneration };
+            var now = clock.GetUtcNow();
+            var candidate = QueueRules.Find(state, id);
+            if (candidate.Revision != preflight.ProposalRevision) throw new QueueException("RevisionChanged");
+            // Refresh observations before constructing host-owned workflow facts.
+            QueueRules.Evaluate(state, candidate, preflight.Evidence, now);
+            var context = gateway.ClaimContext(state, candidate, now);
+            var current=QueueRules.Claim(state,id,preflight.ProposalRevision,preflight.Evidence,now,context) with { ActivityGeneration=preflight.ActivityGeneration };
             QueueRules.Find(state,id).Claim=current;return current;
         });
         try
@@ -53,10 +63,16 @@ public sealed class ExecutionCoordinator(IStateStore store, IExecutionGateway ga
 
     public void RecoverClaims()
     {
-        var pending = store.Read().Proposals.Where(p => p.Status == ProposalStatus.Claimed).Select(p => p.Id).ToArray();
-        foreach (var id in pending)
-            store.Write(Guid.NewGuid(), "recovery", "ExecutionUncertain", state =>
-            { QueueRules.Uncertain(state, id); return true; });
+        var pending = store.Read().Proposals.Where(p => p.Status == ProposalStatus.Claimed)
+            .ToDictionary(p => p.Id, p => p.Claim?.Id);
+        if (pending.Count == 0) return;
+        store.Write(Guid.NewGuid(), "recovery", "ExecutionUncertain", state =>
+        {
+            foreach (var p in state.Proposals)
+                if (p.Status == ProposalStatus.Claimed && pending.TryGetValue(p.Id, out var claim) && p.Claim?.Id == claim)
+                    QueueRules.Uncertain(state, p.Id);
+            return true;
+        });
     }
 
     // An explicit admin command, never a monitoring GET. It performs no deletion.

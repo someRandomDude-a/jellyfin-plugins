@@ -6,7 +6,7 @@ import {resolve,relative,sep} from 'node:path';
 // deleting state, following a fallback path, or modifying an operator install.
 export async function moveFixtureState(config,source,destination,{container,docker,move=rename}){
     const root=resolve(config),src=relative(root,resolve(source)).split(sep).join('/'),dst=relative(root,resolve(destination)).split(sep).join('/');
-    const allowed=/^(plugins\/configurations\/AccountHub\/account-hub\.db(?:-wal|-shm|-journal)?|data\/automatic-deletion-requests\/rules\.json)(?:\.preserved|\.unexpected)?$/;
+    const allowed=/^(plugins\/configurations\/(?:AccountHub\/account-hub|Notifications\/notifications|SuiteDiagnostics\/diagnostics)\.db(?:-wal|-shm|-journal)?|data\/automatic-deletion-requests\/rules\.json)(?:\.preserved|\.unexpected)?$/;
     const a=allowed.exec(src),b=allowed.exec(dst);
     if(!a||!b||a[1]!==b[1]||src===dst)throw Error('Refusing an unscoped fixture state move');
     try{return await move(source,destination);}catch(error){if(!['EACCES','EPERM'].includes(error.code))throw error;}

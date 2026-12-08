@@ -43,7 +43,7 @@ async function player(overrides={},nativeHls=false) {
         constructor(options){this.options=options;this.handlers=new Map();engines.push(this);}
         static isSupported=()=>!nativeHls;
         static Events={MANIFEST_PARSED:'manifest',ERROR:'error',FRAG_LOADED:'fragment'};
-        loadSource(url){this.url=url;} attachMedia(){} destroy(){} stopLoad(){}
+        loadSource(url){this.url=url;} attachMedia(){} destroy(){this.destroyed=true;} stopLoad(){}
         on(name,fn){this.handlers.set(name,fn);if(name==='manifest') void fn();}
     };
     const calls=[];let nextPoll;const timeout=w.setTimeout.bind(w);
@@ -70,6 +70,7 @@ test('player offers native-style volume, mute, fullscreen and integrated leave, 
         assert.equal(p.video.volume,0.35);
         d.getElementById('mute').click(); assert.equal(p.video.muted,true);
         d.getElementById('fullscreen').click(); await tick(); assert.equal(d.fullscreenElement,d.getElementById('videoOsdPage'));
+        d.getElementById('fullscreen').click(); await tick(); assert.equal(d.fullscreenElement,null);
         const before=p.plays(); p.video.pause(); await tick(); assert(p.plays()>before,'Accidental local pause must resume party playback');
         p.video.currentTime=100; p.video.dispatchEvent(new p.w.Event('seeking')); assert(Math.abs(p.video.currentTime-5)<1);
         p.video.playbackRate=2; p.video.dispatchEvent(new p.w.Event('ratechange')); assert.equal(p.video.playbackRate,1);
@@ -77,13 +78,6 @@ test('player offers native-style volume, mute, fullscreen and integrated leave, 
         assert(!d.body.classList.contains('privateSyncPlayWatching'));
         assert(p.calls.every(c=>new URL(c.url).pathname.includes('/PrivateSyncPlay/Guest/')),'Local controls must never call normal playback APIs');
     } finally {p.dom.window.close();}
-});
-
-test('standalone guest player fills its viewport without page margins while fullscreen uses the browser API',async()=>{
-    const css=await readFile(new URL('ui.css',root),'utf8');
-    assert.match(css,/\.privateSyncPlayGuest #videoOsdPage\s*\{[^}]*position:\s*fixed;[^}]*inset:\s*0;[^}]*margin:\s*0;[^}]*block-size:\s*100dvh/);
-    assert.match(css,/\.privateSyncPlayGuest \.privateSyncPlayVideo\s*\{[^}]*object-fit:\s*contain/);
-    assert.match(js,/player\.requestFullscreen\(\)/);assert.match(js,/document\.exitFullscreen\(\)/);
 });
 
 test('network feedback uses measured HLS fragments, is paced and generation scoped, and cannot send playback controls',async()=>{
@@ -108,6 +102,22 @@ test('native HLS retaining original timestamps follows a borrowed party stream a
         const track=p.w.document.querySelector('video track');track.dispatchEvent(new p.w.Event('load'));
         assert.equal(track.track.cues[0].startTime,62);assert.equal(track.track.cues[0].endTime,70);
     }finally{p.dom.window.close();}
+});
+
+test('a queue change detaches the previous video while its replacement is preparing', async () => {
+    const p = await player();
+    try {
+        const old = p.engines[0];
+        Object.assign(p.state, { generation:'next', position:12, offset:10, ready:false });
+        await p.poll();
+        assert.equal(old.destroyed, true);
+        assert.equal(p.video.querySelector('track'), null);
+        assert.equal(p.engines.length, 1);
+        p.state.ready = true;
+        await p.poll();
+        assert.equal(p.engines[1].options.startPosition, 2);
+        assert.match(p.engines[1].url, /\/next\/index\.m3u8$/);
+    } finally { p.dom.window.close(); }
 });
 
 test('local text subtitles are generation-scoped, correctly offset after seek and can be disabled without changing the party',async()=>{

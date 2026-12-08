@@ -30,7 +30,7 @@ uses the explicit hosted-Web handoff, never the mere presence of a Hub delegate.
 Request/response/event field names are the supplied plan's v1 names, not PascalCase variants. Explicit JSON properties on public DTOs and explicit serialized HTTP content protect names against Jellyfin media-type negotiation.
 Limits are 64 KiB per event, 256 KiB per transport request and up to 50 events per
 notification batch. JSON nesting is bounded at 32. See the [current notification
-producer/host guide](../../../../docs/notification-producer-api.md) for fanout,
+producer/host guide](../../../../docs/main/notification-producer-api.md) for fanout,
 retention and command projection semantics.
 
 The examples are fixtures, not live acceptance evidence. `notification.request.json`
@@ -66,7 +66,7 @@ freeze or full release certification.
 
 ## References
 
-- [Notification producer/host guide](../../../../docs/notification-producer-api.md)
-- [Queue adapter](../../../deletion-queue/docs/account-hub-v1.md)
-- [SyncPlay adapter](../../../private-syncplay/docs/account-hub-integration.md)
-- [Current validation](../../../../docs/review-status.md)
+- [Notification producer/host guide](../../../../docs/main/notification-producer-api.md)
+- [Queue adapter](../../../../docs/main/deletion-queue-hub-adapter.md)
+- [SyncPlay adapter](../../../../docs/main/private-syncplay-hub-adapter.md)
+- [Current validation](../../../../docs/dev/review-status.md)

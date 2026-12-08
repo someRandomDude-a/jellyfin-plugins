@@ -99,11 +99,21 @@ jobs:
       - uses: ./.github/actions/use-latest-targets
         with:
           artifact: ${{ needs.targets.outputs.artifact }}
-      - name: Resolve current stable external services and matching Jellyfin SDK
+      - id: external-targets
+        name: Bind the disposable providers to the shared targets
         run: node scripts/prepare-test-targets.mjs --services=jellyfin,seerr,sonarr,radarr --output=artifacts/external-targets/targets.json
-      - name: Latest Seerr public API acceptance on owned disposable servers
-        run: node scripts/seerr-api-integration.mjs
+      - id: seerr-package
+        name: Package Account Hub for the Seerr integration
+        if: ${{ !cancelled() && steps.external-targets.outcome == 'success' }}
+        shell: pwsh
+        env:
+          PACKAGE_TAG: ${{ inputs.package_tag || 'v0.2.0' }}
+        run: ./scripts/package.ps1 -Tag $env:PACKAGE_TAG -Plugin account-hub -OutputDirectory artifacts/seerr-fixture-package
+      - name: Latest Seerr API and installed Account Hub lifecycle
+        if: ${{ !cancelled() && steps.seerr-package.outcome == 'success' }}
+        run: node scripts/seerr-api-integration.mjs --packages=artifacts/seerr-fixture-package
       - name: Latest Sonarr/Radarr provider reads on owned disposable servers
+        if: ${{ !cancelled() && steps.external-targets.outcome == 'success' }}
         run: node scripts/metadata-arr-acceptance.mjs
       - uses: actions/upload-artifact@v7.0.2
         if: always()

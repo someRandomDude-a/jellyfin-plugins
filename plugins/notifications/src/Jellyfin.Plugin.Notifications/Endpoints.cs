@@ -17,6 +17,8 @@ public sealed class NotificationsController(EndpointAdapter adapter) : Controlle
     [AllowAnonymous,HttpGet("Notifications/api/v1/notifications/live")]
     [HttpGet("Notifications/api/v1/notifications/push/sw.js")]
     public Task HandshakeAndWorker()=>adapter.ExecuteAsync(HttpContext);
+    [AllowAnonymous,HttpPost("Notifications/api/v1/notifications/push/content")]
+    public Task PushContent()=>adapter.ExecuteAsync(HttpContext);
     [AllowAnonymous, HttpPost("Notifications/api/v1/producer/notifications")]
     [HttpPost("Notifications/api/v1/producer/audit")]
     public Task Producer() => adapter.ExecuteAsync(HttpContext);
@@ -27,12 +29,19 @@ public sealed class NotificationsController(EndpointAdapter adapter) : Controlle
     [HttpGet("Notifications/assets/notification-studio.js")]
     [HttpGet("Notifications/assets/notification-studio.css")]
     public Task Assets() => adapter.ExecuteAsync(HttpContext);
+
+    [AllowAnonymous, HttpGet("Notifications/assets/audit.js")]
+    public IActionResult AuditAsset()
+    {
+        var stream = typeof(NotificationsController).Assembly.GetManifestResourceStream("Jellyfin.Plugin.Notifications.Web.audit.js");
+        return stream is null ? NotFound() : File(stream, "text/javascript");
+    }
 }
 public sealed class EndpointAdapter(IServiceProvider services)
 {
     private readonly Lazy<RouteEndpoint[]> routes=new(()=>{
         var builder=new Routes(services);
-        builder.MapAccountHubNotifications(false,"/Notifications/api/v1","/Notifications/assets");
+        builder.MapAccountHubNotifications("/Notifications/api/v1","/Notifications/assets");
         return builder.DataSources.SelectMany(s=>s.Endpoints).Cast<RouteEndpoint>().ToArray();
     });
     public async Task ExecuteAsync(HttpContext context)

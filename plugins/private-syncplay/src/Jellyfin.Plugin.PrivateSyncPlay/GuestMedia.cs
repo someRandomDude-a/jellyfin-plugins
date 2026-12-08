@@ -8,6 +8,7 @@ using Jellyfin.Database.Implementations.Enums;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.SyncPlay;
 
 namespace Jellyfin.Plugin.PrivateSyncPlay;
 
@@ -21,6 +22,7 @@ public sealed class GuestMedia : IDisposable
     private readonly IMediaEncoder encoder;
     private readonly IUserManager users;
     private readonly GuestEncoding encoding;
+    private readonly Func<Guid, NativePartyPlayback?> playback;
     private readonly Func<Configuration>? configuration;
     private readonly PluginStatus? status;
     private readonly Dictionary<Guid, StreamJob> _jobs = [];
@@ -38,6 +40,7 @@ public sealed class GuestMedia : IDisposable
 
     public GuestMedia(PartyStore store, ISessionManager sessions, ILibraryManager library,
         IMediaEncoder encoder, IApplicationPaths paths, IUserManager users, GuestEncoding encoding,
+        Func<Guid, NativePartyPlayback?> playback,
         Func<Configuration>? configuration = null, PluginStatus? status = null, ILogger<GuestMedia>? logger = null, GuestNativeStreams? native = null)
     {
         this.store = store;
@@ -46,6 +49,7 @@ public sealed class GuestMedia : IDisposable
         this.encoder = encoder;
         this.users = users;
         this.encoding = encoding;
+        this.playback = playback;
         this.configuration = configuration;
         this.status = status;
         _native = native;
@@ -58,20 +62,31 @@ public sealed class GuestMedia : IDisposable
     {
         EnsureAvailable(party);
         var owner = CheckOwner(party);
-        // The creator need not remain, but at least one authenticated party member MUST.
-        var member = PlaybackMember(party);
-        if (member?.NowPlayingItem is null)
+        var queued = playback(party.Id);
+        // The native queue selects the item. A live controlling member on that exact
+        // item supplies only track preferences and an eligible playback session.
+        if (queued is not { State: not GroupStateType.Idle } current || current.ItemId == Guid.Empty
+            || PlaybackMember(party, current.ItemId) is not { } member)
         {
             Stop(party.Id);
             return new() { Playing = false, Paused = true };
         }
-        var video = library.GetItemById<Video>(member.NowPlayingItem.Id, owner);
+        var video = library.GetItemById<Video>(current.ItemId, owner);
         if (video is null || !VideoExtensions.Contains(Path.GetExtension(video.Path)) || !File.Exists(video.Path))
         {
             Stop(party.Id);
             throw new PartyException(415, "Guest viewing supports local video files only.");
         }
-        var position = Math.Max(0, (member.PlayState.PositionTicks ?? 0) / (double)TimeSpan.TicksPerSecond);
+        var duration = (video.RunTimeTicks ?? 0) / (double)TimeSpan.TicksPerSecond;
+        var position = duration > 0 ? Math.Min(current.Position, duration) : current.Position;
+        var paused = current.State != GroupStateType.Playing;
+        _jobs.TryGetValue(party.Id, out var job);
+        if (paused)
+        {
+            Stop(party.Id);
+            return new() { Playing = true, Paused = true, Title = Config.GuestPlayer.Allows("title") ? video.Name : null,
+                Position = position, Duration = duration };
+        }
         var source = encoding.Source(video, owner);
         var available = source.MediaStreams.Where(s => GuestSubtitlePolicy.Allowed(source, s)).ToArray();
         var selectedIndex = member.PlayState.SubtitleStreamIndex ?? source.DefaultSubtitleStreamIndex ?? -1;
@@ -80,15 +95,6 @@ public sealed class GuestMedia : IDisposable
         var burnIndex = selected is not null && GuestSubtitlePolicy.NeedsBurnIn(selected) ? selected.Index : (int?)null;
         var tracks = available.Where(s => Config.GuestPlayer.Allows("subtitles") && !GuestSubtitlePolicy.NeedsBurnIn(s))
             .Select(s => new GuestSubtitleTrack(s.Index, (s.Language ?? "Unknown language") + (s.IsForced ? " · forced" : ""), s.Language)).ToArray();
-        var duration = (video.RunTimeTicks ?? 0) / (double)TimeSpan.TicksPerSecond;
-        var paused = member.PlayState.IsPaused;
-        _jobs.TryGetValue(party.Id, out var job);
-        if (paused)
-        {
-            Stop(party.Id);
-            return new() { Playing = true, Paused = true, Title = Config.GuestPlayer.Allows("title") ? video.Name : null,
-                Position = position, Duration = duration, Offset = job?.Offset ?? position };
-        }
         var quality = Quality(party.Id);
         var bitrate = quality.Select(Config.GuestVideoBitrateKbps, store.Guests(party.Id).Select(g => g.Id).ToArray(),
             _borrowed.GetValueOrDefault(party.Id)?.Generation ?? _jobs.GetValueOrDefault(party.Id)?.Generation, store.Now);
@@ -193,8 +199,7 @@ public sealed class GuestMedia : IDisposable
             || (name != "index.m3u8" && !System.Text.RegularExpressions.Regex.IsMatch(name, @"\Asegment[0-9]{9}\.ts\z")))
             throw new PartyException(404, "Stream unavailable.");
         // Revalidate media permissions and the authoritative currently playing item on EVERY segment.
-        var current = PlaybackMember(party);
-        if (job.Bitrate > Config.GuestVideoBitrateKbps || current?.NowPlayingItem?.Id != job.Item || current.PlayState.IsPaused || library.GetItemById<Video>(job.Item, owner) is null)
+        if (job.Bitrate > Config.GuestVideoBitrateKbps || !IsCurrent(party, job.Item) || library.GetItemById<Video>(job.Item, owner) is null)
         { Stop(party.Id); throw new PartyException(410, "Stream ended."); }
         try
         {
@@ -221,9 +226,8 @@ public sealed class GuestMedia : IDisposable
         var item = borrowed?.Generation == generation ? borrowed.Stream.Item : job?.Generation == generation ? job.Item : (Guid?)null;
         var offset = borrowed?.Generation == generation ? borrowed.Offset : job?.Offset ?? 0;
         if (!item.HasValue) throw new PartyException(404, "Stream unavailable.");
-        var current = PlaybackMember(party);
         var video = library.GetItemById<Video>(item.Value, owner);
-        if (current?.NowPlayingItem?.Id != item || current.PlayState.IsPaused || video is null) throw new PartyException(410, "Stream ended.");
+        if (!IsCurrent(party, item.Value) || video is null) throw new PartyException(410, "Stream ended.");
         var source = encoding.Source(video, owner);
         var track = source.MediaStreams.FirstOrDefault(s => s.Index == index && GuestSubtitlePolicy.Allowed(source, s));
         if (track is null || GuestSubtitlePolicy.NeedsBurnIn(track)) throw new PartyException(404, "Subtitle track unavailable.");
@@ -232,6 +236,7 @@ public sealed class GuestMedia : IDisposable
 
     public void Reap()
     {
+        if (_jobs.Count == 0 && _borrowed.Count == 0 && _retryAfter.Count == 0) return;
         foreach (var id in _jobs.Keys.ToArray())
             if (!store.Parties.ContainsKey(id) || store.GuestCount(id) == 0) Stop(id);
         foreach (var id in _borrowed.Keys.ToArray())
@@ -249,22 +254,31 @@ public sealed class GuestMedia : IDisposable
         if (store.GuestCount(party.Id) == 0)
         { Stop(party.Id); throw new PartyException(410, "Guest access ended."); }
         // Do not wait for the maintenance timer to invalidate a disconnected/disabled final member.
-        var active = sessions.Sessions.Where(s => party.IsMember(s.Id, s.UserId) && Eligible(users.GetUserById(s.UserId))).ToArray();
-        if (active.Length == 0) { store.Close(party.Id); Stop(party.Id); throw new PartyException(410, "Party ended."); }
+        if (!HasActiveMember(party)) { store.Close(party.Id); Stop(party.Id); throw new PartyException(410, "Party ended."); }
+    }
+    private bool HasActiveMember(Party party) => sessions.Sessions.Any(s => party.IsMember(s.Id, s.UserId) && Eligible(users.GetUserById(s.UserId)));
+    internal bool CanAdmit(Party party)
+    {
+        status?.EnsureAvailable();
+        if (_disposed || !HasActiveMember(party) || !playback(party.Id).HasValue) return false;
+        if (Eligible(users.GetUserById(party.Owner))) return true;
+        store.RevokeGuestInvitations(party);
+        return false;
     }
     private static bool Eligible(Jellyfin.Database.Implementations.Entities.User? user)
         => user is not null && user.SyncPlayAccess != SyncPlayUserAccessType.None
             && !user.Permissions.Any(p => p.Kind == PermissionKind.IsDisabled && p.Value)
             && user.Permissions.Any(p => p.Kind == PermissionKind.EnableMediaPlayback && p.Value);
-    private SessionInfo? PlaybackMember(Party party) => sessions.Sessions.Where(s => party.IsMember(s.Id, s.UserId)
-            && party.CanControl(s.UserId) && Eligible(users.GetUserById(s.UserId)))
-        .OrderByDescending(s => s.Id == party.HostSession).FirstOrDefault(s => s.NowPlayingItem is not null);
+    private SessionInfo? PlaybackMember(Party party, Guid item) => sessions.Sessions.Where(s => party.IsMember(s.Id, s.UserId)
+            && s.NowPlayingItem?.Id == item && party.CanControl(s.UserId) && Eligible(users.GetUserById(s.UserId)))
+        .OrderByDescending(s => s.Id == party.HostSession).FirstOrDefault();
+    private bool IsCurrent(Party party, Guid item)
+        => playback(party.Id) is { State: GroupStateType.Playing } current && current.ItemId == item && PlaybackMember(party, item) is not null;
     private IEnumerable<SessionInfo> NativeCandidates(Party party, Guid item) => sessions.Sessions.Where(s => party.IsMember(s.Id, s.UserId)
         && s.NowPlayingItem?.Id == item && !s.PlayState.IsPaused && Eligible(users.GetUserById(s.UserId)));
     private void RequireBorrowed(Party party, BorrowedStream borrowed, Jellyfin.Database.Implementations.Entities.User owner)
     {
-        var current = PlaybackMember(party);
-        if (current?.NowPlayingItem?.Id != borrowed.Stream.Item || current.PlayState.IsPaused
+        if (!IsCurrent(party, borrowed.Stream.Item)
             || library.GetItemById<Video>(borrowed.Stream.Item, owner) is null
             || _native?.IsCurrent(party, NativeCandidates(party, borrowed.Stream.Item), borrowed.Stream, Config.GuestVideoBitrateKbps) != true)
         { Stop(party.Id); throw new PartyException(410, "Stream ended."); }
@@ -274,7 +288,7 @@ public sealed class GuestMedia : IDisposable
         var owner = users.GetUserById(party.Owner);
         bool Allowed(PermissionKind kind) => owner?.Permissions.Any(p => p.Kind == kind && p.Value) == true;
         if (!Eligible(owner) || !Allowed(PermissionKind.EnableMediaPlayback) || !Config.CanInviteGuests(party.Owner))
-        { store.Close(party.Id); Stop(party.Id); throw new PartyException(403, "Guest playback is no longer permitted."); }
+        { store.RevokeGuestInvitations(party); Stop(party.Id); throw new PartyException(403, "Guest playback is no longer permitted."); }
         if (_jobs.TryGetValue(party.Id, out var job))
         {
             try { GuestEncoding.EnsurePermissions(owner!, job.Plan.CopyVideo, job.Plan.CopyAudio); }

@@ -41,3 +41,15 @@ test('security failures never echo backend codes, prose or network exception det
     globalThis.fetch=async()=>{throw new Error('private-link');};
     await assert.rejects(securityRequest(api,'security/users'),error=>{assert.match(error.message,/could not confirm/);assert.doesNotMatch(error.message,/private-/);return true;});
 });
+test('verification hint allows only named risk values and does not submit proof', async () => {
+    const original = globalThis.fetch; const calls = [];
+    try {
+        globalThis.fetch = async (url, options) => { calls.push({ url, options }); return { ok: true, status: 200, json: async () => ({ ok: true, data: { required: false } }) }; };
+        const api = { getUrl: path => 'https://example.test/' + path, accessToken: () => 'synthetic' };
+        assert.deepEqual(await securityRequest(api, 'security/verification', { query: { risk: 'Destructive' } }), { required: false });
+        assert.match(calls[0].url, /verification\?risk=Destructive$/); assert.equal(calls[0].options.body, undefined);
+        await assert.rejects(securityRequest(api, 'security/verification', { query: { risk: 'guess' } }));
+        await assert.rejects(securityRequest(api, 'security/users', { query: { risk: 'Destructive' } }));
+        assert.equal(calls.length, 1);
+    } finally { globalThis.fetch = original; }
+});

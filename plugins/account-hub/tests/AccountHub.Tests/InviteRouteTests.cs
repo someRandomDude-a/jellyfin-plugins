@@ -21,7 +21,7 @@ public sealed class InviteRouteTests
     [Fact] public void InvitationUsesNativeStandaloneLoginPlacementAndKeepsStatusOutsideTheHiddenForm()
     {
         var paths=DispatchProxy.Create<IApplicationPaths,EmptyPaths>();
-        var controller=new InviteOnboardingController(null!,null!,null!,null!,new NativeWebStyles(paths),null!,null!,null!){ControllerContext=new ControllerContext{HttpContext=new DefaultHttpContext()}};
+        var controller=new InviteOnboardingController(null!,null!,null!,null!,new NativeWebStyles(paths),null!,null!){ControllerContext=new ControllerContext{HttpContext=new DefaultHttpContext()}};
         controller.Request.PathBase="/suite";var page=Assert.IsType<ContentResult>(controller.Page());var html=page.Content!;
         Assert.Contains("id=\"loginPage\" class=\"page standalonePage backdropPage\"",html);
         Assert.Contains("style=\"position:relative\"",html); // Keep fields above the native fixed background layer.

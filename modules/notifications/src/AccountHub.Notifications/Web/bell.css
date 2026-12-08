@@ -1,100 +1,319 @@
-/* Scoped native-theme surfaces. Skins retain control of palette and typography. */
-.accountHubInbox.dialog, .notificationToast.dialog { color: var(--theme-text-color, var(--jf-palette-text-primary, inherit)); background-color: var(--theme-background-color, var(--jf-palette-background-paper, Canvas)); font-family: inherit; }
-.accountHubInbox .notificationOptionsMenu { color: inherit; background-color: var(--theme-background-color, var(--jf-palette-background-paper, Canvas)); font-family: inherit; }
-.accountHubInbox { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, currentColor 25%, transparent) transparent; }
-.accountHubInbox::-webkit-scrollbar { width: 5px; height: 5px; }
-.accountHubInbox::-webkit-scrollbar-thumb { background: color-mix(in srgb, currentColor 25%, transparent); border-radius: 1rem; }
+/* Layout and theme fallbacks for Jellyfin's dialog, paperList and button styles. */
+:where(.accountHubInbox, .notificationToast) {
+    --notification-accent: var(--theme-primary-color, var(--jf-palette-primary-main, Highlight));
+    --notification-line: var(--theme-border-color, var(--jf-palette-divider, color-mix(in srgb, currentColor 18%, transparent)));
+    --notification-muted: var(--jf-palette-text-secondary, color-mix(in srgb, currentColor 78%, transparent));
+    --notification-surface: var(--theme-background-color, var(--jf-palette-background-paper, Canvas));
+    --notification-hover: color-mix(in srgb, currentColor 8%, transparent);
+    --notification-unread: color-mix(in srgb, var(--notification-accent) 10%, transparent);
+    --notification-gap: clamp(.6rem, 2.8vw, 1rem);
+    --notification-target: max(2.75rem, 44px);
+}
+:where(.accountHubInbox, .notificationToast, .accountHubInbox .notificationOptionsMenu).dialog {
+    color: var(--theme-text-color, var(--jf-palette-text-primary, inherit));
+    background-color: var(--notification-surface);
+    font-family: inherit;
+}
+:where(.accountHubInbox) :is(.notificationBody, .notificationOptionsMenu) {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, currentColor 26%, transparent) transparent;
+}
 [data-notifications-bell] { position: relative; flex: 0 0 auto; overflow: visible; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 2.75rem; min-height: 2.75rem; }
 [data-notifications-bell] > .material-icons { line-height: 1; font-size: 1.5rem; overflow: visible; }
 [data-notifications-bell] .notificationBadge { position: absolute; inset-inline-end: .1rem; inset-block-start: .1rem; min-width: 1.15em; line-height: 1.2; text-align: center; font-size: .65rem; border-radius: 1rem; padding: .1em .25em; background: var(--theme-primary-color, Highlight); color: var(--theme-background-color, HighlightText); border: 1px solid currentColor; pointer-events: none; }
-.accountHubInbox { --notification-line: color-mix(in srgb, currentColor 16%, transparent); position: fixed; inset-inline-end: 1rem; inset-block-start: 4rem; z-index: 2000; max-height: calc(100dvh - 5rem); overflow: auto; width: min(26rem, calc(100vw - 2rem)); box-sizing: border-box; padding: 1rem; border: 1px solid var(--notification-line); border-radius: .8rem; box-shadow: 0 .5rem 2rem #0004; }
+.accountHubInbox {
+    --notification-footer-space: max(.75rem, env(safe-area-inset-bottom));
+    position: fixed;
+    inset-inline-end: max(1rem, env(safe-area-inset-right));
+    inset-block-start: var(--notification-top, 4rem);
+    z-index: 2000;
+    display: flex;
+    flex-direction: column;
+    inline-size: min(32rem, calc(100% - 2rem));
+    block-size: auto;
+    min-block-size: min(11.5rem, calc(100vh - var(--notification-top, 4rem) - var(--notification-footer-space)));
+    min-block-size: min(11.5rem, calc(100dvh - var(--notification-top, 4rem) - var(--notification-footer-space)));
+    max-block-size: min(44rem, calc(100vh - var(--notification-top, 4rem) - var(--notification-footer-space)));
+    max-block-size: min(44rem, calc(100dvh - var(--notification-top, 4rem) - var(--notification-footer-space)));
+    box-sizing: border-box;
+    padding: 0;
+    border: 1px solid var(--notification-line);
+    border-radius: 1rem;
+    box-shadow: 0 .65rem 2rem rgb(0 0 0 / .25);
+}
+.accountHubInbox:dir(rtl) { inset-inline-end: max(1rem, env(safe-area-inset-left)); }
 .accountHubInbox[hidden], .notificationBadge[hidden] { display: none; }
 .accountHubInbox [hidden] { display:none!important; }
-.accountHubInbox > h2 { margin: 0 2.5rem 1rem 0; font-size: 1.2em; }
-.accountHubInbox > .notificationSettings { position: absolute; inset-inline-end: .5rem; inset-block-start: .5rem; padding: .5rem; }
-.accountHubInbox .notificationHeader { position: relative; z-index: 3; padding-block: .35rem; margin-block: 0 .25rem; background-color: inherit; border-block-end: 1px solid var(--notification-line); }
-.accountHubInbox .notificationHeader h2 { margin: 0 2.5rem 0 0; font-size: 1.2em; }
-.accountHubInbox .notificationHeader .notificationSettings { position: absolute; inset-inline-end: 0; inset-block-start: .25rem; padding: .4rem; }
-.accountHubInbox section[data-notification-id] { position: relative; padding: .45rem .25rem; border-block-end: 1px solid var(--notification-line); overflow-wrap: anywhere; }
-.accountHubInbox section[data-notification-id][data-unread=true] { background: color-mix(in srgb, var(--theme-primary-color, currentColor) 7%, transparent); border-inline-start: 3px solid var(--theme-primary-color, currentColor); padding-inline: .6rem; }
-.accountHubInbox section[data-notification-id][data-density=standard] { padding-block: 1rem; }
-.accountHubInbox .notificationRelatedGroup { border: 1px solid var(--notification-line); border-radius: .5rem; padding: .5rem; margin-block: .5rem; min-width: 0; }
-.accountHubInbox .notificationRelatedGroup > summary { overflow-wrap: anywhere; font-size: .9em; font-weight: 600; }
-.accountHubInbox h3 { margin: 0; font-size: .92em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.accountHubInbox > .notificationGroupHeading { margin: .8rem 0 .25rem; font-size: .9em; padding-block: .35rem; border-block-end: 1px solid var(--notification-line); }
-.accountHubInbox .notificationMain { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .2rem .5rem; align-items: center; margin-inline-end: 2rem; color: inherit; text-decoration: none; }
-.accountHubInbox .notificationMain h3 { grid-column: 1; grid-row: 1; }
-.accountHubInbox .notificationMain time { grid-column: 2; grid-row: 1; white-space: nowrap; }
-.accountHubInbox .notificationMainCanvas .notificationCanvas { grid-column: 1 / -1; grid-row: 1; min-width: 0; }
-.accountHubInbox .notificationMain.notificationMainCanvas time { grid-column: 1 / -1; grid-row: 2; justify-self: end; }
-.accountHubInbox .notificationMain .notificationExcerpt { grid-column: 1 / -1; }
-.accountHubInbox section[data-density=compact][data-expandable=true] .notificationExcerpt { display: none; }
-.accountHubInbox .notificationMain:hover h3 { text-decoration: underline; }
-.accountHubInbox time { display: block; font-size: .76em; opacity: .65; margin-block: .25rem; }
-.accountHubInbox .notificationDetails { font-size: .8em; margin-block: .2rem; }
-.accountHubInbox .notificationDetails p { white-space: pre-wrap; }
-.accountHubInbox .notificationOptions { position: absolute; inset-inline-end: .25rem; inset-block-start: .6rem; }
-.accountHubInbox .notificationOptions > summary { list-style: none; padding: .25rem; border-radius: 50%; line-height: 1; }
+.accountHubInbox .notificationHeader { flex: none; padding: .35rem var(--notification-gap) 0; border-block-end: 1px solid var(--notification-line); }
+.accountHubInbox .notificationTitleRow, .notificationToast .notificationToastHeading { display: flex; align-items: center; gap: .25rem; }
+.accountHubInbox .notificationTitleRow h2 { flex: 1; min-inline-size: 0; margin: 0; font-size: 1.15em; overflow-wrap: anywhere; }
+:where(.accountHubInbox, .notificationToast) .paper-icon-button-light { display: inline-grid; flex: none; place-items: center; min-inline-size: var(--notification-target); min-block-size: var(--notification-target); margin: 0; padding: .4rem; }
+.accountHubInbox .notificationToolbar { display: flex; align-items: center; justify-content: space-between; gap: .25rem; }
+.accountHubInbox .notificationViewTabs { display: flex; flex: 1 1 auto; gap: .15rem; min-inline-size: 0; }
+:where(.accountHubInbox) .notificationToolbar .emby-button {
+    flex: 0 1 auto;
+    min-inline-size: 0;
+    min-block-size: var(--notification-target);
+    margin: 0;
+    padding: .35em clamp(.35em, 1.5vw, .8em);
+    text-transform: none;
+    overflow-wrap: anywhere;
+    white-space: normal;
+}
+.accountHubInbox .notificationViewTabs [aria-selected=true] { border-radius: .4rem .4rem 0 0; box-shadow: inset 0 -2px var(--notification-accent); font-weight: 700; }
+.accountHubInbox .notificationReadAll { text-align: center; }
+.accountHubInbox .notificationBody {
+    flex: 1 1 auto;
+    min-block-size: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    overflow-anchor: none;
+    padding: .65rem var(--notification-gap) var(--notification-gap);
+    overflow-wrap: anywhere;
+}
+.accountHubInbox .notificationViewEnter { animation: notification-view-enter 160ms ease-out; }
+@keyframes notification-view-enter { from { opacity: .55; transform: translateY(4px); } }
+.accountHubInbox .notificationBody:focus-visible { outline: 2px solid var(--notification-accent); outline-offset: -3px; }
+.accountHubInbox .notificationInboxState { padding: .65rem .5rem; text-align: center; color: var(--notification-muted); }
+.accountHubInbox .notificationInboxState > .material-icons { color: inherit; }
+.accountHubInbox .notificationInboxState p { margin-block: .25rem; }
+.accountHubInbox section[data-notification-id] {
+    position: relative;
+    padding: .65rem var(--notification-gap);
+    border: 1px solid var(--notification-line);
+    border-inline-start: .2rem solid var(--notification-line);
+    min-block-size: 3.75rem;
+    box-sizing: border-box;
+    border-radius: .65rem;
+    overflow-wrap: anywhere;
+}
+.accountHubInbox section[data-unread=true] { background-color: var(--notification-unread); border-inline-start-color: var(--notification-accent); }
+.accountHubInbox section[data-unread] h3 { font-weight: 650; }
+.accountHubInbox section[data-density=standard] { padding-block: 1rem; }
+.accountHubInbox .notificationRelatedGroup { min-inline-size: 0; border: 1px solid var(--notification-line); border-radius: .65rem; margin-block: .5rem; padding-inline: .65rem; }
+.accountHubInbox .notificationRelatedGroup > summary { padding-block: .6rem; font-size: .9em; font-weight: 600; }
+.accountHubInbox h3 { margin: 0; font-size: .95em; line-height: 1.35; }
+.accountHubInbox .notificationGroupHeading { margin: .9rem 0 .35rem; font-size: .87em; color: var(--notification-muted); }
+.accountHubInbox .notificationGroupHeading:first-of-type { margin-block-start: .25rem; }
+.accountHubInbox .notificationMain { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: .2rem .65rem; color: inherit; text-decoration: none; }
+.accountHubInbox .notificationHasOptions .notificationMain { margin-inline-end: 2.35rem; }
+.accountHubInbox a.notificationMain { border-radius: .25rem; }
+.accountHubInbox a.notificationMain h3 { text-decoration: underline; text-decoration-color: var(--notification-muted); text-underline-offset: .16em; }
+.accountHubInbox a.notificationMain:is(:hover, :focus-visible) { background: var(--notification-hover); }
+:where(.accountHubInbox, .notificationToast) :is(a, button, summary):focus-visible { outline: 2px solid var(--notification-accent); outline-offset: 2px; }
+.accountHubInbox .notificationMain h3 { grid-row: 1; min-inline-size: 0; }
+.accountHubInbox .notificationMain time { grid-row: 3; color: var(--notification-muted); font-size: .77em; }
+.accountHubInbox .notificationMainCanvas .notificationCanvas { grid-column: 1 / -1; grid-row: 1; min-inline-size: 0; }
+.accountHubInbox .notificationMainCanvas time { grid-row: 2; }
+.accountHubInbox .notificationMain .notificationExcerpt { grid-row: 2; }
+.accountHubInbox .notificationScreenReader { position:absolute;inline-size:1px;block-size:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap; }
+.accountHubInbox .notificationPreferenceFeedback { margin-block:.45em; font-size:.88em; }
+.accountHubInbox .notificationPreferenceFeedback:empty { margin:0; }
+.accountHubInbox .notificationMain:not(.notificationMainCanvas):has(> .notificationMediaImage) { grid-template-columns: auto minmax(0, 1fr); }
+.accountHubInbox .notificationMain:not(.notificationMainCanvas):has(> .notificationMediaImage) > :is(h3, time, .notificationExcerpt) { grid-column: 2; }
+.accountHubInbox .notificationDetails { font-size: .87em; margin-block-start: .2rem; }
+.accountHubInbox .notificationDetails > summary { min-block-size: 2rem; align-content: center; padding-inline: .2rem; border-radius: .35rem; }
+.accountHubInbox .notificationDetails p { white-space: pre-wrap; margin-inline: .2rem; }
+.accountHubInbox .notificationOptions { position: absolute; inset-inline-end: .2rem; inset-block-start: .25rem; }
+.accountHubInbox .notificationOptions > summary { display: grid; place-items: center; list-style: none; min-inline-size: var(--notification-target); min-block-size: var(--notification-target); border-radius: 50%; line-height: 1; }
 .accountHubInbox .notificationOptions > summary::-webkit-details-marker { display: none; }
-.accountHubInbox .notificationOptionsMenu { position: absolute; z-index: 2; inset-inline-end: 0; width: min(19rem, calc(100vw - 4rem)); padding: .4rem; margin: .2rem 0; border-radius: .6rem; border: 1px solid var(--notification-line); box-shadow: 0 .4rem 1.2rem #0004; }
-.accountHubInbox .notificationOptionsMenu .emby-button { display: block; width: 100%; text-align: start; padding: .55em .65em; margin: 0; background: transparent; box-shadow: none; }
+.accountHubInbox :is(.notificationDetails > summary, .notificationOptions > summary):is(:hover, :focus-visible) { background: var(--notification-hover); }
+.accountHubInbox .notificationOptionsMenu { position: fixed; z-index: 2100; inset: auto; inline-size: max-content; max-inline-size: calc(100vw - 1rem); max-block-size: calc(100dvh - 1rem); overflow: auto; box-sizing: border-box; padding: .25rem; margin: 0; border-radius: .6rem; border: 1px solid var(--notification-line); box-shadow: 0 .4rem 1.2rem #0004; }
+.accountHubInbox .notificationOptionsMenu .emby-button { display: block; inline-size: 100%; min-block-size: var(--notification-target); text-align: start; padding: .5em .65em; margin: 0; text-transform: none; }
 .accountHubInbox p { margin-block: .4rem .75rem; line-height: 1.45; }
-.accountHubInbox .emby-button { min-width: 0; padding: .45em .7em; margin: .2rem; font-size: .88em; border-radius: .4rem; }
-.accountHubInbox > details { padding-block: .75rem; }
+.accountHubInbox .emby-button { min-inline-size: 0; font-size: .88em; }
 .accountHubInbox summary { cursor: pointer; }
-.accountHubInbox summary h3 { display: inline; }
-.accountHubInbox .notificationExcerpt { display: block; opacity: .75; font-size: .82em; margin-block: .15rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.accountHubInbox .notificationQuickActions { display: flex; flex-wrap: wrap; gap: .25rem; margin-top: .25rem; }
-.accountHubInbox .notificationCommand { border: 1px solid var(--notification-line); margin: 0; padding: .3em .65em; }
+.accountHubInbox .notificationExcerpt { color: var(--notification-muted); font-size: .86em; line-height: 1.35; overflow-wrap: anywhere; white-space: pre-wrap; }
+:where(.accountHubInbox, .notificationToast) .notificationQuickActions { display: flex; flex-wrap: wrap; gap: .35rem; margin-block-start: .35rem; }
+.accountHubInbox .notificationDetailText { white-space: pre-line; overflow-wrap: anywhere; }
+.accountHubInbox .notificationCommand { min-block-size: 2.5rem; border: 1px solid var(--notification-line); margin: 0; padding: .4em .75em; text-transform: none; white-space: normal; }
+.accountHubInbox .notificationMore { display: block; margin: .65rem auto 0; min-block-size: 2.75rem; text-transform: none; }
+.accountHubInbox .notificationDetailActions [data-tone="success"] {
+    --notification-decision: var(--jf-palette-success-main, var(--mui-palette-success-main, var(--theme-success-color, seagreen)));
+}
+.accountHubInbox .notificationDetailActions [data-tone="error"] {
+    --notification-decision: var(--jf-palette-error-main, var(--mui-palette-error-main, var(--theme-error-color, firebrick)));
+}
+.accountHubInbox .notificationDetailActions [data-tone] {
+    display: inline-flex; justify-content: center; align-items: center; gap: .4em;
+    color: inherit; border-color: var(--notification-decision);
+    background-color: color-mix(in srgb, var(--notification-decision) 20%, transparent);
+}
+.accountHubInbox .notificationDetailActions [data-tone]:enabled:hover {
+    background-color: color-mix(in srgb, var(--notification-decision) 35%, transparent);
+}
+.accountHubInbox .notificationDecisionSymbol { font-size: 1.2em; font-weight: 750; line-height: 1; }
 .accountHubInbox .notificationCommand[data-action=allow][aria-pressed=true] { background: color-mix(in srgb, var(--notification-allow-color,var(--theme-primary-color,currentColor)) 25%, transparent); border-color: var(--notification-allow-color,var(--theme-primary-color,currentColor)); }
 .accountHubInbox .notificationCommand[data-action=keep][aria-pressed=true] { background: color-mix(in srgb, var(--notification-keep-color,var(--theme-error-color,currentColor)) 25%, transparent); border-color: var(--notification-keep-color,var(--theme-error-color,currentColor)); }
 .accountHubInbox .notificationActionStatus { font-size: .8em; }
 /* Low-specificity defaults let skin CSS win even though injection loads late. */
 :where(.accountHubInbox) .notificationSwipeable { touch-action: pan-y pinch-zoom; }
-:where(.accountHubInbox) .notificationSwipeActions { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; padding-block: .5rem; }
-:where(.accountHubInbox) .notificationSwipeActions[hidden], :where(.accountHubInbox) .notificationSwipeActions button[hidden] { display: none; }
-:where(.accountHubInbox) .notificationSwipeActions > span { flex: 1 0 100%; font-size: .85em; }
-:where(.accountHubInbox) .notificationSwipeActions button { min-height: 44px; }
-:where(.accountHubInbox) .notificationSwipeHint { font-size: .8em; opacity: .8; }
-:where(.accountHubInbox) .notificationSwipePreview { padding: .6rem; font-size: .85em; border: 1px solid var(--theme-primary-color, var(--jf-palette-primary-main, currentColor)); border-radius: .4rem; background: color-mix(in srgb, var(--theme-primary-color, var(--jf-palette-primary-main, currentColor)) 12%, transparent); pointer-events: none; }
-:where(.accountHubInbox) .notificationSwipePreview[hidden] { display: none; }
-.notificationToast { position: fixed; inset-inline-end: .75rem; inset-block-start: 4.75rem; z-index: 2100; width: min(25rem, calc(100vw - 1.5rem)); box-sizing: border-box; padding: .75rem 1rem; border-radius: .8rem; border: 1px solid color-mix(in srgb, currentColor 20%, transparent); box-shadow: 0 .4rem 1.5rem #0005; font-size: .86em; }
-.notificationToast p { margin: 0 0 .5rem; }
-.notificationToast .emby-button { padding: .35em .65em; margin: .1rem; font-size: .9em; border-radius: .4rem; }
+.accountHubInbox .notificationSwipeable .notificationMain { -webkit-user-drag: none; }
+.accountHubInbox .notificationSwipeSlot { position: relative; display: grid; margin-block: .45rem; border-radius: .65rem; }
+.accountHubInbox .notificationSwipeSlot > :is(section, .notificationSwipeActions) { grid-area: 1 / 1; min-inline-size: 0; }
+.accountHubInbox .notificationSwipeSlot > section { margin-block: 0; }
+.accountHubInbox .notificationSwipeSlot > section[inert] { visibility: hidden; }
+.accountHubInbox .notificationSwipeSlot:is([data-swipe], .notificationSwipeLeaving) { overflow: clip; }
+.accountHubInbox .notificationSwipeSlot[data-swipe] > section { transform: translateX(var(--swipe-offset, 0px)); }
+.accountHubInbox .notificationSwipeSlot[data-swipe="returning"] > section { transition: transform 140ms ease-out; }
+.accountHubInbox .notificationSwipeReveal {
+    position: absolute; inset: 0 auto 0 0; width: var(--swipe-size);
+    /* Slide the whole control through the slot edge without resizing its contents. */
+    --swipe-hidden-width: calc(var(--swipe-size) - var(--swipe-width, 0px));
+    transform: translateX(calc(-1 * var(--swipe-hidden-width)));
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .2rem;
+    box-sizing: border-box; padding-inline: .25em; overflow: hidden; pointer-events: none; visibility: hidden;
+    font-size: .82em; font-weight: 600; text-align: center; overflow-wrap: normal;
+    background-color: color-mix(in srgb, var(--notification-accent) 22%, var(--notification-surface));
+}
+.accountHubInbox [data-swipe-side=right] .notificationSwipeReveal { inset: 0 0 0 auto; transform: translateX(var(--swipe-hidden-width)); }
+.accountHubInbox :is([data-swipe-action=dismiss] .notificationSwipeReveal, .notificationSwipeActions[data-action=dismiss]) {
+    background-color: color-mix(in srgb, currentColor 16%, var(--notification-surface));
+}
+.accountHubInbox [data-swipe-action=delete] .notificationSwipeReveal { background-color: color-mix(in srgb, var(--jf-palette-error-main, var(--theme-error-color, firebrick)) 28%, var(--notification-surface)); }
+.accountHubInbox .notificationSwipeSlot[data-swipe] .notificationSwipeReveal { visibility: visible; }
+.accountHubInbox .notificationSwipeSlot[data-swipe="ready"] .notificationSwipeReveal {
+    box-shadow: inset 0 0 0 2px color-mix(in srgb, currentColor 35%, transparent);
+}
+.accountHubInbox .notificationSwipeSlot:is([data-swipe="moving"], [data-swipe="ready"]) .notificationSwipeReveal {
+    background-image: linear-gradient(105deg, transparent 35%, color-mix(in srgb, currentColor 18%, transparent) 50%, transparent 65%);
+    background-size: 300% 100%;
+    animation: notification-swipe-highlight 1.2s linear infinite;
+}
+.accountHubInbox .notificationSwipeSlot[data-swipe="returning"] .notificationSwipeReveal { transition: transform 140ms ease-out; }
+@keyframes notification-swipe-highlight {
+    from { background-position: 100% 0; }
+    to { background-position: 0 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .accountHubInbox .notificationViewEnter { animation: none; }
+    .accountHubInbox .notificationSwipeSlot[data-swipe="returning"] :is(section, .notificationSwipeReveal) { transition: none; }
+    .accountHubInbox .notificationSwipeSlot:is([data-swipe="moving"], [data-swipe="ready"]) .notificationSwipeReveal {
+        animation: none;
+        background-position: center;
+    }
+}
+.accountHubInbox .notificationSwipeActions {
+    position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: .3rem; padding: .35rem var(--notification-gap); border: 1px solid var(--notification-line);
+    border-radius: inherit; box-sizing: border-box;
+    background-color: color-mix(in srgb, var(--notification-accent) 9%, var(--notification-surface));
+}
+.accountHubInbox .notificationSwipeActions > span { font-size: .85em; text-align: center; }
+.accountHubInbox .notificationSwipeActions button {
+    display: inline-grid; place-items: center; flex: none; box-sizing: border-box;
+    inline-size: min(max(6rem, 96px), 100%); min-block-size: max(3rem, 48px);
+    padding: .45em 1em; margin: 0; border: 1px solid var(--notification-accent); border-radius: .45rem;
+    color: inherit; background: color-mix(in srgb, var(--notification-accent) 21%, var(--notification-surface));
+    font-size: 1em; font-weight: 650; text-align: center; text-transform: none; touch-action: manipulation;
+}
+.accountHubInbox .notificationSwipeActions button:enabled:is(:hover, :focus-visible) {
+    background: color-mix(in srgb, var(--notification-accent) 33%, var(--notification-surface));
+}
+.notificationToast {
+    position: fixed;
+    inset-inline-end: .75rem;
+    inset-block-start: 4.75rem;
+    z-index: 2100;
+    inline-size: min(25rem, calc(100vw - 1.5rem));
+    max-block-size: calc(100dvh - 5.5rem);
+    overflow: auto;
+    box-sizing: border-box;
+    padding: .25rem var(--notification-gap) .5rem;
+    border-radius: .85rem;
+    border: 1px solid var(--notification-line);
+    box-shadow: 0 .4rem 1.5rem rgb(0 0 0 / .25);
+    overflow-wrap: anywhere;
+}
+.notificationToastHeading strong { flex: 1; min-inline-size: 0; }
+.notificationToast p { margin: 0; color: var(--notification-muted); font-size: .9em; line-height: 1.4; }
+.notificationToast .emby-button { padding: .4em .65em; margin: 0; min-block-size: 2.75rem; font-size: .88em; text-transform: none; }
 .accountHubInbox .notificationAction[data-size=normal] { padding: .55em .85em; font-size: .95em; }
 .accountHubInbox .notificationAction[data-size=compact] { padding: .3em .55em; font-size: .82em; }
-.accountHubInbox .notificationPreference { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; padding-block: .4rem; border-block-end: 1px solid var(--notification-line); }
-.accountHubInbox .notificationPreference > span { flex: 1 0 8rem; }
-.accountHubInbox .notificationCategory { align-items: flex-start; flex-wrap: nowrap; gap: .65rem; padding-block: .7rem; }
-.accountHubInbox .notificationCategoryDetails { flex: 1; min-width: 0; }
-.accountHubInbox .notificationCategoryDetails > div { display: flex; flex-direction: column; gap: .2rem; min-height: 2.75rem; justify-content: center; overflow-wrap: anywhere; }
-.accountHubInbox .notificationCategoryDetails small { font-size: .8em; opacity: .75; }
-.accountHubInbox .notificationCategoryDetails p { font-size: .85em; }
-.accountHubInbox .notificationCategory .notificationToggle { flex-shrink: 0; }
-.accountHubInbox .notificationImportance { display:flex;flex-wrap:wrap;gap:.35rem;border: 0; padding: .3rem 0; margin: 0; min-width: 0; }
-.accountHubInbox .notificationImportance legend { font-size: .85em; }
-.accountHubInbox .notificationImportance label { display: flex; align-items: center; gap: .35rem; padding:.35rem .6rem; min-height: 44px; box-sizing: border-box; cursor: pointer;border:1px solid var(--notification-line);border-radius:2rem; }
-.accountHubInbox .notificationImportance label:has(input:checked) { border-color:var(--theme-primary-color,currentColor);background:color-mix(in srgb,var(--theme-primary-color,currentColor) 12%,transparent); }
-.accountHubInbox .notificationSettingsCard { padding:.8rem;border:1px solid var(--notification-line);border-radius:.8rem;margin-block:1rem; }
-.accountHubInbox .notificationImportance input { flex-shrink: 0; accent-color: var(--theme-primary-color, var(--jf-palette-primary-main, auto)); }
-.accountHubInbox .notificationImportance input:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
-.accountHubInbox .notificationAppCategories { margin-block: .5rem; }
-.accountHubInbox .notificationCategorySettings > p { font-size: .85em; }
-.accountHubInbox .notificationViewTabs {display:flex;gap:.35rem;border-block-end:1px solid var(--notification-line);margin-block:.4rem;}
-.accountHubInbox .notificationViewTabs [aria-selected=true] {box-shadow:inset 0 -2px var(--theme-primary-color,currentColor);}
-.accountHubInbox button:focus-visible,.accountHubInbox summary:focus-visible {outline:2px solid var(--theme-primary-color,currentColor);outline-offset:2px;}
-.accountHubInbox .notificationSettingsStatus { font-size: .85em; }
+.accountHubInbox .notificationCategorySettings { display: grid; gap: .8rem; }
+.accountHubInbox .notificationPreference { display: flex; align-items: center; gap: .25rem; min-inline-size: 0; padding-block: .42rem; }
+.accountHubInbox .notificationPreferenceTarget { border-inline-start: .2rem solid var(--notification-accent); padding-inline-start: .35rem; scroll-margin-block: .5rem; }
+.accountHubInbox :is(.notificationSettingsCard, .notificationCategoryFamily, .notificationNestedCategories) .notificationPreference + .notificationPreference,
+.accountHubInbox :is(.notificationCategoryFamily, .notificationNestedCategories) > .notificationPreference {
+    border-block-start: 1px solid var(--notification-line);
+}
+.accountHubInbox .notificationPreference > span, .accountHubInbox .notificationCategoryDetails { flex: 1; min-inline-size: 0; }
+.accountHubInbox .notificationCategoryDetails > span { display: block; font-weight: 550; }
+.accountHubInbox :is(.notificationCategoryDetails p, .notificationSettingHint) { margin: .25rem 0; font-size: .85em; color: var(--notification-muted); }
+.accountHubInbox .notificationImportanceField { position: relative; inline-size: min(100%, 10rem); margin-block-start: .3rem; }
+.accountHubInbox .notificationImportanceField > .material-icons { position: absolute; inset-inline-end: .4rem; inset-block-start: 50%; translate: 0 -50%; font-size: 1em; pointer-events: none; }
+.accountHubInbox .notificationImportance {
+    appearance: none;
+    inline-size: 100%;
+    min-block-size: 2.5rem;
+    box-sizing: border-box;
+    font: inherit;
+    font-size: .87em;
+    color: inherit;
+    background-color: var(--notification-surface);
+    border: 1px solid var(--notification-line);
+    border-radius: .4rem;
+    padding: .25rem .5rem;
+    padding-inline-end: 1.75rem;
+    margin: 0;
+    cursor: pointer;
+}
+.accountHubInbox .notificationImportance option { color: inherit; background-color: var(--notification-surface); }
+.accountHubInbox .notificationImportance:disabled {opacity:.5;cursor:not-allowed;}
+.accountHubInbox .notificationImportance:disabled + .material-icons { opacity: .5; }
+.accountHubInbox .notificationSettingsCard { padding: .55rem .65rem; border: 1px solid var(--notification-line); border-radius: .7rem; }
+.accountHubInbox .notificationSettingsCard > details { margin-block: .4rem; font-size: .9em; }
+.accountHubInbox .notificationSettingsCard > details > summary { cursor: pointer; }
+.accountHubInbox .notificationSettingsCard > details > ul { padding-inline-start: 1.4em; }
+.accountHubInbox .notificationSettingsCard > details li + li { margin-block-start: .35em; }
+.accountHubInbox .notificationPluginCard { margin-block-start: .45rem; }
+.accountHubInbox .notificationPluginCard > .notificationPreference { padding-block: 0; }
+.accountHubInbox .notificationPluginCard > .notificationPreference .notificationCategoryDetails > span { font-weight: 650; }
+.accountHubInbox .notificationImportance:focus-visible { outline: 2px solid var(--notification-accent); outline-offset: 2px; }
+.accountHubInbox .notificationColumnLabels { display: grid; grid-template-columns: minmax(0,1fr) repeat(2, var(--notification-switch-size)); align-items: center; gap: .25rem; text-align: center; }
+.accountHubInbox .notificationColumnLabels > span { font-size: .78em; color: var(--notification-muted); }
+.accountHubInbox .notificationColumnsWithoutGrouping { grid-template-columns: minmax(0,1fr) var(--notification-switch-size); }
+.accountHubInbox .notificationNestedCategories { margin-inline-start: .3rem; padding-inline-start: .5rem; border-inline-start: 1px solid var(--notification-line); }
+.accountHubInbox .notificationCategoryExpander { justify-self: start; padding: .4rem .5rem; margin: 0; min-block-size: 2.75rem; text-align: start; text-transform: none; }
+.accountHubInbox .notificationCategoryExpander::before {content:'▸';margin-inline-end:.4rem;}
+.accountHubInbox .notificationCategoryExpander[aria-expanded=true]::before {content:'▾';}
+.accountHubInbox .notificationCategoryExpander:disabled {opacity:.5;cursor:not-allowed;}
+.accountHubPushPrompt h2 { flex: 1; margin: 0; font-size: 1em; }
+.accountHubPushPrompt p {margin-block:0 .6rem;}
+.accountHubPushPrompt button {font:inherit;margin-inline-end:.5rem;}
+.accountHubInbox .notificationAppCategories { margin-block: .25rem; }
+.accountHubInbox .notificationSettingsStatus { font-size: .85em; margin-block: 0 .45rem; }
 .accountHubInbox .notificationSettingsStatus:empty { display: none; }
-.accountHubInbox .notificationToggle {position:relative;width:3rem;height:2.75rem;min-width:max(3rem,44px);min-height:44px;border:0;background:transparent;padding:0;cursor:pointer;}
+.accountHubInbox .notificationDeviceStatus:empty { display:none; }
+.accountHubInbox .notificationCategorySettings { --notification-switch-size: max(3rem, 44px); }
+.accountHubInbox .notificationToggle {position:relative;flex:0 0 var(--notification-switch-size);inline-size:var(--notification-switch-size);min-block-size:44px;color:inherit;border:0;border-radius:.4rem;background:transparent;padding:0;cursor:pointer;}
 .accountHubInbox .notificationToggle::before {content:'';position:absolute;box-sizing:border-box;width:2.6rem;height:1.5rem;inset-block-start:calc(50% - .75rem);inset-inline-start:.2rem;border:1px solid var(--notification-line);border-radius:2rem;background:color-mix(in srgb,currentColor 15%,transparent);}
 .accountHubInbox .notificationToggle::after {content:'';position:absolute;width:1.05rem;height:1.05rem;inset-block-start:calc(50% - .525rem);inset-inline-start:.45rem;border-radius:50%;background:currentColor;transition:transform .15s;}
-.accountHubInbox .notificationToggle[aria-checked=true]::before {background:color-mix(in srgb,var(--theme-primary-color,Highlight) 65%,transparent);border-color:var(--theme-primary-color,Highlight);}
+.accountHubInbox .notificationToggle[aria-checked=true]::before {background:color-mix(in srgb,var(--notification-accent) 55%,transparent);border-color:var(--notification-accent);}
 .accountHubInbox .notificationToggle[aria-checked=true]::after {transform:translateX(1.05rem);}
 .accountHubInbox .notificationToggle:dir(rtl)[aria-checked=true]::after {transform:translateX(-1.05rem);}
 .accountHubInbox .notificationToggle:disabled {opacity:.45;cursor:not-allowed;}
-.accountHubInbox [aria-busy=true] .notificationToggle:disabled {cursor:wait;}
-.accountHubInbox .notificationBack {background:transparent;border:0;box-shadow:none;padding:.35rem;}
-.accountHubInbox .notificationMediaImage{float:inline-start;width:2.8rem;height:4.2rem;object-fit:cover;border-radius:.35rem;margin-inline-end:.65rem;margin-block:.2rem;}
-.accountHubInbox .notificationMediaImage[data-kind=episode]{width:5.5rem;height:3.1rem;}
-.accountHubInbox section::after{content:'';display:block;clear:both;}
-@media (max-width: 600px) { .accountHubInbox { inset-inline: .5rem; width: calc(100vw - 1rem); min-height: min(60dvh, 36rem); } }
+.accountHubInbox .notificationToggle[aria-busy=true]:disabled,.accountHubInbox .notificationImportance[aria-busy=true]:disabled {cursor:wait;}
+.accountHubInbox .notificationMain > .notificationMediaImage { grid-column: 1; grid-row: 1 / span 3; align-self: start; inline-size: clamp(2.4rem, 10vw, 3.5rem); aspect-ratio: 2 / 3; object-fit: cover; border-radius: .35rem; }
+.accountHubInbox .notificationMain > .notificationMediaImage[data-kind=episode] { inline-size: clamp(3rem, 14vw, 5rem); aspect-ratio: 16 / 9; }
+.accountHubInbox .notificationMediaImage:not([src]) { visibility: hidden; }
+@media (max-width: 600px) {
+    .accountHubInbox:dir(ltr), .accountHubInbox:dir(rtl) {
+        inset-inline: auto;
+        left: max(.4rem, env(safe-area-inset-left));
+        right: max(.4rem, env(safe-area-inset-right));
+        inline-size: auto;
+    }
+    .accountHubInbox .notificationViewTabs > button { flex: 1 1 auto; }
+    .accountHubInbox .notificationDetails > summary, .accountHubInbox .notificationCommand, .accountHubInbox .notificationImportance { min-block-size: var(--notification-target); }
+    .notificationToast {
+        inset-inline: max(.45rem, env(safe-area-inset-left)) max(.45rem, env(safe-area-inset-right));
+        inset-block-start: max(.45rem, env(safe-area-inset-top));
+        inline-size: auto;
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .accountHubInbox .notificationToggle::after { transition: none; }
+}
+/* Uses the active theme; no notification content is embedded in selectors. */
+.accountHubInbox [data-push-highlight="true"] { outline: 2px solid var(--theme-primary-color, currentColor); outline-offset: -2px; }

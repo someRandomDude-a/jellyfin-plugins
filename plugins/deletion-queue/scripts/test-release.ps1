@@ -91,10 +91,16 @@ foreach ($channel in @('stable', 'preview')) {
 }
 Update-Catalogs
 $before = @{}
+$schema = Join-Path $root 'manifests/repository.schema.json'
 foreach ($file in (Get-ChildItem $catalogs -Filter '*.json' -Recurse -File)) {
     $catalog = Read-ReleaseJson $file.FullName
     if (Get-Command Test-Json -ErrorAction SilentlyContinue) {
-        Assert-Check (Test-Json -Json ([IO.File]::ReadAllText($file.FullName)) -SchemaFile (Join-Path $root 'manifests/repository.schema.json')) 'Catalog failed JSON schema validation.'
+        Assert-Check (Test-Json -Json ([IO.File]::ReadAllText($file.FullName)) -SchemaFile $schema) 'Catalog failed JSON schema validation.'
+        $legacyCatalog = Read-ReleaseJson $file.FullName
+        $legacyCatalog[0].name = 'Deletion queue'
+        Assert-Check (Test-Json -Json (ConvertTo-Json -InputObject @($legacyCatalog) -Depth 20) -SchemaFile $schema) 'Historical Queue catalog name must remain a supported upgrade input.'
+        $legacyCatalog[0].name = 'Unrelated plugin'
+        Assert-Rejected { Test-Json -Json (ConvertTo-Json -InputObject @($legacyCatalog) -Depth 20) -SchemaFile $schema -ErrorAction Stop | Out-Null } 'An unrelated display identity was accepted by the consolidated catalog schema.'
     }
     Assert-Check (@($catalog[0].versions | Where-Object { $_.version -eq $otherVersion }).Count -eq 1) 'Historical version was omitted.'
     $before[$file.FullName] = Get-ReleaseHash $file.FullName SHA256

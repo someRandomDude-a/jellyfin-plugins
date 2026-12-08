@@ -4,6 +4,23 @@ public sealed record AuthorizationEvidence(string Method, string? FallbackReason
 
 public sealed class CommandAuthorization(SecurityClient client, ISecurityCompatibility compatibility, TimeProvider clock)
 {
+    // UI hint only. Commands independently recheck current status and verify fresh proof.
+    public async Task<bool> ProofRequiredAsync(CallerSession caller, SecuritySettings settings, CommandRisk risk, CancellationToken ct)
+    {
+        settings.Validate();
+        if (!RequiresProof(settings.StepUpLevelMirror, risk)) return false;
+        var health = compatibility.Check();
+        if (!health.IsOk)
+        {
+            if (health.State is "missing" or "disabled" or "incompatible") return false;
+            throw new SecurityFailure("step_up_unavailable", 503);
+        }
+        var status = await client.MyStatusAsync(caller, ct);
+        if (status.UserId != caller.UserId || status.HasFactor is null)
+            throw new SecurityFailure("step_up_unavailable", 503);
+        return status.HasFactor.Value;
+    }
+
     public static bool RequiresProof(StepUpLevel level, CommandRisk risk)
     {
         if (!Enum.IsDefined(level) || !Enum.IsDefined(risk)) throw new SecurityFailure("invalid_request", 400);

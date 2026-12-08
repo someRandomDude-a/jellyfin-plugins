@@ -1,4 +1,4 @@
-param([ValidateSet('all','account-hub','discord-bridge','private-syncplay','deletion-queue','notifications','automatic-deletion-requests')][string]$Plugin = 'all',
+param([ValidateSet('all','account-hub','discord-bridge','private-syncplay','deletion-queue','notifications')][string]$Plugin = 'all',
     [string]$Configuration = 'Release',
     [switch]$List)
 $ErrorActionPreference = 'Stop'

@@ -5,11 +5,13 @@
     window.privateSyncPlayInputGuard = true;
     function guard(event) {
         if (!document.querySelector('.privateSyncPlayDialog[open]')) return;
-        // Do not prevent keyboard/wheel defaults: typing, focus, Escape and native scrolling must still work.
+        // Preserve typing, focus, Escape and scrolling inside the dialog.
         // Stop at window, before any player capture listeners (not merely at the dialog during bubbling).
         if (event.type === 'command') event.preventDefault();
+        if ((event.type === 'wheel' || event.type === 'mousewheel') && !(event.target instanceof Element
+            && event.target.closest('.privateSyncPlayDialog[open] .formDialogContent'))) event.preventDefault();
         event.stopImmediatePropagation();
     }
     for (const type of ['keydown','keyup','keypress','wheel','mousewheel','command'])
-        window.addEventListener(type, guard, {capture:true, passive:type === 'wheel' || type === 'mousewheel'});
+        window.addEventListener(type, guard, { capture: true, passive: false });
 })();

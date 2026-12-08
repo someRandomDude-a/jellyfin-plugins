@@ -5,6 +5,9 @@ namespace AccountHub;
 
 public sealed class LifecycleSecretReader(HubStore store) : IIntegrationSecretReader
 {
-    public Task<string?> ReadAsync(string name, CancellationToken ct) => name == "seerr.apiKey"
-        ? store.ReadSecretAsync(name, ct) : throw new ArgumentException("Unsupported lifecycle secret");
+    public async Task<string?> ReadAsync(string name, string? endpoint, CancellationToken ct)
+    {
+        if(name != "seerr.apiKey") throw new ArgumentException("Unsupported lifecycle secret");
+        return await store.ReadBoundSeerrKeyAsync(endpoint,ct);
+    }
 }

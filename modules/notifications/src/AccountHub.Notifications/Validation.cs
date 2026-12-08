@@ -57,11 +57,45 @@ internal static partial class Validation
             && new[] { layer.X, layer.Y, layer.Width, layer.Height }.All(double.IsFinite) && layer.X is >= 0 and <= 99 && layer.Y is >= 0 and <= 99 && layer.Width is >= 1 and <= 100 && layer.Height is >= 1 and <= 100 && layer.X + layer.Width <= 100 && layer.Y + layer.Height <= 100
             && layer.Text is { Length: <= 400 } && layer.FontSize is >= 10 and <= 48 && layer.FontWeight is 400 or 500 or 600 or 700 or 800 && layer.FontFamily is "inherit" or "sans-serif" or "serif" or "monospace" && layer.Align is "start" or "center" or "end" && layer.Tone is "inherit" or "muted" or "accent" && layer.Fit is "cover" or "contain", "Invalid notification layer");
     }
-    public static void Defaults(NotificationDefaults value) => Require(value is not null && value.Importance is "silent" or "low" or "normal" or "high", "Invalid notification defaults");
+    public static void Defaults(NotificationDefaults value) => Require(value is not null && NotificationDeliveryModes.IsValid(value.Importance), "Invalid notification defaults");
     public static void Registration(NotificationRegistration registration, NotificationOptions options)
     {
         Require(registration is not null && registration.Source is { Length: > 0 and <= 100 } && registration.Source.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c is '-' or '_' or '.') && registration.Version is { Length: > 0 and <= 50 } && registration.Types is { Length: > 0 and <= 100 }, "Invalid producer registration");
         Require(registration.Types.Select(type => type?.Type).Distinct().Count() == registration.Types.Length, "Duplicate notification type");
+        if (registration.PreferenceCategories is { } categories)
+        {
+            Require(categories.Length <= 100 && categories.All(category => category is not null) && categories.Select(category => category.Type).Distinct().Count() == categories.Length, "Invalid preference categories");
+            foreach (var category in categories)
+            {
+                Require(category.Type is { Length: > 0 and <= 100 } && (category.Type == "*" || Dotted().IsMatch(category.Type.EndsWith(".*", StringComparison.Ordinal) ? category.Type[..^1] + "event" : category.Type)) && category.Name is { Length: > 0 and <= 100 }, "Invalid preference category");
+                Require(category.DisabledBy is { Length: <= 10 } && category.DisabledBy.All(type => type != category.Type && categories.Any(other => other.Type == type)), "Invalid category dependency");
+                Require(!category.AggregateChildren || categories.Any(child => child.ParentType == category.Type), "Aggregate category requires children");
+                Require(category.Channels is { Length: > 0 and <= 2 } && category.Channels.Distinct().Count() == category.Channels.Length && category.Channels.All(channel => channel is "in-app" or "discord"), "Invalid category channels");
+                Require(category.ParentType is null || category.ParentType != category.Type && categories.Any(other => other.Type == category.ParentType && other.Channels is not null && category.Channels.All(other.Channels.Contains)), "Invalid category parent");
+                Require(category.AppliesTo is { Length: <= 100 } && category.AppliesTo.All(type => registration.Types.Any(registered => registered.Type == type)), "Invalid category event scope");
+                Require(!category.Groupable || registration.Grouping is not null, "Category grouping requires producer grouping metadata");
+                Require(category.MatchMetadataKey is null && category.MatchMetadataValue is null || category.MatchMetadataKey is { Length: > 0 and <= 80 } key && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-') && !SecretKey(key) && category.MatchMetadataValue is { Length: > 0 and <= 80 }, "Invalid category metadata scope");
+            }
+            var visited = new Dictionary<string,int>(StringComparer.Ordinal);
+            bool Cyclic(string type)
+            {
+                if(visited.TryGetValue(type,out var state))return state==1;
+                visited[type]=1;
+                if(categories.Single(category=>category.Type==type).DisabledBy.Any(Cyclic))return true;
+                visited[type]=2;return false;
+            }
+            Require(categories.All(category => !Cyclic(category.Type)), "Cyclic category dependencies");
+            visited.Clear();
+            bool ParentCycle(string type)
+            {
+                if(visited.TryGetValue(type,out var state))return state==1;
+                visited[type]=1;
+                if(categories.Single(category=>category.Type==type).ParentType is { } parent && ParentCycle(parent))return true;
+                visited[type]=2;return false;
+            }
+            Require(categories.All(category => !ParentCycle(category.Type)), "Cyclic category nesting");
+            Require(categories.All(category => category.ParentType is not { } parent || !categories.Single(other => other.Type == parent).AggregateChildren || !category.DisabledBy.Contains(parent)), "Aggregate children must remain selectable");
+        }
         if (registration.Grouping is { } grouping) {
             bool SafeKey(string? key) => key is { Length: > 0 and <= 80 } && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-') && !SecretKey(key);
             Require(SafeKey(grouping.MetadataKey) && (grouping.LabelKey is null || SafeKey(grouping.LabelKey)) && grouping.Name is { Length: > 0 and <= 100 }, "Invalid producer grouping");
@@ -71,6 +105,7 @@ internal static partial class Validation
             Require(type.Name is { Length: > 0 and <= 100 } && type.Trigger is { Length: > 0 and <= 200 } && type.Recipients is "explicit-users" or "administrators" or "event", "Invalid type description or recipients");
             Layout(type.Layout);
             if (type.Defaults is { } defaults) Defaults(defaults);
+            Require(type.PushNavigation is null or "notification" or "link", "Invalid Push navigation policy");
             if (type.Example is { } example) Require(example.Title is { Length: > 0 and <= 200 } && example.Body is { Length: <= 1000 } && example.Severity is "info" or "warning" or "high" or "critical", "Invalid simulated notification");
             Require(type.Actions is not null && type.Actions.Length <= 5 && type.Actions.All(action => action is not null && action.Label is { Length: > 0 and <= 60 } && action.Size is "compact" or "normal"), "Invalid registered actions");
             Require(type.Actions.Select(action => action.Label).Distinct().Count() == type.Actions.Length, "Duplicate registered action");

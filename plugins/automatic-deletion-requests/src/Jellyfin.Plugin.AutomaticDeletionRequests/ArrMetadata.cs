@@ -6,7 +6,7 @@ using MediaBrowser.Controller.Entities.TV;
 
 namespace Jellyfin.Plugin.AutomaticDeletionRequests;
 
-public sealed class ArrMetadata(ArrConnections connections)
+public sealed class ArrMetadata(IArrMetadataReader connections)
 {
     public async Task<Dictionary<string,JsonElement>> ReadAsync(BaseItem item,IEnumerable<string> fields,CancellationToken ct) {
         fields=fields.Distinct().ToArray();
@@ -48,8 +48,13 @@ public sealed class ArrMetadata(ArrConnections connections)
             if(rows.Any(e=>Path(e,"seriesId") is not {} owner||!owner.TryGetInt32(out var series)||series!=sid||Path(e,"seasonNumber") is not {} season||!season.TryGetInt32(out _)))throw new InvalidOperationException("Episode scope mismatch");
             DateTimeOffset? Air(JsonElement e)=>Path(e,"airDateUtc") is {ValueKind:JsonValueKind.String} date&&date.TryGetDateTimeOffset(out var value)?value:null;
             var now=DateTimeOffset.UtcNow;var airedDates=rows.Where(e=>Air(e)<=now).Select(Air).Where(d=>d.HasValue).ToArray();var next=rows.Select(Air).Where(d=>d>now).ToArray();
-            if(airedDates.Length>0)Scalar("lastEpisodeAired",airedDates.Max());else if(rows.All(e=>Path(e,"airDateUtc") is not null))result["sonarr.lastEpisodeAired"]=MetadataEvidence.Absent;
-            if(next.Length>0)Scalar("nextEpisodeAirs",next.Min());else if(rows.All(e=>Path(e,"airDateUtc") is not null))result["sonarr.nextEpisodeAirs"]=MetadataEvidence.Absent;
+            // An invalid/missing date can conceal an earlier or later episode. Do not
+            // publish either extrema or absence unless the complete date scope is known.
+            var datesKnown=rows.All(e=>Air(e).HasValue||Path(e,"airDateUtc") is {ValueKind:JsonValueKind.Null});
+            if(datesKnown){
+                if(airedDates.Length>0)Scalar("lastEpisodeAired",airedDates.Max());else result["sonarr.lastEpisodeAired"]=MetadataEvidence.Absent;
+                if(next.Length>0)Scalar("nextEpisodeAirs",next.Min());else result["sonarr.nextEpisodeAirs"]=MetadataEvidence.Absent;
+            }
             var regular=rows.Where(e=>Path(e,"seasonNumber")!.Value.GetInt32()>0).ToArray();
             if(regular.Length>0){var latest=regular.Max(e=>Path(e,"seasonNumber")!.Value.GetInt32());Scalar("latestSeasonNumber",latest);var season=regular.Where(e=>Path(e,"seasonNumber")!.Value.GetInt32()==latest).ToArray();
                 if(season.All(e=>Air(e).HasValue&&Path(e,"hasFile") is {ValueKind:JsonValueKind.True or JsonValueKind.False})){

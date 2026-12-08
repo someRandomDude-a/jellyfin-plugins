@@ -10,7 +10,7 @@ const code = await readFile(new URL('../plugins/account-hub/src/AccountHub/Web/i
 const token = 'a'.repeat(43), prefix = 'account-hub-invite-claim:';
 const turn = () => new Promise(resolve => setImmediate(resolve));
 async function waitFor(predicate) { for (let i = 0; i < 200; i++) { if (predicate()) return; await turn(); } assert.fail('UI did not settle'); }
-async function page({ entries = {}, lookup = { valid: true }, submit, storageFails = false, nativeSession=false } = {}) {
+async function page({ entries = {}, lookup = { valid: true }, submit, storageFails = false, nativeSession=false, discord = { required: false }, discordStatus } = {}) {
     const dom = new JSDOM('<base href="https://example.test/suite/AccountHub/"><p id="invite-status"></p><form id="invite-form" hidden><input id="invite-username"><input id="invite-password" type="password"><input id="invite-confirm" type="password"><button>Create account</button></form>', { runScripts: 'outside-only', url: 'https://example.test/suite/AccountHub/invite#token=' + token });
     const w = dom.window, calls = [];
     Object.defineProperty(w.crypto, 'subtle', { value: webcrypto.subtle }); w.TextEncoder = TextEncoder;
@@ -23,11 +23,11 @@ async function page({ entries = {}, lookup = { valid: true }, submit, storageFai
         calls.push({ url: String(url), options });
         if(String(url).endsWith('/api/v1/self'))return{ok:true,json:async()=>({ok:true,data:{userId:'11111111-1111-4111-8111-111111111111'}})};
         if (String(url).includes('public-config')) return { ok: false };
-        const result = String(url).endsWith('/lookup') ? { data: lookup } : await submit?.(String(url), JSON.parse(options.body));
+        const result = String(url).endsWith('/lookup') ? { data: lookup } : String(url).endsWith('/discord') ? { data: discord } : String(url).endsWith('/discord-status') ? { data: discordStatus || discord } : await submit?.(String(url), JSON.parse(options.body));
         return { ok: result?.ok !== false, status: result?.status || 200, json: async () => ({ ok: result?.ok !== false, ...result }) };
     };
     w.eval(code);
-    await waitFor(() => !w.document.querySelector('form').hidden || /invalid|expired|already signed in/i.test(w.document.querySelector('p').textContent));
+    await waitFor(() => !w.document.querySelector('form').hidden || /invalid|expired|already signed in/i.test(w.document.querySelector('p').textContent) || w.document.querySelector('section button'));
     const send = async () => {
         w.document.getElementById('invite-username').value = 'private-alice';
         for (const id of ['invite-password', 'invite-confirm']) w.document.getElementById(id).value = 'private-password';
@@ -66,7 +66,7 @@ test('Reopening original invite restores matching claim and requires explicit re
     const next = await page({ entries, lookup: { valid: true, resumable: true }, submit: async () => ({ data: { status: 'completed', message: 'Done' } }) });
     try {
         assert.equal(JSON.parse(next.calls.find(c => c.url.endsWith('/lookup')).options.body).claimId, original);
-        assert.equal(next.calls.length, 2); assert.match(next.w.document.querySelector('button').textContent, /Explicitly resume/);
+        assert.equal(next.calls.filter(c => c.url.includes('/invites/')).length, 2); assert.match(next.w.document.querySelector('button').textContent, /Explicitly resume/);
         await next.send(); const sent = next.calls.find(c => c.url.endsWith('/resume')); assert(sent); assert.equal(JSON.parse(sent.options.body).claimId, original);
     } finally { next.dom.window.close(); }
 });
@@ -86,6 +86,41 @@ test('Storage denial and rejected redemption erase passwords without automatic r
         await p.send(); assert.equal(p.calls.filter(c => c.url.endsWith('/redeem')).length, 1);
         assert.equal(p.w.document.getElementById('invite-password').value, ''); assert.equal(p.w.document.getElementById('invite-confirm').value, '');
         assert.equal(p.w.document.querySelector('button').textContent, 'Create account');
-        p.w.dispatchEvent(new p.w.Event('pagehide')); await p.send(); assert.equal(p.calls.length, 3);
+        p.w.dispatchEvent(new p.w.Event('pagehide')); await p.send(); assert.equal(p.calls.filter(c => c.url.endsWith('/redeem')).length, 1);
     } finally { p.dom.window.close(); }
+});
+test('Busy signup preserves redeem or resume intent and waits for explicit retry', async () => {
+    for (const resumable of [false, true]) {
+        const p = await page({ lookup: { valid: true, resumable }, submit: async () => ({ ok: false, status: 503, error: { code: 'user_creation_busy' } }) });
+        try {
+            const submissions = () => p.calls.filter(c => /\/(redeem|resume)$/.test(c.url));
+            await p.send();
+            assert.equal(submissions().length, 1);
+            assert.match(p.w.document.getElementById('invite-status').textContent, /busy/i);
+            assert.equal(p.w.document.getElementById('invite-password').value, '');
+            await p.send();
+            assert.equal(submissions().length, 2);
+            assert(submissions().every(c => c.url.endsWith(resumable ? '/resume' : '/redeem')));
+            assert.equal(new Set(submissions().map(c => JSON.parse(c.options.body).claimId)).size, 1);
+        } finally { p.w.close(); }
+    }
+});
+test('Discord signup proof stays private and requires explicit reviewed identity confirmation without polling', async () => {
+    const code = 'b'.repeat(43);
+    const p = await page({ discord: { required: true, verified: false, code }, discordStatus: { required: true, verified: true, discordId: '123456789012345678' } });
+    try {
+        assert(p.w.document.querySelector('form').hidden);
+        assert(!JSON.stringify(Object.values(p.w.sessionStorage)).includes(code));
+        const check = [...p.w.document.querySelectorAll('section button')].find(b => /Check Discord/.test(b.textContent));
+        check.click(); check.click();
+        await waitFor(() => p.w.document.querySelector('section input[type=checkbox]'));
+        assert.equal(p.calls.filter(c => c.url.endsWith('/discord-status')).length, 1);
+        assert(p.w.document.querySelector('form').hidden);
+        const confirm = p.w.document.querySelector('section input[type=checkbox]'); confirm.checked = true; confirm.dispatchEvent(new p.w.Event('change'));
+        assert(!p.w.document.querySelector('form').hidden);
+        assert(!p.w.document.querySelector('section input[readonly]'));
+        p.w.dispatchEvent(new p.w.Event('pagehide'));
+        assert(!p.w.document.querySelector('section input'));
+        assert(!p.calls.some(c => c.url.endsWith('/redeem')));
+    } finally { p.w.close(); }
 });

@@ -53,7 +53,7 @@
     }
     function input(label, id) {
         const wrapper = node('div'); wrapper.className = 'inputContainer'; const caption = node('label', label); caption.className = 'inputLabel'; caption.htmlFor = id;
-        const value = node('input'); value.id = id; value.type = 'password'; value.autocomplete = 'new-password'; value.required = true; value.maxLength = 1024; wrapper.append(caption, value); return { wrapper, value };
+        const value = node('input'); value.id = id; value.labelElement = caption; value.type = 'password'; value.autocomplete = 'new-password'; value.required = true; value.maxLength = 1024; wrapper.append(caption, value); return { wrapper, value };
     }
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) { status.textContent = 'This link is invalid. Request a new link in Discord.'; return; }
     if (root.dataset.page === 'link') {

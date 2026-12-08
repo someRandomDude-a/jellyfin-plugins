@@ -4,9 +4,9 @@
     if (window.SuiteAdminUI) { window.SuiteAdminUI.mount(); return; }
     const style = document.createElement('style');
     style.textContent = `
-    .suiteAdmin { --suite-line: color-mix(in srgb, currentColor 18%, transparent); --suite-surface: color-mix(in srgb, currentColor 4%, transparent); }
+    .suiteAdmin { --suite-line: var(--jf-palette-divider, color-mix(in srgb, currentColor 18%, transparent)); --suite-surface: color-mix(in srgb, currentColor 4%, transparent); --suite-accent: var(--jf-palette-primary-main, var(--theme-primary-color, currentColor)); }
     .suiteAdmin .content-primary { max-width: 76rem; margin-inline: auto; padding-bottom: 3rem; }
-    .suiteAdmin h1, .suiteAdmin .sectionTitle { letter-spacing: -.025em; }
+    .suiteAdmin .content-primary > .sectionTitle { margin-block: .8rem .65rem; font-size: 1.65em; line-height: 1.2; }
     .suiteAdmin h2 { margin-block: 1.7rem 1rem; font-size: 1.3em; }
     .suiteAdmin h3 { font-size: 1.08em; }
     .suiteAdmin fieldset { min-width: 0; }
@@ -21,25 +21,31 @@
     .suiteAdmin .checkboxContainer { display: block; height: auto; min-height: 1.8em; margin-block: 1rem; }
     .suiteAdmin .emby-checkbox-label { height: auto; min-height: 1.8em; white-space: normal; }
     .suiteAdmin .checkboxContainer .fieldDescription { margin-block: .5rem; }
+    .suiteAdmin .checkboxContainer:has(> .suiteHelp) { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .35rem; }
+    .suiteAdmin .checkboxContainer:has(> .suiteHelp) > label { flex: 1 1 10em; min-inline-size: 0; }
+    .suiteAdmin .checkboxContainer:has(> .suiteHelp) > .fieldDescription { flex: 1 1 100%; }
     .suiteAdmin .hubGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: .5rem 1.5rem; }
     .suiteAdmin button.raised { border-radius: .45rem; margin: .25rem; min-width: 0; padding: .55em .9em; font-size: .9em; }
     .suiteAdmin [role=status]:empty, .suiteAdmin [role=alert]:empty { display: none; }
     .suiteAdmin [role=status], .suiteAdmin [role=alert] { overflow-wrap: anywhere; }
-    .suiteAdmin .hubTabs { display: flex; flex-wrap: wrap; gap: .4rem; border-bottom: 1px solid var(--suite-line); padding-bottom: .8rem; }
-    .suiteAdmin .hubTabs button { border-radius: 2rem; }
-    .suiteAdmin .hubTabs [aria-selected=true] { box-shadow: inset 0 -3px var(--theme-primary-color, currentColor); }
+    .suiteAdmin .suiteSectionTabs { display: flex; flex-wrap: wrap; gap: .125rem .35rem; min-inline-size: 0; margin-block: 0 1.25rem; border-block-end: 1px solid var(--suite-line); }
+    .suiteAdmin .suiteSectionTabs > button { flex: 0 1 auto; inline-size: auto; min-inline-size: 0; min-block-size: 2.75rem; margin: 0; padding: .5em .75em; border-radius: .45rem .45rem 0 0; font: inherit; text-transform: none; white-space: normal; }
+    .suiteAdmin .suiteSectionTabs > [aria-selected=true] { box-shadow: inset 0 -2px var(--suite-accent); background: var(--suite-surface); }
+    .suiteAdmin .suiteSectionTabs > :focus-visible { outline-offset: -3px; }
     .suiteAdmin table { width: 100%; border-collapse: collapse; }
     .suiteAdmin th { text-align: start; font-size: .9em; }
     .suiteAdmin td, .suiteAdmin th { padding: .8rem; border-bottom: 1px solid var(--suite-line); vertical-align: top; }
     .suiteAdmin tbody tr:hover { background: var(--suite-surface); }
     .suiteAdmin tbody tr:has(input[type=checkbox]:checked) { background:color-mix(in srgb,var(--theme-primary-color,currentColor) 10%,transparent); }
     .suiteTableWrap { overflow:auto; max-width:100%; }
-    .suiteAdmin .suiteStatusBadge { display:inline-flex;align-items:center;gap:.35rem;border-radius:2rem;padding:.2rem .6rem;font-size:.85em;background:color-mix(in srgb,var(--suite-state,currentColor) 12%,transparent);color:inherit;white-space:nowrap; }
-    .suiteAdmin [data-tone=success],.accountHubDialog [data-tone=success] { --suite-state:var(--suite-success-color,#26865b); }
-    .suiteAdmin [data-tone=warning],.accountHubDialog [data-tone=warning] { --suite-state:var(--suite-warning-color,#b77b17); }
-    .suiteAdmin [data-tone=danger],.accountHubDialog [data-tone=danger] { --suite-state:var(--suite-danger-color,#d64c62); }
+    .suiteAdmin .suiteStatusBadge { display:inline-flex;align-items:baseline;gap:.35rem;border:1px solid color-mix(in srgb,var(--suite-state,currentColor) 38%,transparent);border-radius:2rem;padding:.2rem .6rem;font-size:.85em;background:color-mix(in srgb,var(--suite-state,currentColor) 12%,transparent);color:inherit; }
+    .suiteAdmin [data-tone=success],.accountHubDialog [data-tone=success] { --suite-state:var(--jf-palette-success-main,var(--suite-success-color,#26865b)); }
+    .suiteAdmin [data-tone=warning],.accountHubDialog [data-tone=warning] { --suite-state:var(--jf-palette-warning-main,var(--suite-warning-color,#b77b17)); }
+    .suiteAdmin [data-tone=danger],.accountHubDialog [data-tone=danger] { --suite-state:var(--jf-palette-error-main,var(--suite-danger-color,#d64c62)); }
     .suiteAdmin button[data-tone],.accountHubDialog button[data-tone] { border-inline-start:3px solid var(--suite-state); }
-    .suiteAdmin .suiteStatusBadge .material-icons { font-size:1.1em;color:var(--suite-state,currentColor); }
+    .suiteAdmin :is([data-suite-settings],[data-suite-local-diagnostics])[hidden] { display:none; }
+    .suiteAdmin .suiteStatusGlyph { font-weight:700;flex:none; }
+    .suiteAdmin .suiteStatusGlyph::before { content:attr(data-symbol); }
     .suiteAdmin input[type=checkbox],.suiteAdmin input[type=radio] { accent-color:var(--theme-primary-color,var(--jf-palette-primary-main,auto)); }
     .suiteChoiceGroup { display:flex;gap:.4rem;flex-wrap:wrap;border:0;padding:.5rem 0; }
     .suiteChoiceGroup label { display:inline-flex;align-items:center;gap:.35rem;padding:.5rem .75rem;border:1px solid color-mix(in srgb,currentColor 18%,transparent);border-radius:2rem;cursor:pointer; }
@@ -49,6 +55,10 @@
     .accountHubDialog h2[data-drag-handle] { cursor:move;touch-action:none; }
     .accountHubDialog::backdrop { background:#0008; }
     .suiteAdmin details.suiteCard > summary { cursor: pointer; font-weight: 600; padding-block: .3rem; }
+    .suiteAdmin .suiteExplanation { margin-block: .65rem 1rem; font-size: .9em; line-height: 1.5; }
+    .suiteAdmin .suiteExplanation > summary { cursor: pointer; font-weight: 600; width: fit-content; }
+    .suiteAdmin .suiteExplanation > :not(summary) { margin-block: .65rem; }
+    .suiteAdmin .suiteExplanation li + li { margin-block-start: .4rem; }
     .suiteAdmin .suiteDiagnostics > form { border: 0; padding: 0; background: none; }
     .suiteAdmin .suiteDiagnostics summary, .suiteAdmin .suiteDiagnostics dd { overflow-wrap: anywhere; }
     .suiteAdmin .suiteDiagnostics dl { display: grid; grid-template-columns: minmax(0, 10rem) minmax(0, 1fr); gap: .5rem 1rem; }
@@ -56,16 +66,23 @@
     @media (max-width: 600px) { .suiteAdmin .suiteDiagnostics dl { grid-template-columns: minmax(0, 1fr); } }
     .suiteAdmin pre, .suiteAdmin textarea[data-json] { border: 1px solid var(--suite-line); border-radius: .65rem; padding: 1rem; background: var(--suite-surface); font: .85rem/1.65 ui-monospace, Consolas, monospace; white-space: pre; overflow: auto; max-height: 28rem; tab-size: 2; }
     .suiteAdmin pre code { font: inherit; color: inherit; }
+    .suiteAdmin .inputContainer:has(> textarea[data-json]) > label { display: block; margin-block-end: .45rem; }
+    .suiteAdmin textarea[data-json] { display: block; inline-size: 100%; min-inline-size: 0; min-block-size: 9rem; block-size: clamp(12rem, 30dvh, 22rem); resize: vertical; color: var(--jf-palette-text-primary,var(--theme-text-color,CanvasText)); background: var(--jf-palette-background-paper,var(--theme-background-color,Canvas)); }
+    .suiteAdmin .suiteReference { min-inline-size: 0; overflow-wrap: anywhere; }
+    .suiteAdmin .suiteReference h3, .suiteAdmin .suiteReference h4 { margin: 1rem 0 .45rem; }
+    .suiteAdmin .suiteReference li + li { margin-block-start: .4rem; }
+    .suiteAdmin .suiteReference td code, .suiteAdmin .suiteReference li code, .suiteAdmin .suiteReference p code { padding: .12em .35em; border-radius: .3em; background: var(--suite-surface); overflow-wrap: anywhere; }
+    .suiteAdmin .suiteReference span.suiteJsonKey { font-weight: 600; }
+    .suiteAdmin .suiteGuideBody { max-block-size: 55dvh; overflow: auto; overscroll-behavior: contain; padding-inline: .5rem; }
     .suiteAdmin .suiteHelp { display: inline-block; vertical-align: middle; margin-inline-start: .45rem; position: relative; font-size: 1rem; font-weight: normal; letter-spacing: normal; }
-    .suiteAdmin .suiteHelpButton { display: inline-grid; place-items: center; padding: 0; margin: 0; min-width: 0; width: 1.4rem; height: 1.4rem; border: 1px solid var(--suite-line); border-radius: 50%; background: transparent; color: inherit; font: inherit; cursor: help; }
-    .suiteAdmin .suiteHelpText { position: absolute; z-index: 100; inset-inline-start: 0; inset-block-start: 100%; width: min(20rem, 65vw); box-sizing: border-box; padding: .85rem 1rem; border: 1px solid var(--suite-line); border-radius: .65rem; background: var(--theme-background-color, Canvas); color: var(--theme-text-color, CanvasText); box-shadow: 0 .4rem 1.5rem #0004; font-size: .9rem; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
+    .suiteAdmin .suiteHelpButton { display: inline-grid; place-items: center; padding: 0; margin: 0; min-width: 1.75rem; min-height: 1.75rem; background: transparent; color: inherit; font: inherit; cursor: help; }
+    .suiteAdmin .suiteHelpButton::before { content: '?'; display: grid; place-items: center; width: 1.25em; height: 1.25em; border: 1px solid var(--suite-line); border-radius: 50%; }
+    .suiteAdmin .suiteHelpText { position: absolute; z-index: 100; inset-inline-start: 0; inset-block-start: 100%; width: min(20rem, calc(100vw - 2rem)); box-sizing: border-box; padding: .85rem 1rem; border: 1px solid var(--suite-line); border-radius: .65rem; background: var(--jf-palette-background-paper,var(--theme-background-color,Canvas)); color: var(--jf-palette-text-primary,var(--theme-text-color,CanvasText)); box-shadow: 0 .4rem 1.5rem #0004; font-size: .9rem; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
     .suiteAdmin .suiteCodeTools { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; font-size: .9em; }
     .suiteAdmin .suiteIntegrationBadges, .suiteAdmin .suiteJobBadges { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr)); gap:.55rem; margin-block:1rem; }
     .suiteAdmin .suiteIntegrationBadge, .suiteAdmin .suiteJobBadge { box-sizing:border-box; width:100%; }
     .suiteAdmin .suiteIntegrationBadge, .suiteAdmin .suiteJobBadge { display:flex; align-items:center; gap:.65rem; border:1px solid var(--suite-line); border-radius:.8rem; background:var(--suite-surface); color:inherit; padding:.65rem .85rem; text-align:start; text-decoration:none; font:inherit; min-width:0; max-width:100%; cursor:pointer; }
-    .suiteAdmin .suiteBadgeDot { width:.55rem; height:.55rem; border-radius:50%; background:currentColor; opacity:.45; flex:none; }
-    .suiteAdmin [data-health=ok] .suiteBadgeDot { background:var(--suite-success-color,#35b879); opacity:1; }
-    .suiteAdmin [data-health=bad] .suiteBadgeDot { background:var(--suite-danger-color,#de6565); opacity:1; }
+    .suiteAdmin .suiteIntegrationBadge > .suiteStatusGlyph { display:inline-grid;place-items:center;inline-size:1.5em;block-size:1.5em;border:1px solid color-mix(in srgb,var(--suite-state,currentColor) 55%,transparent);border-radius:50%;background:color-mix(in srgb,var(--suite-state,currentColor) 15%,transparent); }
     .suiteAdmin .suiteBadgeTitle { display:block; font-size:.85rem; font-weight:600; overflow-wrap:anywhere; }
     .suiteAdmin .suiteBadgeMeta { display:block; font-size:.73rem; opacity:.7; margin-top:.2rem; overflow-wrap:anywhere; }
     .suiteAdmin .suiteBadgeDetail { border-inline-start:3px solid var(--theme-primary-color,currentColor); padding:.7rem 1rem; font-size:.9rem; line-height:1.6; background:var(--suite-surface); overflow-wrap:anywhere; }
@@ -73,21 +90,28 @@
     .suiteAdmin .suiteJsonTree details { padding-inline-start:1rem; border-inline-start:1px solid var(--suite-line); margin-block:.2rem; }
     .suiteAdmin .suiteJsonTree summary { cursor:pointer; overflow-wrap:anywhere; }
     .suiteAdmin .suiteJsonLeaf { padding-inline-start:1rem; overflow-wrap:anywhere; white-space:pre-wrap; }
-    .suiteAdmin .suiteJsonKey { color:color-mix(in srgb,var(--theme-primary-color,#40a9db) 65%,currentColor); }
-    .suiteAdmin .suiteJsonString { color:color-mix(in srgb,#36b67e 40%,currentColor); }
-    .suiteAdmin .suiteJsonNumber { color:color-mix(in srgb,#d2a052 45%,currentColor); }
-    .suiteAdmin .suiteJsonLiteral { color:color-mix(in srgb,#aa80d6 45%,currentColor); }
+    .suiteAdmin .suiteJsonKey { color:color-mix(in srgb,var(--jf-palette-primary-main,var(--theme-primary-color,#40a9db)) 42%,currentColor); }
+    .suiteAdmin .suiteJsonString { color:color-mix(in srgb,var(--jf-palette-success-main,#36b67e) 34%,currentColor); }
+    .suiteAdmin .suiteJsonNumber { color:color-mix(in srgb,var(--jf-palette-warning-main,#d2a052) 34%,currentColor); }
+    .suiteAdmin .suiteJsonLiteral { color:color-mix(in srgb,var(--jf-palette-secondary-main,#aa80d6) 34%,currentColor); }
     .suiteAdmin .suiteJsonTree button, .suiteAdmin .suiteCodeTools button { color:inherit; background:var(--suite-surface); border:1px solid var(--suite-line); border-radius:.4rem; padding:.35rem .6rem; cursor:pointer; }
-    @media (max-width: 600px) { .suiteAdmin .content-primary { padding-inline: 1rem; } .suiteAdmin form { padding: 1rem; } .suiteAdmin .hubGrid { grid-template-columns: minmax(0, 1fr); } }
+    @media (max-width: 600px) {
+        .suiteAdmin .content-primary { padding-inline: 1rem; }
+        .suiteAdmin :is(form, .suiteCard) { padding: .85rem; }
+        .suiteAdmin .hubGrid { grid-template-columns: minmax(0, 1fr); }
+        .suiteAdmin .suiteSectionTabs > button { padding-inline: .55em; }
+        .suiteAdmin .suiteHelpButton { min-height: 2rem; min-width: 2rem; }
+        .suiteAdmin details.suiteCard > summary { min-block-size: 2.25rem; align-content: center; }
+    }
     @media (prefers-reduced-motion: reduce) { .suiteAdmin * { scroll-behavior: auto; } }
     `;
     document.head.append(style);
     let sequence = 0;
     function help(text, label = 'More information') {
         const wrap = document.createElement('span'), button = document.createElement('button'), tip = document.createElement('span');
-        wrap.className = 'suiteHelp'; button.setAttribute('is', 'emby-button'); button.className = 'emby-button button-flat suiteHelpButton'; button.type = 'button'; button.textContent = '?'; button.setAttribute('aria-label', label);
+        wrap.className = 'suiteHelp'; button.setAttribute('is', 'emby-button'); button.className = 'emby-button button-flat suiteHelpButton'; button.type = 'button'; button.setAttribute('aria-label', label);
         tip.className = 'suiteHelpText'; tip.id = 'suite-help-' + (++sequence); tip.role = 'tooltip'; tip.textContent = text; tip.hidden = true;
-        button.setAttribute('aria-describedby', tip.id); button.setAttribute('aria-expanded', 'false');
+        button.setAttribute('aria-controls', tip.id); button.setAttribute('aria-expanded', 'false');
         const show = () => {
             tip.hidden = false; button.setAttribute('aria-expanded', 'true'); tip.style.transform = '';
             // A transform can move the painted bubble inside the viewport while
@@ -98,74 +122,81 @@
             tip.style.left = (left - box.left) + 'px';
         };
         const hide = () => { tip.hidden = true; button.setAttribute('aria-expanded', 'false'); };
-        button.onclick = show; wrap.onmouseenter = show; wrap.onmouseleave = () => { if (!wrap.contains(document.activeElement)) hide(); };
-        button.onfocus = show; wrap.onfocusout = event => { if (!wrap.contains(event.relatedTarget)) hide(); };
-        wrap.onkeydown = event => { if (event.key === 'Escape') { hide(); event.stopPropagation(); } };
+        button.onclick = show;
+        wrap.onmouseenter = show;
+        wrap.onmouseleave = () => { if (!wrap.contains(document.activeElement)) hide(); };
+        button.onfocus = show;
+        wrap.onfocusout = event => { if (!wrap.contains(event.relatedTarget)) hide(); };
+        wrap.onkeydown = event => { if (event.key === 'Escape' && !tip.hidden) { hide(); event.stopPropagation(); } };
         wrap.append(button, tip); return wrap;
     }
     const normal = value => Array.isArray(value) ? value.map(normal) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key,item]) => [key[0].toLowerCase()+key.slice(1),normal(item)])) : value;
     const catalog = [
         ['account-hub','Account Hub','bc9c3d3e-6da3-4ee5-91cd-c429d58ad901'], ['notifications','Notifications','c18d78ec-4b70-47cf-a0d2-936d987c37ba'],
-        ['discord','Discord Bridge','4b047046-a550-4415-b204-4206f1f18201'], ['private-syncplay','Private SyncPlay','09514a9e-f7a0-4c5a-91bc-3a46338298ca'],
-        ['deletion-queue','Deletion Queue','3de88ba1-6d5c-49f5-854b-65a72f473f21'], ['automatic','Automatic Deletion Requests','a6429fb2-c67c-459d-b6a7-579c4a05dace']
+        ['discord-bridge','Discord Bridge','4b047046-a550-4415-b204-4206f1f18201'], ['private-syncplay','Private SyncPlay','09514a9e-f7a0-4c5a-91bc-3a46338298ca'],
+        ['deletion-queue','Deletion Requests','3de88ba1-6d5c-49f5-854b-65a72f473f21']
     ];
-    const integrations = new WeakMap();
-    function renderBadges(root) {
-        const state = integrations.get(root); if (!state?.host || !root.isConnected) return;
+    function renderBadges(state) {
         state.host.replaceChildren();
-        for (const [id,name,guid] of [...catalog,...state.extra]) {
+        for (const [id,name,guid] of catalog.filter(([id])=>id===state.owner)) {
             const candidates = (state.plugins || []).filter(p => guid && p.id?.replaceAll('-','').toLowerCase() === guid.replaceAll('-','').toLowerCase()).sort((a,b)=>String(b.version).localeCompare(String(a.version),undefined,{numeric:true}));
             const plugin = candidates.find(p=>p.status==='Active') || candidates[0];
             const update = state.overrides.get(id), loaded = plugin?.status === 'Active';
             const status = update?.state || (state.plugins ? plugin ? loaded ? 'Loaded' : String(plugin.status || 'Unavailable') : 'Not installed' : 'Not verified');
             const version = update?.version || plugin?.version;
             const button = document.createElement('button'); button.type='button'; button.className='suiteIntegrationBadge'; button.dataset.plugin=id;
-            button.dataset.health = update?.working === false ? 'bad' : update?.working === true || loaded ? 'ok' : 'unknown';
-            const dot=document.createElement('span');dot.className='suiteBadgeDot';dot.setAttribute('aria-hidden','true');
+            const tone = update?.working === false ? 'warning' : update?.working === true ? 'success' : 'neutral';
+            button.dataset.tone = tone;
+            const icon = statusGlyph(tone);
             const labels=document.createElement('span'), title=document.createElement('span'), meta=document.createElement('span');title.className='suiteBadgeTitle';meta.className='suiteBadgeMeta';
-            title.textContent=name;meta.textContent=status+' · '+(version ? 'v'+version : plugin ? 'Version unknown' : '—'); labels.append(title,meta);button.append(dot,labels);
+            title.textContent=name;meta.textContent=status+(version ? ' · v'+version : ''); labels.append(title,meta);button.append(icon,labels);
             button.setAttribute('aria-expanded','false');button.onclick=()=>{
                 const opened=state.detail.dataset.plugin===id && !state.detail.hidden;
                 for(const b of state.host.querySelectorAll('button')) b.setAttribute('aria-expanded','false');
                 state.detail.hidden=opened;state.detail.dataset.plugin=id;button.setAttribute('aria-expanded',String(!opened));
-                state.detail.textContent=name+': '+(update?.detail || (plugin ? loaded ? 'Plugin is loaded. This does not by itself verify credentials, external connectivity or every dependent capability.' : 'Enable a compatible version in Dashboard → Plugins and restart Jellyfin.' : 'Not installed. Only features requiring this plugin are unavailable.'));
+                state.detail.textContent=name+': '+(update?.detail || (!state.plugins?'Could not verify the plugin inventory.':plugin ? loaded ? 'Plugin is loaded. This does not test its connections.' : 'Enable a compatible version in Dashboard → Plugins and restart Jellyfin.' : 'Not installed. Only features requiring this plugin are unavailable.'));
             };state.host.append(button);
         }
-    }
-    function integration(root,id,update) {
-        let state=integrations.get(root);if(!state){state={overrides:new Map(),extra:[]};integrations.set(root,state);}
-        if(!catalog.some(row=>row[0]===id)&&!state.extra.some(row=>row[0]===id))state.extra.push([id,update.name||id,({enhanced:'f69e946a-4b3c-4e9a-8f0a-8d7c1b2c4d9b',security:'94879a0c-da24-4eb1-aa06-f28b4b9333b1'})[id]||null]);
-        state.overrides.set(id,{...state.overrides.get(id),...update});renderBadges(root);
     }
     async function jsonGet(path,signal) {
         const response=await fetch(ApiClient.getUrl(path),{cache:'no-store',credentials:'omit',signal,headers:{Authorization:'MediaBrowser Token="'+encodeURIComponent(ApiClient.accessToken())+'"'}});
         if(!response.ok)throw Error('Status unavailable');return normal(await response.json());
     }
-    function statusWidgets(root) {
-        if(!root.dataset.suitePlugin)return ()=>{};
-        let state=integrations.get(root);if(!state){state={overrides:new Map(),extra:[]};integrations.set(root,state);}
-        let host=root.querySelector('[data-suite-integrations]');
-        if(!host){host=document.createElement('div');host.dataset.suiteIntegrations='';const heading=root.querySelector('h1,h2');heading?.insertAdjacentElement('afterend',host);}
-        host.classList.add('suiteIntegrationBadges');host.setAttribute('aria-label','Plugin integration status');state.host=host;
-        const detail=document.createElement('div');detail.className='suiteBadgeDetail';detail.hidden=true;host.insertAdjacentElement('afterend',detail);state.detail=detail;
-        let controller,epoch=0;
-        const jobs=[['AutomaticDeletionRequests.RuleMaintenance','Rules & collections'],['DeletionQueue.RemovalMaintenance','Safety & deletions'],['DeletionQueue.OverlayGeneration','Artwork overlays']];
+    function statusWidgets(root,owner) {
+        const panel=root.querySelector('[data-suite-status]');
+        const host=root.querySelector('[data-suite-integrations]');
+        if(!panel||!host)return;
+        host.classList.add('suiteIntegrationBadges');host.setAttribute('aria-label','Plugin integration status');
+        const detail=document.createElement('div');detail.className='suiteBadgeDetail';detail.hidden=true;host.insertAdjacentElement('afterend',detail);
+        const state={host,detail,owner,overrides:new Map()};
+        const integration=(id,update)=>state.overrides.set(id,update);
+        let controller,epoch=0,visible=true,identityToken;
+        const jobs=[['DeletionQueue.RemovalMaintenance','Rules, safety & removal'],['DeletionQueue.OverlayGeneration','Artwork overlays']];
         async function refresh(){
-            controller?.abort();controller=new AbortController();const current=++epoch,signal=controller.signal;renderBadges(root);
+            const token=window.ApiClient?.accessToken?.();
+            if(!visible||!panel.open||controller||!token)return;
+            identityToken=token;
+            controller=new AbortController();const current=++epoch,signal=controller.signal;
+            const active=()=>current===epoch&&!signal.aborted&&root.isConnected&&token===window.ApiClient?.accessToken?.();
+            try{
+            state.overrides.clear();state.plugins=undefined;host.textContent='Checking plugin status…';
             if(typeof ApiClient==='undefined'||typeof fetch!=='function')return;
-            try {const plugins=await jsonGet('Plugins',signal);if(current!==epoch)return;state.plugins=plugins;renderBadges(root);}catch{if(current===epoch){state.plugins=undefined;renderBadges(root);}}
-            if(current!==epoch)return;
-            const route={'account-hub':'AccountHub/api/v1/dependencies','private-syncplay':'PrivateSyncPlay/admin/dependencies','deletion-queue':'DeletionQueue/admin/dependencies'}[root.dataset.suitePlugin];
-            if(route)try{const result=await jsonGet(route,signal);if(current!==epoch)return;for(const item of (result.data||result).items||[])if(!(root.dataset.suitePlugin==='deletion-queue'&&item.id==='notifications'))integration(root,item.id,{name:item.name,working:item.available,state:item.available?'Available':'Unavailable',detail:item.reason+' '+(item.available?'':item.fix)});}catch{/* Native loaded status remains distinct from an unverified integration. */}
-            if(current!==epoch)return;
-            const ownRoute={notifications:'Notifications/api/v1/settings/notifications',automatic:'AutomaticDeletionRequests/admin',discord:'DiscordBridge/admin/v1/settings'}[root.dataset.suitePlugin];
-            if(ownRoute)try{const response=await jsonGet(ownRoute,signal);if(current!==epoch)return;const data=response.data||response;
-                if(root.dataset.suitePlugin==='discord'){integration(root,'discord',{working:!!data.connected,state:data.connected?'Connected':String(data.state||'Not connected'),detail:'Bot gateway status. Saved-key authentication and external delivery are tested only when you request them.'});integration(root,'security',{name:'Jellyfin Security',working:data.security==='ok',state:data.security==='ok'?'Available':String(data.security||'Not verified'),detail:'Native Security integration status; 2FA authorization is never bypassed to repair dependencies.'});}
-                else integration(root,root.dataset.suitePlugin,{working:true,state:root.dataset.suitePlugin==='automatic'&&!data.configuration?.enabled?'Rules paused':'Working',detail:'Administrator configuration and plugin-owned state are responding. External connection tests remain explicit.'});
-                if(root.dataset.suitePlugin==='automatic')integration(root,'deletion-queue',{working:!!data.queueAvailable,state:data.queueAvailable?'Available':'Unavailable',detail:data.queueAvailable?'Automatic submission provider is available. Each request still requires current authorization and Notifications.':'Deletion Queue automation provider is unavailable. New requests and live rule progression cannot be authorized.'});
-            }catch{if(current===epoch)integration(root,root.dataset.suitePlugin,{working:false,state:'Not verified',detail:'Current administrator/storage health could not be verified. Refresh your session and check plugin diagnostics.'});}
-            if(current!==epoch||!root.querySelector('[data-suite-jobs]'))return;
-            try {const tasks=await jsonGet('ScheduledTasks',signal);if(current!==epoch)return;
+            try {const plugins=await jsonGet('Plugins',signal);if(!active())return;if(Array.isArray(plugins))state.plugins=plugins;}catch{/* Do not turn a failed inventory read into a missing plugin. */}
+            if(!active())return;
+            const routes={notifications:'Notifications/api/v1/settings/notifications','discord-bridge':'DiscordBridge/admin/v1/settings','deletion-queue':'DeletionQueue/admin/status'};
+            await Promise.allSettled(catalog.filter(([id,,guid])=>id===owner&&routes[id]&&state.plugins?.some(p=>p.status==='Active'&&p.id?.replaceAll('-','').toLowerCase()===guid.replaceAll('-',''))).map(async ([id])=>{
+                try {
+                    const result=await jsonGet(routes[id],signal);if(!active())return;
+                    const data=result.data||result;
+                    if(id==='discord-bridge')integration(id,{working:data.connected===true,state:data.connected?'Bot connected':data.state==='disabled'?'Bot off':'Bot not connected',detail:'This is the gateway status, not a delivery test.'});
+                    else if(id==='deletion-queue')integration(id,{working:data.storageAvailable===true,state:data.storageAvailable?'Storage available':'Storage unavailable',detail:'Storage does not establish removal readiness.'});
+                    else integration(id,{working:true,state:'Settings available',detail:'Administrator settings respond. Delivery has not been tested.'});
+                }catch{if(active())integration(id,{working:false,state:'Not verified',detail:'Current settings or service status could not be read.'});}
+            }));
+            if(!active())return;
+            renderBadges(state);
+            if(owner!=='deletion-queue')return;
+            try {const tasks=await jsonGet('ScheduledTasks',signal);if(!active())return;
                 for(const place of root.querySelectorAll('[data-suite-jobs]')){place.classList.add('suiteJobBadges');place.replaceChildren();
                     for(const [key,name]of jobs){const task=tasks.find(t=>t.key===key),link=document.createElement('a');link.className='suiteJobBadge';link.href='#/dashboard/tasks'+(task?'/'+encodeURIComponent(task.id):'');
                         const labels=document.createElement('span'),title=document.createElement('span'),cycle=document.createElement('span');title.className='suiteBadgeTitle';cycle.className='suiteBadgeMeta';title.textContent=name;
@@ -173,14 +204,80 @@
                         labels.append(title,cycle);link.append(labels);place.append(link);
                     }
                 }
-            }catch{if(current===epoch)for(const place of root.querySelectorAll('[data-suite-jobs]'))place.textContent='Scheduled-task status unavailable. Open Dashboard → Scheduled Tasks.';}
+            }catch{if(active())for(const place of root.querySelectorAll('[data-suite-jobs]'))place.textContent='Scheduled-task status unavailable. Open Dashboard → Scheduled Tasks.';}
+            }finally{if(current===epoch)controller=undefined;}
         }
-        const stop=()=>{epoch++;controller?.abort();detail.hidden=true;};root.addEventListener('viewshow',refresh);root.addEventListener('viewhide',stop);root.addEventListener('viewdestroy',stop);root.addEventListener('suite-status-refresh',refresh);refresh();return stop;
+        const stop=()=>{epoch++;controller?.abort();controller=undefined;detail.hidden=true;detail.replaceChildren();host.replaceChildren();root.querySelector('[data-suite-jobs]')?.replaceChildren();};
+        const checkIdentity=()=>{if(visible&&identityToken!==window.ApiClient?.accessToken?.()){stop();void refresh();}};
+        const hide=()=>{visible=false;stop();};
+        panel.addEventListener('toggle',()=>panel.open?refresh():stop());
+        root.addEventListener('suite-diagnostics-show',()=>{visible=true;void refresh();});
+        root.addEventListener('suite-diagnostics-hide',hide);
+        root.addEventListener('suite-diagnostics-destroy',()=>{hide();window.removeEventListener('focus',checkIdentity);window.removeEventListener('storage',checkIdentity);});
+        window.addEventListener('focus',checkIdentity);window.addEventListener('storage',checkIdentity);
+        refresh();
     }
-    function highlight(code,text){
-        code.replaceChildren();const tokens=/"(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;let at=0;
-        for(const match of text.matchAll(tokens)){code.append(document.createTextNode(text.slice(at,match.index)));const span=document.createElement('span');span.className=match[0][0]==='"'?(text.slice(match.index+match[0].length).trimStart().startsWith(':')?'suiteJsonKey':'suiteJsonString'):/^[\d-]/.test(match[0])?'suiteJsonNumber':'suiteJsonLiteral';span.textContent=match[0];code.append(span);at=match.index+match[0].length;}
-        code.append(document.createTextNode(text.slice(at)));
+    function highlight(code,text,language='json'){
+        const tokens=language==='yaml'
+            ? /("(?:\\.|[^"\\])*"|'(?:''|[^'])*'|(?<=^[\t ]*)[A-Za-z_][\w.-]*(?=[ \t]*:))|(?<![\w.])(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![\w.])/gm
+            : /"(?:\\.|[^"\\])*"|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+        const fragment=document.createDocumentFragment();let at=0,count=0;
+        for(const match of text.matchAll(tokens)){
+            if(++count>16000){code.textContent=text;return;}
+            fragment.append(document.createTextNode(text.slice(at,match.index)));
+            const span=document.createElement('span'),quote=/^["']/.test(match[0]),key=(quote||match[1])&&/^[ \t]*:/.test(text.slice(match.index+match[0].length,match.index+match[0].length+64));
+            span.className=key?'suiteJsonKey':quote?'suiteJsonString':/^-?\d/.test(match[0])?'suiteJsonNumber':'suiteJsonLiteral';
+            span.textContent=match[0];fragment.append(span);at=match.index+match[0].length;
+        }
+        fragment.append(document.createTextNode(text.slice(at)));code.replaceChildren(fragment);
+    }
+    function renderCode(pre,text,language='text'){
+        const code=document.createElement('code');code.className='language-'+language;
+        if((language==='json'||language==='yaml')&&text.length<=200000)highlight(code,text,language);else code.textContent=text;
+        pre.replaceChildren(code);
+    }
+    function formatJson(text){
+        JSON.parse(text); // Validate, but preserve duplicate keys and numeric literals for the importer to review.
+        const tokens=text.match(/"(?:\\.|[^"\\])*"|[{}\[\]:,]|[^{}\[\]:,\s]+/g),out=[];
+        let depth=0;const newline=()=>'\n'+'  '.repeat(depth);
+        for(const [i,token] of tokens.entries()){
+            const previous=tokens[i-1],next=tokens[i+1];
+            if(token==='{'||token==='['){out.push(token);depth++;if(next!=='}'&&next!==']')out.push(newline());}
+            else if(token==='}'||token===']'){depth--;if(previous!=='{'&&previous!=='[')out.push(newline());out.push(token);}
+            else if(token===',')out.push(',',newline());
+            else if(token===':')out.push(': ');
+            else out.push(token);
+            if(depth>128||out.length>200000)throw Error('Too large to format');
+        }
+        const formatted=out.join('');if(formatted.length>262144)throw RangeError();return formatted;
+    }
+    // A small text-only renderer for the suite's authored guides. No embedded
+    // HTML, external resources, or linkification of server-supplied text.
+    function guideContent(text){
+        const host=document.createElement('div');host.className='suiteReference suiteGuideBody';host.tabIndex=0;
+        host.setAttribute('role','region');host.setAttribute('aria-label','Authoring guide');
+        const lines=text.split(/\r?\n/);let list=null,paragraph=null;
+        const inline=(node,value)=>{
+            for(const [i,part] of value.split(/(`[^`\n]+`)/).entries()){
+                if(i%2){const code=document.createElement('code');code.textContent=part.slice(1,-1);node.append(code);}else node.append(document.createTextNode(part));
+            }
+        };
+        for(let i=0;i<lines.length;i++){
+            const line=lines[i],heading=/^(#{1,3}) (.+)$/.exec(line),fence=/^```(json|yaml|text)?$/.exec(line);
+            if(!line.trim()){list=paragraph=null;continue;}
+            if(fence){
+                const code=[];while(i+1<lines.length&&lines[i+1]!=='```')code.push(lines[++i]);
+                if(lines[i+1]==='```')i++;const pre=document.createElement('pre');pre.dataset.suiteJsonSkip='true';pre.tabIndex=0;
+                pre.setAttribute('aria-label',(fence[1]||'Text').toUpperCase()+' example');renderCode(pre,code.join('\n'),fence[1]||'text');host.append(pre);list=paragraph=null;
+            }else if(heading){
+                const title=document.createElement(heading[1].length===1?'h3':'h4');inline(title,heading[2]);host.append(title);list=paragraph=null;
+            }else if(line.startsWith('- ')){
+                if(!list){list=document.createElement('ul');host.append(list);}const item=document.createElement('li');inline(item,line.slice(2));list.append(item);paragraph=null;
+            }else{
+                if(!paragraph){paragraph=document.createElement('p');host.append(paragraph);}else paragraph.append(' ');inline(paragraph,line);list=null;
+            }
+        }
+        return host;
     }
     function jsonTree(host,value){
         host.replaceChildren();
@@ -195,10 +292,9 @@
         entry(host,Array.isArray(value)?'Entries':'Object',value,0);
     }
     let diagnosticControlSequence=0;
-    function diagnostics(root){
-        if(!root.dataset.suitePlugin)return;
-        const pages={'account-hub':'AccountHub','notifications':'Notifications','discord-bridge':'DiscordBridge','private-syncplay':'privateSyncPlay','deletion-queue':'DeletionQueueAdmin','automatic-deletion-requests':'AutomaticDeletionRequests'};
-        const owner={discord:'discord-bridge',automatic:'automatic-deletion-requests'}[root.dataset.suitePlugin]||root.dataset.suitePlugin;
+    function diagnostics(root,owner){
+        const host=root.querySelector('[data-suite-errors]');
+        if(!host)return;
         const create=(tag,text)=>{const node=document.createElement(tag);if(text!==undefined)node.textContent=text;return node;};
         const field=(caption,control)=>{
             const select=control.tagName==='SELECT',wrapper=create('div'),label=create('label',caption);wrapper.className=select?'selectContainer':'inputContainer';
@@ -209,92 +305,148 @@
             if(select){control.classList.add('emby-select-withcolor');const arrow=create('div'),icon=create('span');arrow.className='selectArrowContainer';arrow.setAttribute('aria-hidden','true');icon.className='selectArrow material-icons keyboard_arrow_down';arrow.append(icon);wrapper.append(arrow);}
             return wrapper;
         };
-        const panel=create('details');panel.className='suiteCard suiteDiagnostics';panel.append(create('summary','Errors & diagnostics'));
+        const panel=create('details');panel.className='suiteCard suiteDiagnostics';panel.append(create('summary','Error history'));
         const form=create('form');form.className='hubGrid';const input=create('input');input.className='emby-input';input.setAttribute('is','emby-input');input.setAttribute('aria-label','Error ID');input.placeholder='Error ID (optional)';input.maxLength=36;input.autocomplete='off';
-        const source=create('select'),level=create('select');for(const [select,label]of [[source,'Plugin'],[level,'Level']]){select.className='emby-select';select.setAttribute('is','emby-select');select.setAttribute('aria-label',label);const option=create('option','All '+label.toLowerCase()+'s');option.value='';select.append(option);}
+        const level=create('select');level.className='emby-select';level.setAttribute('is','emby-select');level.setAttribute('aria-label','Level');const allLevels=create('option','All levels');allLevels.value='';level.append(allLevels);
         for(const value of ['debug','info','warning','error','critical']){const option=create('option',value);option.value=value;level.append(option);}
         const button=(text,action)=>{const node=create('button',text);node.type='button';node.className='emby-button raised';node.setAttribute('is','emby-button');node.onclick=action;return node;};
         const status=create('p'),list=create('div'),requests=new Set();status.setAttribute('role','status');let revision,skip=0,generation=0,active=true,busy=false,pendingLoad=false,identityToken=window.ApiClient?.accessToken?.();
         const minimum=create('select');minimum.className='emby-select';minimum.setAttribute('is','emby-select');minimum.setAttribute('aria-label','Minimum recorded diagnostic level');for(const value of ['debug','info','warning','error','critical']){const option=create('option',value);option.value=value;minimum.append(option);}
-        const settings=create('details');settings.append(create('summary','Recording settings'),create('p','Retains up to 10,000 records. Secrets and request bodies are excluded. Clearing records does not retry actions.'),field('Minimum recorded diagnostic level',minimum));
+        const settings=create('details');settings.append(create('summary','Recording settings'),create('p','The recording level applies to all installed suite plugins. The shared history retains up to 10,000 records. Secrets and request bodies are excluded. Clearing records does not retry actions.'),field('Minimum recorded diagnostic level',minimum));
         const confirmation=create('input');confirmation.className='emby-input';confirmation.setAttribute('is','emby-input');confirmation.setAttribute('aria-label','Type CLEAR DIAGNOSTICS to clear selected errors');confirmation.placeholder='Type CLEAR DIAGNOSTICS';confirmation.autocomplete='off';
         const current=()=>active&&root.isConnected;
         async function request(path,body){
             identityChanged();const token=window.ApiClient?.accessToken?.();if(!token)throw Error();const epoch=generation,controller=new AbortController();requests.add(controller);const deadline=setTimeout(()=>controller.abort(),15000);
             try{
                 const response=await fetch(window.ApiClient.getUrl('SuiteDiagnostics/api/v1/'+path),{method:body?'POST':'GET',headers:{Authorization:'MediaBrowser Token="'+token+'"',...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,credentials:'omit',cache:'no-store',signal:controller.signal});
-                const value=await response.json();if(!current()||epoch!==generation)throw Error();if(token!==window.ApiClient?.accessToken?.()){identityChanged();throw Error();}if(!response.ok||!value.ok){list.replaceChildren();revision=undefined;throw Error();}return value.data;
+                const value=await response.json();if(!current()||epoch!==generation)throw Error();if(token!==window.ApiClient?.accessToken?.()){identityChanged();throw Error();}if(!response.ok||!value.ok){list.replaceChildren();revision=undefined;const error=Error();error.diagnosticKind=value.error?.code==='diagnostics_busy'?'busy':value.error?.code==='diagnostics_unavailable'?'storage':'other';throw error;}return value.data;
             }finally{clearTimeout(deadline);requests.delete(controller);}
         }
         async function load(){
             identityChanged();if(!current())return;if(busy){pendingLoad=true;return;}if(input.value&&!/^[a-f0-9-]{36}$/i.test(input.value)){status.textContent='Enter a valid error ID.';return;}
-            busy=true;const epoch=generation,query={id:input.value,source:input.value?'':source.value,level:level.value,skip:String(skip)};status.textContent='Loading diagnostics…';
+            busy=true;const epoch=generation,query={id:input.value,source:owner,level:input.value?'':level.value,skip:String(input.value?0:skip)};status.textContent='Loading diagnostics…';
             try{
                 const data=await request('errors?'+new URLSearchParams(query));
                 if(!current()||epoch!==generation||pendingLoad)return;
-                const installed=new Map((data.plugins||[]).map(plugin=>[plugin.source,plugin.page]));const chosen=source.value;source.replaceChildren();const all=create('option','All plugins');all.value='';source.append(all);for(const plugin of data.plugins||[]){const option=create('option',plugin.source);option.value=plugin.source;source.append(option);}source.value=chosen;
-                if(query.id&&data.items.length===1){const row=data.items[0];if(row.source!==owner&&installed.has(row.source)&&pages[row.source]===installed.get(row.source)){location.hash='#/configurationpage?name='+encodeURIComponent(pages[row.source])+'&suiteError='+encodeURIComponent(row.id);return;}}
                 revision=data.settings.revision;minimum.value=data.settings.minimumLevel;list.replaceChildren();
                 const body=create('tbody'),table=create('table'),head=create('thead'),header=create('tr'),selectAll=create('input');selectAll.type='checkbox';selectAll.setAttribute('aria-label','Select all shown errors');
-                for(const label of ['','Time','Plugin','Level','Error','Details']){const cell=create('th',label);cell.scope='col';header.append(cell);}header.firstChild.append(selectAll);head.append(header);table.append(head,body);list.className='suiteTableWrap';list.append(table);
+                for(const label of ['','Time','Level','Error','Details']){const cell=create('th',label);cell.scope='col';header.append(cell);}header.firstChild.append(selectAll);head.append(header);table.append(head,body);list.className='suiteTableWrap';list.append(table);
                 selectAll.onchange=()=>{for(const input of body.querySelectorAll('[data-diagnostic-id]'))input.checked=selectAll.checked;};
                 for(const row of data.items){
                     const entry=create('details'),summary=create('summary'),check=create('input');check.type='checkbox';check.dataset.diagnosticId=row.id;check.setAttribute('aria-label','Select error '+row.id);
-                    summary.textContent='Inspect';entry.append(summary);
-                    if(!installed.has(row.source))entry.append(create('p','The owning plugin is not currently installed. Its retained diagnostics remain available here.'));
+                     summary.textContent='Inspect';entry.append(summary);entry.open=!!query.id;
                     check.onchange=()=>{const inputs=[...body.querySelectorAll('[data-diagnostic-id]')];selectAll.checked=inputs.every(i=>i.checked);selectAll.indeterminate=inputs.some(i=>i.checked)&&!selectAll.checked;};
                     const details=create('dl');for(const [label,value]of [['Error ID',row.id],['Plugin',row.source],['Plugin version',row.pluginVersion],['Level',row.level],['Code',row.code],['Status',row.statusCode],['Operation',row.operation],['Exception type',row.exceptionType]])if(value){details.append(create('dt',label),create('dd',String(value)));}entry.append(details);
-                    if(row.frames){const frames=create('pre',row.frames);frames.dataset.suiteJsonSkip='true';entry.append(frames);}
-                    const tr=create('tr');for(const value of [check,new Date(row.createdAt).toLocaleString(),row.source,badge(row.level,['error','critical'].includes(row.level)?'danger':row.level==='warning'?'warning':'neutral'),row.code,entry]){const cell=create('td');cell.append(value instanceof Node?value:document.createTextNode(String(value??'—')));tr.append(cell);}body.append(tr);
+                    if(row.frames){const frames=create('pre');frames.dataset.suiteJsonSkip='true';frames.tabIndex=0;frames.setAttribute('aria-label','Stack trace');renderCode(frames,row.frames);entry.append(frames);}
+                     const tr=create('tr');for(const value of [check,new Date(row.createdAt).toLocaleString(),badge(row.level,['error','critical'].includes(row.level)?'danger':row.level==='warning'?'warning':'neutral'),row.code,entry]){const cell=create('td');cell.append(value instanceof Node?value:document.createTextNode(String(value??'—')));tr.append(cell);}body.append(tr);
                 }
                 status.textContent=data.items.length?data.items.length+' records shown.':'No matching retained records. Check the ID, filters and recording level.';older.disabled=data.items.length<100;
-            }catch{if(current()&&epoch===generation&&!pendingLoad)status.textContent='Diagnostics are unavailable or administrator authorization is required. No plugin actions were retried.';}
+            }catch(error){if(current()&&epoch===generation&&!pendingLoad)status.textContent=error?.diagnosticKind==='busy'?'Diagnostics are busy. Use Search errors again after the current operation finishes. No plugin actions were retried.':error?.diagnosticKind==='storage'?'Diagnostics storage needs recovery. Check access to the original store. If it is missing or incompatible, stop Jellyfin and restore its original diagnostics database and marker; do not reset history. No plugin actions were retried.':'Diagnostics are unavailable or administrator authorization is required. No plugin actions were retried.';}
             finally{if(epoch===generation){busy=false;if(pendingLoad){pendingLoad=false;void load();}}}
         }
-        form.onsubmit=event=>{event.preventDefault();event.stopPropagation();skip=0;void load();};const search=button('Search errors');search.type='submit';form.append(field('Error ID',input),field('Plugin',source),field('Level',level),search);
-        settings.append(button('Save recording level',async()=>{try{await request('settings',{revision,minimumLevel:minimum.value});status.textContent='Recording level saved.';await load();}catch{if(current())status.textContent='Could not confirm the recording level change. Reload and check administrator authorization before trying again.';}}));
+        form.onsubmit=event=>{event.preventDefault();event.stopPropagation();skip=0;void load();};const search=button('Search errors');search.type='submit';form.append(field('Error ID',input),field('Level',level),search);
+        const saveLevel=button('Save recording level',async()=>{
+            if(saveLevel.disabled||!canMutate())return;
+            const epoch=generation;saveLevel.disabled=true;
+            try{await request('settings',{revision,minimumLevel:minimum.value});await load();}
+            catch{if(current()&&epoch===generation){revision=undefined;status.textContent='Could not confirm the recording level change. Search errors to refresh settings before trying again.';}}
+            finally{saveLevel.disabled=false;}
+        });
+        settings.append(saveLevel);
+        function canMutate(){identityChanged();return current()&&panel.open&&revision!==undefined&&!busy;}
         const older=button('Older errors',()=>{skip+=100;void load();});older.disabled=true;
         const clear=button('Clear selected errors',async()=>{
+            if(clear.disabled||!canMutate())return;
             if(confirmation.value!=='CLEAR DIAGNOSTICS'){status.textContent='Type CLEAR DIAGNOSTICS to confirm clearing the selected records.';return;}
             const ids=[...list.querySelectorAll('input[data-diagnostic-id]:checked')].map(node=>node.dataset.diagnosticId);if(!ids.length){status.textContent='Select the records to clear.';return;}
-            clear.disabled=true;try{await request('clear',{confirmation:confirmation.value,ids});confirmation.value='';await load();}catch{if(current())status.textContent='Could not confirm clearing the records. Reload diagnostics before trying again.';}finally{clear.disabled=false;}
+            const epoch=generation;clear.disabled=true;try{await request('clear',{confirmation:confirmation.value,ids});confirmation.value='';await load();}catch{if(current()&&epoch===generation){revision=undefined;confirmation.value='';status.textContent='Could not confirm clearing the records. Search errors again before trying again.';}}finally{clear.disabled=false;}
         });
-        panel.append(form,status,list,older,settings,field('Type CLEAR DIAGNOSTICS to clear selected errors',confirmation),clear);(root.querySelector('.content-primary')||root).append(panel);
+        panel.append(form,status,list,older,settings,field('Type CLEAR DIAGNOSTICS to clear selected errors',confirmation),clear);host.append(panel);
         panel.addEventListener('toggle',()=>{if(panel.open&&revision===undefined)void load();});
-        const hide=()=>{active=false;generation++;busy=false;pendingLoad=false;for(const request of requests)request.abort();requests.clear();list.replaceChildren();confirmation.value='';identityToken=undefined;};
-        root.addEventListener('viewhide',hide);root.addEventListener('viewdestroy',()=>{hide();window.removeEventListener('storage',identityChanged);window.removeEventListener('focus',identityChanged);});root.addEventListener('viewshow',()=>{active=true;generation++;busy=false;pendingLoad=false;identityToken=window.ApiClient?.accessToken?.();restoreSearch();if(panel.open)void load();});
+        const hide=()=>{active=false;generation++;busy=false;pendingLoad=false;for(const request of requests)request.abort();requests.clear();list.replaceChildren();confirmation.value='';revision=undefined;identityToken=undefined;};
+        root.addEventListener('suite-diagnostics-hide',hide);root.addEventListener('suite-diagnostics-destroy',()=>{hide();window.removeEventListener('storage',identityChanged);window.removeEventListener('focus',identityChanged);});root.addEventListener('suite-diagnostics-show',()=>{const wasActive=active;active=true;identityChanged();if(panel.open&&!wasActive)void load();});
         function identityChanged(){const token=window.ApiClient?.accessToken?.();if(token===identityToken)return;identityToken=token;generation++;busy=false;pendingLoad=false;for(const request of requests)request.abort();requests.clear();list.replaceChildren();confirmation.value='';revision=undefined;status.textContent='Your session changed. Reopen diagnostics with an administrator account.';}window.addEventListener('storage',identityChanged);window.addEventListener('focus',identityChanged);
-        function restoreSearch(){const query=new URLSearchParams(location.hash.split('?')[1]||''),id=query.get('suiteError');if(query.get('name')!==pages[owner]||!id||!/^[a-f0-9-]{36}$/i.test(id))return false;input.value=id;skip=0;panel.open=true;panel.scrollIntoView?.({block:'start'});return true;}
-        const initial=create('option',owner);initial.value=owner;source.append(initial);source.value=owner;
-        if(restoreSearch()){source.value='';void load();}
+    }
+    const diagnosticMounts=new WeakMap();
+    function mountDiagnostics(root,owner){
+        owner=({discord:'discord-bridge'})[owner]||owner;
+        const existing=diagnosticMounts.get(root);if(existing)return existing;
+        if(!catalog.some(([id])=>id===owner)||!root.isConnected)return;
+        const heading=document.createElement('h2');heading.textContent='Diagnostics';
+        const status=document.createElement('details');status.dataset.suiteStatus='';status.className='suiteCard';
+        const caption=document.createElement('summary');caption.textContent=owner==='deletion-queue'?'Plugin status and scheduled tasks':'Plugin status';
+        const badges=document.createElement('div');badges.dataset.suiteIntegrations='';status.append(caption,badges);
+        if(owner==='deletion-queue'){const jobs=document.createElement('div');jobs.dataset.suiteJobs='';status.append(jobs);}
+        const errors=document.createElement('div');errors.dataset.suiteErrors='';root.prepend(heading);root.append(status,errors);
+        statusWidgets(root,owner);diagnostics(root,owner);
+        const dispose=()=>{root.dispatchEvent(new Event('suite-diagnostics-destroy'));diagnosticMounts.delete(root);heading.remove();status.remove();errors.remove();};
+        diagnosticMounts.set(root,dispose);return dispose;
+    }
+    function localTabs(page){
+        const settings=page.querySelector('[data-suite-settings]'),panel=page.querySelector('[data-suite-local-diagnostics]');if(!settings||!panel)return;
+        const nav=document.createElement('nav');nav.className='suiteLocalTabs suiteSectionTabs';nav.setAttribute('role','tablist');nav.setAttribute('aria-label','Plugin sections');settings.before(nav);
+        const panels=[settings,panel],tabs=['Settings','Diagnostics'].map(label=>{const tab=document.createElement('button');tab.type='button';tab.className='emby-button button-flat';tab.textContent=label;tab.setAttribute('role','tab');nav.append(tab);return tab;});
+        let selected=0,dispose;
+        function select(index,focus=false){
+            selected=index;panels.forEach((node,i)=>{node.hidden=i!==index;tabs[i].tabIndex=i===index?0:-1;tabs[i].setAttribute('aria-selected',String(i===index));});
+            if(index===1){dispose??=mountDiagnostics(panel,page.dataset.suitePlugin);panel.dispatchEvent(new Event('suite-diagnostics-show'));}
+            else panel.dispatchEvent(new Event('suite-diagnostics-hide'));
+            if(focus)tabs[index].focus();
+        }
+        tabs.forEach((tab,i)=>{
+            const id='suite-'+page.dataset.suitePlugin+'-'+i;tab.id=id+'-tab';panels[i].id=id+'-panel';
+            tab.setAttribute('aria-controls',panels[i].id);panels[i].setAttribute('role','tabpanel');panels[i].setAttribute('aria-labelledby',tab.id);
+            tab.onclick=()=>select(i);tab.onkeydown=event=>{const next=event.key==='Home'?0:event.key==='End'?1:['ArrowLeft','ArrowRight'].includes(event.key)?1-i:null;if(next!==null){event.preventDefault();select(next,true);}};
+        });
+        page.addEventListener('viewhide',()=>panel.dispatchEvent(new Event('suite-diagnostics-hide')));
+        page.addEventListener('viewshow',()=>select(selected));
+        page.addEventListener('viewdestroy',()=>{dispose?.();dispose=undefined;});
+        select(0);
     }
     const mounted = new WeakSet();
     function mount() {
         for (const root of document.querySelectorAll('.suiteAdmin')) {
             if (mounted.has(root)) continue; mounted.add(root);
-            statusWidgets(root);
-            diagnostics(root);
-            const viewers=new WeakMap(),parts=new Set(),editPreviews=new Set();
+            localTabs(root);
+            const viewers=new WeakMap(),formatted=new WeakMap(),parts=new Set(),editPreviews=new Set();
             function showJson(pre){
                 if(pre.dataset.suiteJsonSkip)return;
                 const text=pre.textContent;if(viewers.get(pre)?.text===text)return;
-                let data,pretty;try{if(!text.trim()||text.length>2*1024*1024)throw Error();data=JSON.parse(text);pretty=JSON.stringify(data,null,2);}catch{
+                const language=pre.dataset.codeLanguage;
+                if(language==='yaml'||language==='json'){
+                    const key=language+'\n'+text;if(formatted.get(pre)===key)return;
+                    formatted.set(pre,key);renderCode(pre,text,language);pre.tabIndex=0;
+                    pre.setAttribute('aria-label',language.toUpperCase()+' report');
+                    return;
+                }
+                let data,pretty;try{if(!text.trim()||text.length>2*1024*1024)throw Error();data=JSON.parse(text);try{pretty=text.length<=262144?formatJson(text):text;}catch{pretty=text;}}catch{
                     const previous=viewers.get(pre);if(previous){previous.tools.remove();previous.tree.remove();parts.delete(previous);viewers.delete(pre);}pre.hidden=false;
                     if(pre.firstElementChild?.tagName!=='CODE'&&text.trim()){const code=document.createElement('code');code.textContent=text;pre.replaceChildren(code);}return;
                 }
                 let state=viewers.get(pre);
                 if(!state){const tools=document.createElement('div'),tree=document.createElement('div');tools.className='suiteCodeTools';tree.className='suiteJsonTree';pre.before(tools,tree);state={pre,tools,tree,mode:'tree'};viewers.set(pre,state);parts.add(state);}
-                state.text=pretty;const code=document.createElement('code');code.className='language-json';if(pretty.length<=200000)highlight(code,pretty);else code.textContent=pretty;pre.replaceChildren(code);pre.tabIndex=0;pre.setAttribute('aria-label',pre.getAttribute('aria-label')||'JSON code');
+                state.text=pretty;state.source=text;renderCode(pre,pretty,'json');const code=pre.firstElementChild;pre.tabIndex=0;pre.setAttribute('aria-label',pre.getAttribute('aria-label')||'JSON code');
                 state.tools.replaceChildren();const treeButton=document.createElement('button'),codeButton=document.createElement('button'),copy=document.createElement('button');
                 for(const [b,label]of [[treeButton,'Browse blocks'],[codeButton,'JSON code'],[copy,'Copy JSON']]){b.type='button';b.textContent=label;state.tools.append(b);}
                 const change=mode=>{state.mode=mode;pre.hidden=mode!=='code';state.tree.hidden=mode!=='tree';treeButton.setAttribute('aria-pressed',String(mode==='tree'));codeButton.setAttribute('aria-pressed',String(mode==='code'));};
-                treeButton.onclick=()=>change('tree');codeButton.onclick=()=>change('code');copy.onclick=async()=>{try{await navigator.clipboard.writeText(state.text);copy.textContent='Copied';}catch{change('code');const range=document.createRange();range.selectNodeContents(code);const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);copy.textContent='Select and copy JSON';}};
+                treeButton.onclick=()=>change('tree');codeButton.onclick=()=>change('code');copy.onclick=async()=>{try{await navigator.clipboard.writeText(state.source);copy.textContent='Copied';}catch{change('code');const range=document.createRange();range.selectNodeContents(code);const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);copy.textContent='Select and copy JSON';}};
                 jsonTree(state.tree,data);change(state.mode);
             }
-            function enhance() {
-                for(const button of root.querySelectorAll('button:not([data-tone])')){const text=button.textContent.trim();if(/^(Delete|Remove|Clear selected|Disable|Revoke|Unlink|Deny)/.test(text))button.dataset.tone='danger';else if(/^(Save|Apply|Enable|Approve|Create)/.test(text))button.dataset.tone='success';}
+            function enhance(nodes) {
+                const matching = selector => [...new Set(nodes.flatMap(node => [
+                    ...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)
+                ]))];
+                // Only explicitly marked optional copy is collapsed. Never infer
+                // that a warning, error or disabled-control reason is optional.
+                for (const node of matching('[data-help-details]')) {
+                    const panel=document.createElement('details'),summary=document.createElement('summary');
+                    summary.textContent=node.getAttribute('data-help-details');node.removeAttribute('data-help-details');
+                    panel.className='suiteExplanation';node.before(panel);panel.append(summary,node);
+                }
+                for(const button of matching('button:not([data-tone])')){const text=button.textContent.trim();if(/^(Delete|Remove|Disable|Revoke|Unlink|Deny)/.test(text))button.dataset.tone='danger';else if(/^(Save|Apply|Enable|Approve|Create)/.test(text))button.dataset.tone='success';}
                 for(const state of parts)if(!root.contains(state.pre)){state.tools.remove();state.tree.remove();parts.delete(state);}
-                for (const node of root.querySelectorAll('[data-help]')) {
+                for(const preview of editPreviews)if(!root.contains(preview))editPreviews.delete(preview);
+                for (const node of matching('[data-help]')) {
                     const text = node.getAttribute('data-help'); node.removeAttribute('data-help');
                     const label = node.querySelector('label, legend') || node;
                     // Keep help buttons outside labels so they never toggle a checkbox.
@@ -302,7 +454,7 @@
                     else if (label !== node) label.insertAdjacentElement('afterend', help(text, 'About ' + label.textContent.trim()));
                     else node.append(help(text));
                 }
-                for (const node of root.querySelectorAll('[data-help-for]')) {
+                for (const node of matching('[data-help-for]')) {
                     const target = root.querySelector(node.getAttribute('data-help-for'));
                     if (!target) continue;
                     const anchor = target.closest('.inputContainer, .selectContainer, .checkboxContainer') || target;
@@ -310,20 +462,31 @@
                     if (anchor.matches('button, label, input, select, textarea')) anchor.insertAdjacentElement('afterend', info); else anchor.append(info);
                     node.remove();
                 }
-                for (const pre of root.querySelectorAll('pre')) showJson(pre);
-                for (const editor of root.querySelectorAll('textarea[data-json]:not([data-code-ready])')) {
+                for (const pre of matching('pre')) showJson(pre);
+                for (const editor of matching('textarea[data-json]:not([data-code-ready])')) {
                     editor.dataset.codeReady = 'true'; editor.spellcheck = false;
                     const tools = document.createElement('div'), format = document.createElement('button'), result = document.createElement('span');
                     tools.className = 'suiteCodeTools'; format.type = 'button'; format.className = 'emby-button raised'; format.textContent = 'Format JSON'; result.setAttribute('role', 'status');
-                    format.onclick = () => { try { editor.value = JSON.stringify(JSON.parse(editor.value), null, 2); editor.dispatchEvent(new Event('input', { bubbles: true })); result.textContent = 'Valid JSON'; } catch { result.textContent = 'Invalid JSON. Check quotes, commas and brackets.'; editor.focus(); } };
+                    format.onclick = () => { try { if(editor.value.length>262144)throw RangeError();editor.value = formatJson(editor.value); editor.dispatchEvent(new Event('input', { bubbles: true })); result.textContent = 'Valid JSON'; } catch (error) { result.textContent = error instanceof SyntaxError?'Invalid JSON. Check quotes, commas and brackets.':'This draft is too large to format here.'; editor.focus(); } };
                     tools.append(format, result); editor.insertAdjacentElement('afterend', tools);
                     const preview=document.createElement('details'),summary=document.createElement('summary'),pre=document.createElement('pre');summary.textContent='Browse / highlight JSON draft';preview.append(summary,pre);tools.after(preview);editPreviews.add(preview);
-                    const update=()=>{if(preview.open){try{pre.textContent=JSON.stringify(JSON.parse(editor.value),null,2);}catch{pre.textContent='Invalid JSON draft. Formatting and browsing are available once its syntax is valid.';}}};
-                    editor.addEventListener('input',update);preview.addEventListener('toggle',update);
+                    const update=()=>{if(preview.open){try{JSON.parse(editor.value);pre.textContent=editor.value;}catch{pre.textContent='Invalid JSON draft. Formatting and browsing are available once its syntax is valid.';}}else pre.replaceChildren();};
+                    editor.addEventListener('input',update);editor.addEventListener('suite-code-update',update);preview.addEventListener('toggle',update);
                 }
             }
-            const observer = new MutationObserver(enhance);
-            const start = () => { enhance(); observer.observe(root, { childList: true, subtree: true }); };
+            const observer = new MutationObserver(records => {
+                const changed = new Set();
+                let removedElements = false;
+                for (const record of records) {
+                    for (const node of record.addedNodes) if (node.nodeType === 1 && root.contains(node)) changed.add(node);
+                    for (const node of record.removedNodes) if (node.nodeType === 1) removedElements = true;
+                    // A preview may replace only the text of an existing code block.
+                    const pre = record.target.closest('pre');
+                    if (pre && root.contains(pre)) changed.add(pre);
+                }
+                if (changed.size || removedElements) enhance([...changed].filter(node => !changed.has(node.parentElement)));
+            });
+            const start = () => { enhance([root]); observer.observe(root, { childList: true, subtree: true }); };
             const stop = () => { observer.disconnect(); for(const state of parts){state.tools.remove();state.tree.remove();state.pre.hidden=false;viewers.delete(state.pre);}parts.clear();for(const preview of editPreviews){preview.open=false;preview.querySelector('pre').replaceChildren();}for (const tip of root.querySelectorAll('.suiteHelpText')) tip.hidden = true; for (const button of root.querySelectorAll('.suiteHelpButton')) button.setAttribute('aria-expanded', 'false'); };
             root.addEventListener('viewshow', start); root.addEventListener('viewhide', stop); root.addEventListener('viewdestroy', stop); start();
         }
@@ -335,6 +498,16 @@
         return (Object.hasOwn(safe,nature)?safe[nature]:message)+(typeof id==='string'&&/^[a-f0-9-]{36}$/i.test(id)?' Error ID: '+id:'');
     };
     const reportError=(root,error)=>{const message=failure(error?.responseJSON||error,error);if(!message.includes('Error ID:')||!root?.isConnected)return;const status=root.querySelector('.suiteRequestError')||document.createElement('p');status.className='suiteRequestError';status.setAttribute('role','alert');status.textContent=message;(root.querySelector('.content-primary')||root).append(status);};
-    function badge(text,tone='neutral') { const span=document.createElement('span'),icon=document.createElement('span');span.className='suiteStatusBadge';span.dataset.tone=tone;icon.className='material-icons';icon.setAttribute('aria-hidden','true');icon.textContent={success:'check_circle',warning:'pending',danger:'error',neutral:'info'}[tone]||'info';span.append(icon,document.createTextNode(String(text??'—')));return span; }
-    window.SuiteAdminUI = { mount, help, integration, failure, reportError, badge }; mount();
+    function statusGlyph(tone) { const icon=document.createElement('span');icon.className='suiteStatusGlyph';icon.setAttribute('aria-hidden','true');icon.dataset.symbol={success:'✓',warning:'!',danger:'×',neutral:'•'}[tone]||'•';return icon; }
+    function badge(text,tone='neutral') { const span=document.createElement('span');span.className='suiteStatusBadge';span.dataset.tone=tone;span.append(statusGlyph(tone),document.createTextNode(String(text??'—')));return span; }
+    function preserveScroll(node) {
+        const positions = [];
+        for (let parent = node; parent; parent = parent.parentElement)
+            if (parent.scrollTop || parent.scrollLeft) positions.push([parent, parent.scrollTop, parent.scrollLeft]);
+        return () => {
+            for (const [parent, top, left] of positions)
+                if (parent.isConnected) { parent.scrollTop = top; parent.scrollLeft = left; }
+        };
+    }
+    window.SuiteAdminUI = { mount, mountDiagnostics, help, failure, reportError, badge, guideContent, renderCode, preserveScroll }; mount();
 })();

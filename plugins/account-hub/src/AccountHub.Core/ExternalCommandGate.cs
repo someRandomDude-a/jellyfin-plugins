@@ -5,6 +5,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AccountHub.Core;
 
+public enum ExternalCommandOutcome { Succeeded, Denied, Failed, Uncertain }
+
 /// <summary>Durable non-secret claim before an external side effect. Interrupted claims never blindly replay.</summary>
 public sealed class ExternalCommandGate(HubStore store, TimeProvider clock)
 {
@@ -13,7 +15,7 @@ public sealed class ExternalCommandGate(HubStore store, TimeProvider clock)
         Func<HubState, CancellationToken, Task> authorize,
         Func<CancellationToken, Task<JsonElement>> execute,
         Func<HubState, CancellationToken, Task>? complete = null, CancellationToken ct = default,
-        Func<JsonElement>? auditMetadata = null)
+        Func<JsonElement>? auditMetadata = null, Func<JsonElement, ExternalCommandOutcome>? classify = null)
     {
         if (actor == Guid.Empty || commandId == Guid.Empty) throw new HubException("invalid_request", "Actor and command ID required");
         var hash = store.SecretFingerprint(operation, CanonicalJson.Serialize(new { revision, intent }));
@@ -45,7 +47,15 @@ public sealed class ExternalCommandGate(HubStore store, TimeProvider clock)
                 return true;
             }, ct);
             JsonElement result;
-            try { result = await execute(ct); }
+            ExternalCommandOutcome outcome;
+            try
+            {
+                result = await execute(ct);
+                outcome = classify is not null ? classify(result) :
+                    result.ValueKind == JsonValueKind.Object && result.TryGetProperty("failureCode", out _) ? ExternalCommandOutcome.Denied :
+                    result.ValueKind == JsonValueKind.Object && result.TryGetProperty("remediationPending", out var remediation) && remediation.ValueKind == JsonValueKind.True ? ExternalCommandOutcome.Uncertain : ExternalCommandOutcome.Succeeded;
+                if (!Enum.IsDefined(outcome)) throw new InvalidOperationException("Unsupported command outcome");
+            }
             catch
             {
                 // The non-replayable claim remains uncertain, including cancellation after send.
@@ -59,9 +69,8 @@ public sealed class ExternalCommandGate(HubStore store, TimeProvider clock)
                 if (complete is not null) await complete(current, token);
                 var receipt = await db.Commands.FindAsync([actor, operation, commandId], token);
                 receipt!.ResultJson = result.GetRawText();
-                var denied = result.ValueKind == JsonValueKind.Object && result.TryGetProperty("failureCode", out _);
-                var uncertain = result.ValueKind == JsonValueKind.Object && result.TryGetProperty("remediationPending", out var remediation) && remediation.ValueKind == JsonValueKind.True;
-                await AuditLedger.AppendAsync(db, new AuditEvent { EventId = Guid.NewGuid(), Source = "account-hub", EventType = operation + (denied ? ".denied" : ".completed"), Outcome = denied ? "denied" : uncertain ? "failure" : "success", ActorUserId = actor, CorrelationId = commandId, OccurredAt = clock.GetUtcNow(), Metadata = auditMetadata?.Invoke() ?? JsonSerializer.SerializeToElement(new { }) }, clock, token);
+                var suffix = outcome switch { ExternalCommandOutcome.Denied => ".denied", ExternalCommandOutcome.Failed => ".failed", ExternalCommandOutcome.Uncertain => ".uncertain", _ => ".completed" };
+                await AuditLedger.AppendAsync(db, new AuditEvent { EventId = Guid.NewGuid(), Source = "account-hub", EventType = operation + suffix, Outcome = outcome == ExternalCommandOutcome.Denied ? "denied" : outcome == ExternalCommandOutcome.Succeeded ? "success" : "failure", ActorUserId = actor, CorrelationId = commandId, OccurredAt = clock.GetUtcNow(), Metadata = auditMetadata?.Invoke() ?? JsonSerializer.SerializeToElement(new { }) }, clock, token);
                 return true;
             }, CancellationToken.None);
             return result;

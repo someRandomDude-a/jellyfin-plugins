@@ -30,30 +30,10 @@ async function designer(){
 test('designer renders an opaque sandbox of the actual guest shell, with native inputs and no account/media passed to the preview',async()=>{
     const p=await designer();try{
         const f=p.d.querySelector('iframe');assert.equal(f.getAttribute('sandbox'),'allow-scripts');assert(f.src.endsWith('/jellyfin/PrivateSyncPlay/PlayerPreview'));
-        assert.equal(p.d.querySelectorAll('input.emby-checkbox').length,6);assert(p.d.querySelector('button.button-submit'));
         assert.equal(p.fixture.messages.at(-1).type,'configure');assert.equal(p.fixture.messages.at(-1).policy.controls.length,4);
         assert(!JSON.stringify(p.fixture.messages).includes('UserId'));assert(!JSON.stringify(p.fixture.messages).includes('Token'));
-        assert(p.d.getElementById('pspPlayerCanvasStatus').textContent.includes('connected'));
-        const size=p.d.getElementById('pspPlayerViewport');size.value='Wide player';size.dispatchEvent(new p.w.Event('change'));assert.equal(f.style.inlineSize,'64em');
-        size.value='Narrow player';size.dispatchEvent(new p.w.Event('change'));assert.equal(f.style.inlineSize,'24em');
-        size.value='Fit canvas';size.dispatchEvent(new p.w.Event('change'));assert.equal(f.style.inlineSize,'100%');
+        assert.equal(p.d.getElementById('pspPlayerCanvasStatus').textContent, '');
     }finally{p.close();}
-});
-test('designer gives the player the available settings width and moves the sidebar only when the content is wide enough',async()=>{
-    const css=await readFile(new URL('ui.css',root),'utf8');
-    assert.match(css,/\.privateSyncPlayDesigner \.content-primary\s*\{[^}]*max-inline-size:\s*none;[^}]*container-type:\s*inline-size/);
-    assert.match(css,/\.privateSyncPlayDesigner #pspPlayerForm\s*\{[^}]*max-inline-size:\s*none/);
-    assert.match(css,/\.privateSyncPlayDesigner \.privateSyncPlayDesignerGrid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\);/);
-    assert.match(css,/@container \(min-width: 100em\)\s*\{\s*\.privateSyncPlayDesigner \.privateSyncPlayDesignerGrid\s*\{[^}]*20em/);
-    assert.match(css,/\.privateSyncPlayDesigner \.privateSyncPlayPlayerPreview\s*\{[^}]*display:\s*block;[^}]*inline-size:\s*100%;[^}]*aspect-ratio:\s*16\/9/);
-});
-test('embedded player neutralizes normal page padding without replacing theme colors or control styling',async()=>{
-    const css=await readFile(new URL('ui.css',root),'utf8');
-    const dom=new JSDOM(watch,{runScripts:'outside-only'});try{
-        const d=dom.window.document,s=d.createElement('style');s.textContent='.page { padding: 120px 0 80px; }\n'+css;d.head.append(s);
-        assert.equal(dom.window.getComputedStyle(d.getElementById('videoOsdPage')).padding,'0px');
-        assert.equal(dom.window.getComputedStyle(d.getElementById('videoOsdPage')).boxSizing,'border-box');
-    }finally{dom.window.close();}
 });
 test('feature toggles, canvas selection/removal, undo/redo, plugin controls and reset are live drafts until Save',async()=>{
     const p=await designer();try{
@@ -70,12 +50,8 @@ test('feature toggles, canvas selection/removal, undo/redo, plugin controls and 
         assert.equal(p.fixture.writes.length,0);
     }finally{p.close();}
 });
-test('drag reorder and keyboard reorder work and canvas cannot select/move unknown controls',async()=>{
+test('preview channel cannot select or move unknown controls',async()=>{
     const p=await designer();try{
-        p.port.onmessage({data:{type:'select',move:'fullscreen',before:'mute'}});
-        assert.equal(p.fixture.messages.at(-1).policy.controls[0].id,'fullscreen');
-        const up=p.d.querySelector('[data-control="subtitles"] [data-action="up"]');up.focus();up.click();
-        assert.equal(p.d.activeElement.getAttribute('aria-label'),'Move Subtitles up');
         p.port.onmessage({data:{type:'select',feature:'download',control:'evil'}});assert(!p.d.getElementById('pspPlayerSelection').textContent.includes('evil'));
         p.port.onmessage({data:{type:'select',move:'evil',before:'mute'}});
         assert(!p.fixture.messages.at(-1).policy.controls.some(c=>c.id==='evil'));

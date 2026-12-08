@@ -18,6 +18,21 @@ public sealed class PartyTests
     private Party Party(int seats = 10) => _store.Create(Guid.NewGuid(), _owner, "host", GroupMode.Private, seats);
     private string Invite(Party party, int uses = 10) => _store.Issue(party, _owner, true, uses, null, _config).Token;
 
+    [Fact] public async Task IdleMaintenanceWakesForTheFirstPartyAndCanWaitAgainAfterClose()
+    {
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var first = _store.WaitForPartyAsync(budget.Token);
+        Assert.False(first.IsCompleted);
+        lock (_store.Gate) Party();
+        await first;
+        Assert.True(_store.WaitForPartyAsync(budget.Token).IsCompletedSuccessfully);
+        lock (_store.Gate) _store.RemoveSession("host");
+        var next = _store.WaitForPartyAsync(budget.Token);
+        Assert.False(next.IsCompleted);
+        lock (_store.Gate) Party();
+        await next;
+    }
+
     [Fact] public void CodesAreUniqueUppercaseEightCharacters()
     {
         var codes = Enumerable.Range(0, 500).Select(_ => Party().Code).ToArray();

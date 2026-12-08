@@ -31,25 +31,16 @@ public static class Endpoints
         services.TryAddSingleton<NotificationService>();
         services.TryAddSingleton<LiveNotifications>();
         services.TryAddSingleton<WebPush>();
+        services.TryAddSingleton<PushPresentation>();
         services.TryAddSingleton<IngressLimiter>();
-        services.TryAddSingleton<SecurityIngress>();
         services.TryAddSingleton<WebhookSender>();
-        services.TryAddSingleton<SecretDelivery>();
         if (startWorker) services.AddHostedService<DeliveryWorker>();
         if (registerProducer) services.AddKeyedSingleton<Func<string, CancellationToken, Task<string>>>(Contract.ServiceKey,
             (sp, _) => (json, ct) => sp.GetRequiredService<NotificationService>().DispatchAsync(json, ct));
         return services;
     }
 
-    public static IServiceCollection AddAccountHubDiscordTransport(this IServiceCollection services, Func<IServiceProvider, Func<string?>> botToken)
-    {
-        services.AddHttpClient("AccountHub.Discord", c => c.Timeout = TimeSpan.FromSeconds(20))
-            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false });
-        services.AddSingleton<IDiscordTransport>(sp => new DiscordBotTransport(sp.GetRequiredService<IHttpClientFactory>().CreateClient("AccountHub.Discord"), botToken(sp)));
-        return services;
-    }
-
-    public static IEndpointRouteBuilder MapAccountHubNotifications(this IEndpointRouteBuilder endpoints, bool mapSecurityReceiver = true, string prefix = "/AccountHub/api/v1", string assets = "/AccountHub/assets/notifications")
+    public static IEndpointRouteBuilder MapAccountHubNotifications(this IEndpointRouteBuilder endpoints, string prefix = "/AccountHub/api/v1", string assets = "/AccountHub/assets/notifications")
     {
         endpoints.MapGet(assets + "/bell.css", () =>
         {
@@ -75,7 +66,14 @@ public static class Endpoints
             c.Response.Headers.CacheControl="no-cache";
             return Results.Stream(typeof(Endpoints).Assembly.GetManifestResourceStream("AccountHub.Notifications.Web.push-worker.js")!,"text/javascript");
         }).AllowAnonymous();
-        user.MapGet("/push",(HttpContext c,INotificationHost h,NotificationStore s)=>Guard(async()=>{var id=await User(c,h);var config=s.PushSettings();return Json(Contract.Success(new{config.Enabled,config.DefaultOn,config.PublicKey,devices=s.PushTargets(id).Select(t=>t.Id)}));}));
+        user.MapGet("/push",(HttpContext c,INotificationHost h,NotificationStore s)=>Guard(async()=>{var id=await User(c,h);var config=s.PushSettings();return Json(Contract.Success(new{config.Enabled,config.DefaultOn,config.ConsentMessage,config.PublicKey,devices=s.PushTargets(id).Select(t=>t.Id)}));}));
+        endpoints.MapPost(prefix+"/notifications/push/content",(HttpContext c,PushPresentation presentation,IngressLimiter limiter)=>Guard(async()=>{
+            c.Response.Headers.CacheControl="private, no-store";
+            if(c.Request.Headers.TryGetValue("Origin",out var origin)&&origin!=$"{c.Request.Scheme}://{c.Request.Host}")throw new NotificationException("unauthorized","Same origin required",403);
+            if(!limiter.Allow("push-content-global",600)||!limiter.Allow("push-content:"+c.Connection.RemoteIpAddress,60))throw new NotificationException("rate_limited","Push content rate limit",429);
+            var request=JsonSerializer.Deserialize<PushContentRequest>(await Body(c,1024),Contract.Json)??throw new NotificationException("invalid_request","Missing request");
+            return Json(Contract.Success(await presentation.ReadAsync(request,c.RequestAborted)));
+        })).AllowAnonymous();
         user.MapPost("/push",(HttpContext c,INotificationHost h,NotificationStore s)=>Guard(async()=>{
             var id=await User(c,h);var subscription=JsonSerializer.Deserialize<PushSubscription>(await Body(c,4096),Contract.Json)??throw new NotificationException("invalid_request","Missing subscription");
             return Json(Contract.Success(new{id=s.SavePush(id,subscription)}));
@@ -86,24 +84,36 @@ public static class Endpoints
         user.MapGet("", (HttpContext c, NotificationStore s, INotificationHost h, NotificationService service) => Guard(async () =>
         {
             var id = await User(c, h);
-            var limit = Math.Clamp(Number(c, "limit", 25), 1, 100);
+            var limit = Math.Clamp(Number(c, "limit", 25), 1, 100);var skip=Math.Clamp(Number(c,"skip",0),0,100000);
             var history=c.Request.Query["history"]=="true";
             var blocked=c.Request.Query["blocked"]=="true";Validation.Require(!history||!blocked,"Choose one notification view");
             await service.RestoreBlockedAsync(id,c.RequestAborted);
-            var stored = s.Inbox(id, Number(c, "skip", 0), limit, c.Request.Query["source"], c.Request.Query["unread"] == "true", await h.IsAdministratorAsync(id, c.RequestAborted),history,blocked);
+            var administrator = await h.IsAdministratorAsync(id, c.RequestAborted);
+            var stored = s.Inbox(id, skip, limit, c.Request.Query["source"], c.Request.Query["unread"] == "true", administrator,history,blocked);
             var catalogs = service.Catalog();
             var rows = new List<InboxRow>();
             foreach (var row in stored) if (await h.CanAccessNotificationAsync(id, row.Event, c.RequestAborted)) {
                 var presented = await service.PresentAsync(id, row.Event, catalogs, c.RequestAborted);
                 if(history||blocked)presented=presented with{Commands=[]};
                 // Fanout identities are server-owned, not notification content.
-                rows.Add(row with { Event = presented with { Audience = presented.AdminOnly ? [] : [id] } });
+                rows.Add(row with { Event = presented with { Audience = presented.AdminOnly ? [] : [id] }, SettingsScope = NotificationService.SettingsScope(row.Event, catalogs, administrator) });
             }
-            var retention=s.Settings();var data = new { notifications = rows, hasMore = stored.Count == limit,blockedLimit=retention.BlockedNotificationLimit,retentionDays=retention.NotificationDays };
+            var retention=s.Settings();var data = new { notifications = rows, hasMore = stored.Count == limit && skip < 100000,blockedLimit=retention.BlockedNotificationLimit,retentionDays=retention.NotificationDays };
             var tag = "\"" + Validation.Hash(Contract.Serialize(data)) + "\"";
             c.Response.Headers.ETag = tag;
             c.Response.Headers.CacheControl = "private, no-cache";
             return c.Request.Headers.IfNoneMatch == tag ? Results.StatusCode(304) : Json(Contract.Success(data));
+        }));
+        user.MapGet("/{id:guid}/open",(Guid id,HttpContext c,NotificationStore s,INotificationHost h,NotificationService service)=>Guard(async()=>{
+            var userId=await User(c,h);var administrator=await h.IsAdministratorAsync(userId,c.RequestAborted);var found=s.InboxItemForOpen(userId,id,administrator);
+            if(found is not {} item||!await h.CanAccessNotificationAsync(userId,item.Row.Event,c.RequestAborted))throw new NotificationException("not_found","Notification not found",404);
+            var catalogs=service.CatalogForOpen();var row=item.Row;
+            if(item.Blocked&&!service.EligibleBlockedOpen(userId,row.Event,catalogs))throw new NotificationException("not_found","Notification not found",404);
+            var entry=item.Blocked?row.Event with{Retroactive=true}:row.Event;
+            var presented=await service.PresentAsync(userId,entry,catalogs,c.RequestAborted);
+            if(row.Dismissed)presented=presented with{Commands=[]};
+            c.Response.Headers.CacheControl="private, no-store";
+            return Json(Contract.Success(new{notification=row with{Event=presented with{Audience=presented.AdminOnly?[]:[userId]},SettingsScope=NotificationService.SettingsScope(entry,catalogs,administrator)},destination=service.PushDestination(presented,catalogs)}));
         }));
         user.MapPost("/{id:guid}/actions", (Guid id, HttpContext c, NotificationStore s, INotificationHost h, NotificationService service) => Guard(async () =>
         {
@@ -136,10 +146,50 @@ public static class Endpoints
         {
             var dismiss = action == "dismiss";
             user.MapPost("/{id:guid}/" + action, (Guid id, HttpContext c, NotificationStore s, INotificationHost h) => Guard(async () =>
-                s.Mark(await User(c, h), id, dismiss) ? Json(Contract.Success(new { status = "updated" })) : Json(Contract.Failure("not_found", "Notification not found"), 404)));
+            {
+                var userId = await User(c, h);
+                var found = s.InboxItemForOpen(userId, id, await h.IsAdministratorAsync(userId, c.RequestAborted));
+                if (found is not { Blocked: false } item || !await h.CanAccessNotificationAsync(userId, item.Row.Event, c.RequestAborted))
+                    throw new NotificationException("not_found", "Notification not found", 404);
+                var current = item.Row.Event.EventId;
+                if (c.Request.Query.TryGetValue("eventId", out var expected) && (!Guid.TryParse(expected, out var eventId) || eventId != current))
+                    throw new NotificationException("notification_changed", "Notification changed. Open it again.", 409);
+                if (!s.Mark(userId, id, dismiss, current))
+                    throw new NotificationException("not_found", "Notification not found", 404);
+                return Json(Contract.Success(new { status = "updated" }));
+            }));
         }
+        user.MapDelete("/{id:guid}", (Guid id, HttpContext c, NotificationStore s, INotificationHost h) => Guard(async () =>
+        {
+            var user = await User(c, h);
+            var admin = await h.IsAdministratorAsync(user, c.RequestAborted);
+            var view = c.Request.Query["view"].ToString();
+            Validation.Require(view is "history" or "blocked", "Choose History or Blocked");
+            if (!Guid.TryParse(c.Request.Query["eventId"], out var expected))
+                throw new NotificationException("invalid_request", "Missing notification revision");
+            var found = s.InboxItemForOpen(user, id, admin);
+            if (found is not { } item || (view == "blocked" ? !item.Blocked : !item.Row.Dismissed || item.Blocked) ||
+                !await h.CanAccessNotificationAsync(user, item.Row.Event, c.RequestAborted))
+                throw new NotificationException("not_found", "Notification not found", 404);
+            if (item.Row.Event.EventId != expected || !s.DeleteArchived(user, id, expected, view == "blocked", admin))
+                throw new NotificationException("notification_changed", "Notification changed. Open it again.", 409);
+            return Json(Contract.Success(new { status = "deleted" }));
+        }));
         user.MapPost("/read-all", (HttpContext c, NotificationStore s, INotificationHost h) => Guard(async () =>
-        { s.ReadAll(await User(c, h)); return Json(Contract.Success(new { status = "updated", batchLimit = 1000 })); }));
+        {
+            const int batchLimit = 1000;
+            var userId = await User(c, h);
+            var administrator = await h.IsAdministratorAsync(userId, c.RequestAborted);
+            var accessible = new List<InboxRow>();
+            for (var offset = 0; offset < batchLimit; offset += 100)
+            {
+                var unread = s.Inbox(userId, offset, 100, null, unread: true, includeAdmin: administrator);
+                foreach (var row in unread)
+                    if (await h.CanAccessNotificationAsync(userId, row.Event, c.RequestAborted)) accessible.Add(row);
+                if (unread.Count < 100) break;
+            }
+            return Json(Contract.Success(new { status = "updated", batchLimit, marked = s.ReadAll(userId, accessible) }));
+        }));
         user.MapGet("/preferences", (HttpContext c, NotificationStore s, INotificationHost h) => Guard(async () => {var id=await User(c,h);return Json(Contract.Success(new { preferences = s.Preferences(id),discordAvailable=h.DiscordAvailable&&!string.IsNullOrWhiteSpace(await h.DiscordLinkAsync(id,c.RequestAborted)) }));}));
         user.MapPut("/grouping",(HttpContext c,NotificationStore s,INotificationHost h,NotificationService service)=>Guard(async()=>{
             var id=await User(c,h);var preference=JsonSerializer.Deserialize<NotificationGroupingPreference>(await Body(c,4096),Contract.Json)??throw new NotificationException("invalid_request","Missing grouping preference");
@@ -147,32 +197,44 @@ public static class Endpoints
             if(!service.Catalog().Any(catalog=>catalog.Source==preference.Source&&catalog.Grouping is not null&&catalog.Types.Any(type=>administrator||type.Recipients!="administrators")))throw new NotificationException("not_found","Grouping unavailable",404);
             s.SetGroupingPreference(id,preference);return Json(Contract.Success(new{status="updated"}));
         }));
+        user.MapPut("/grouping/category",(HttpContext c,NotificationStore s,INotificationHost h,NotificationService service)=>Guard(async()=>{
+            var id=await User(c,h);var preference=JsonSerializer.Deserialize<NotificationCategoryGroupingPreference>(await Body(c,4096),Contract.Json)??throw new NotificationException("invalid_request","Missing category grouping preference");
+            var administrator=await h.IsAdministratorAsync(id,c.RequestAborted);
+            var catalog=service.Catalog().FirstOrDefault(value=>value.Source==preference.Source);
+            if(catalog is null || !CanGroupCategory(catalog,preference.Type,administrator))throw new NotificationException("not_found","Category grouping unavailable",404);
+            s.SetCategoryGroupingPreference(id,preference);return Json(Contract.Success(new{status="updated"}));
+        }));
         user.MapGet("/categories", (HttpContext c, INotificationHost h, NotificationService service, NotificationStore s) => Guard(async () => {
             var id = await User(c, h); var administrator = await h.IsAdministratorAsync(id, c.RequestAborted);
             // Personal controls disclose category names, not server-wide layouts,
             // action projections, message templates or administrator-only types.
+            var categoryChoices = s.CategoryGroupingPreferences(id); var sourceChoices = s.GroupingPreferences(id);
+            object GroupChoice(NotificationCatalogEntry catalog,string type) => new { available=CanGroupCategory(catalog,type,administrator),enabled=categoryChoices.FirstOrDefault(value=>value.Source==catalog.Source&&value.Type==type)?.Enabled??sourceChoices.FirstOrDefault(value=>value.Source==catalog.Source)?.Enabled??catalog.Grouping?.DefaultEnabled??false };
             var catalogs = service.Catalog().Select(catalog => new {
                 catalog.Source,
+                preferenceCategories = (catalog.PreferenceCategories??[]).Where(category=>catalog.Types.Any(type=>(administrator||type.Recipients!="administrators")&&(type.Type==category.Type||category.Type.StartsWith("category.",StringComparison.Ordinal)&&(category.AppliesTo.Length==0||category.AppliesTo.Contains(type.Type)))))
+                    .Select(category=>new{category.Type,category.Name,category.DefaultEnabled,category.DisabledBy,category.ParentType,category.AggregateChildren,category.Channels,grouping=GroupChoice(catalog,category.Type)}).ToArray(),
                 grouping = catalog.Grouping is {} grouping ? new { grouping.Name, grouping.DefaultEnabled, enabled=s.GroupingPreferences(id).FirstOrDefault(value=>value.Source==catalog.Source)?.Enabled } : null,
                 types = catalog.Types.Where(type => administrator || type.Recipients != "administrators")
-                    .Select(type => new { type.Type, type.Name, description = type.Trigger, defaults = type.Defaults ?? new NotificationDefaults(Importance:type.Recipients == "administrators" ? "high" : "normal") }).ToArray()
+                    .Select(type => new { type.Type, type.Name, description = type.Trigger, defaults = type.Defaults ?? new NotificationDefaults(Importance:type.Recipients == "administrators" ? "high" : "normal"), automaticPriority = type.Defaults is null, grouping=GroupChoice(catalog,type.Type) }).ToArray()
             }).Where(catalog => catalog.types.Length > 0).ToArray();
-            return Json(Contract.Success(new { isAdministrator = administrator, catalogs }));
+            return Json(Contract.Success(new { isAdministrator = administrator, deliveryModes = NotificationDeliveryModes.Choices, catalogs }));
         }));
         user.MapPut("/preferences", (HttpContext c, NotificationStore s, INotificationHost h) => Guard(async () =>
         {
             var id = await User(c, h);
             var preferences = JsonSerializer.Deserialize<Preference[]>(await Body(c, Contract.EventLimit), Contract.Json) ?? throw new NotificationException("invalid_request", "Missing preferences");
-            s.Preferences(id, preferences); return Json(Contract.Success(new { status = "updated" }));
+            s.Preferences(id, preferences, requirePushDevice: true); return Json(Contract.Success(new { status = "updated" }));
         }));
 
         var admin = endpoints.MapGroup(prefix + "/settings/notifications").RequireAuthorization();
-        admin.MapGet("/push",(HttpContext c,INotificationHost h,NotificationStore s)=>Guard(async()=>{await Admin(c,h,false);var config=s.PushSettings();return Json(Contract.Success(new{config.Revision,config.Enabled,config.DefaultOn,config.PublicKey,automaticSetup=true}));}));
+        admin.MapGet("/push",(HttpContext c,INotificationHost h,NotificationStore s)=>Guard(async()=>{await Admin(c,h,false);var config=s.PushSettings();return Json(Contract.Success(new{config.Revision,config.Enabled,config.DefaultOn,config.ConsentMessage,config.PublicKey,automaticSetup=true,deliveryHealth=s.PushHealth()}));}));
         admin.MapPut("/push",(HttpContext c,INotificationHost h,NotificationStore s)=>Guard(async()=>{
             await Admin(c,h,true);using var body=JsonDocument.Parse(await Body(c,4096));var revision=body.RootElement.GetProperty("revision").GetInt64();var enabled=body.RootElement.GetProperty("enabled").GetBoolean();
             var subject=WebPush.AutomaticSubject(h.PublicServerUrl(c),c.Request);
             bool? defaultOn=body.RootElement.TryGetProperty("defaultOn",out var initial)?initial.GetBoolean():null;
-            await h.AppendAuditAsync(new(1,Guid.NewGuid(),"notifications","notifications.push.changing","success",DateTimeOffset.UtcNow,await User(c,h)),c.RequestAborted);s.ConfigurePush(revision,enabled,subject,defaultOn);return Json(Contract.Success(new{status="updated"}));
+            string? consentMessage=body.RootElement.TryGetProperty("consentMessage",out var message)?message.GetString():null;
+            await h.AppendAuditAsync(new(1,Guid.NewGuid(),"notifications","notifications.push.changing","success",DateTimeOffset.UtcNow,await User(c,h)),c.RequestAborted);s.ConfigurePush(revision,enabled,subject,defaultOn,consentMessage);return Json(Contract.Success(new{status="updated"}));
         }));
         admin.MapGet("", (HttpContext c, INotificationHost h, NotificationStore s) => Guard(async () =>
         { await Admin(c, h, false);var settings=s.Settings();return Json(Contract.Success(new{settings.Revision,settings.Routes,settings.NotificationDays,settings.BlockedNotificationLimit,discordAvailable=h.DiscordAvailable})); }));
@@ -184,7 +246,7 @@ public static class Endpoints
             return Json(Contract.Success(new { status = "updated", revision = settings.Revision + 1 }));
         }));
         admin.MapGet("/types", (HttpContext c, INotificationHost h, NotificationService s) => Guard(async () =>
-        { await Admin(c, h, false); return Json(Contract.Success(new { catalogs = s.Catalog() })); }));
+        { await Admin(c, h, false); return Json(Contract.Success(new { deliveryModes = NotificationDeliveryModes.Choices, catalogs = s.Catalog() })); }));
         admin.MapPut("/grouping",(HttpContext c,INotificationHost h,NotificationService service)=>Guard(async()=>{
             await Admin(c,h,true);
             var update=JsonSerializer.Deserialize<NotificationGroupingUpdate>(await Body(c,4096),Contract.Json)??throw new NotificationException("invalid_request","Missing grouping default");
@@ -263,9 +325,14 @@ public static class Endpoints
                 return Results.Text(reply, "application/json", statusCode: status);
             })).AllowAnonymous(); // ONLY this exact route; never exempt the whole API from Security.
         }
-        if (mapSecurityReceiver) endpoints.MapPost(prefix + "/security/jellyfin-security", (HttpContext c, SecurityIngress ingress) => Guard(async () =>
-            Json(Contract.Success(ingress.Receive(await Body(c, Contract.EventLimit), c.Request.Headers["X-2FA-Timestamp"].ToString(), c.Request.Headers["X-2FA-Signature"].ToString())), 202))).AllowAnonymous();
         return endpoints;
+    }
+    private static bool CanGroupCategory(NotificationCatalogEntry catalog,string type,bool administrator)
+    {
+        if(catalog.Grouping is null)return false;
+        var category=catalog.PreferenceCategories?.FirstOrDefault(value=>value.Type==type);
+        if(category is not null)return category.Groupable&&(catalog.Types.Any(value=>value.Type==type&&(administrator||value.Recipients!="administrators"))||category.AppliesTo.Any(scope=>catalog.Types.Any(value=>value.Type==scope&&(administrator||value.Recipients!="administrators"))));
+        return catalog.Types.Any(value=>value.Type==type&&(administrator||value.Recipients!="administrators"));
     }
     // Optional: core owns /audit routes. Call only if the core has not already mapped this endpoint.
     public static IEndpointRouteBuilder MapNotificationAuditExport(this IEndpointRouteBuilder endpoints)

@@ -6,7 +6,7 @@ using System.Net.Sockets;
 namespace DeletionQueue.Infrastructure;
 
 /// <summary>Bounded stock-Seerr adapter. No generic forwarding, direct Arr writes or request-history deletion.</summary>
-public sealed class SeerrClient : IDisposable
+public sealed class SeerrClient : ISeerrRequesterReader
 {
     private readonly HttpClient http;
 
@@ -46,8 +46,29 @@ public sealed class SeerrClient : IDisposable
     }
     public async Task<JsonElement> UserAsync(int id, CancellationToken ct) => await GetAsync($"user/{Positive(id)}", ct);
     public async Task<JsonElement> JellyfinSettingsAsync(CancellationToken ct) => await GetAsync("settings/jellyfin", ct);
+    public async Task<string?> ServerIdAsync(CancellationToken ct)
+    {
+        var settings = await JellyfinSettingsAsync(ct);
+        return settings.ValueKind == JsonValueKind.Object && settings.TryGetProperty("serverId", out var id) &&
+            id.ValueKind == JsonValueKind.String ? id.GetString() : null;
+    }
     public async Task<JsonElement> StatusAsync(CancellationToken ct) => await GetAsync("status", ct);
-    public async Task<JsonElement> MediaRecordAsync(int id, CancellationToken ct) => await GetAsync($"media/{Positive(id)}", ct);
+    public Task<JsonElement> ArrSettingsAsync(bool series, CancellationToken ct) => GetAsync(series ? "settings/sonarr" : "settings/radarr", ct);
+    // Stock Seerr has no GET /media/{id}. Read the provider detail's mediaInfo,
+    // verifying both identities before callers interpret availability/absence.
+    public async Task<JsonElement> MediaRecordAsync(bool series, int tmdb, int mediaId, CancellationToken ct)
+    {
+        Positive(mediaId);
+        var details = await MediaAsync(series, tmdb, ct);
+        static int Number(JsonElement value, string name) => value.ValueKind == JsonValueKind.Object &&
+            value.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.Number && field.TryGetInt32(out var number) ? number : 0;
+        if (Number(details, "id") != tmdb ||
+            !details.TryGetProperty("mediaInfo", out var info) || info.ValueKind != JsonValueKind.Object ||
+            Number(info, "id") != mediaId || Number(info, "tmdbId") != tmdb ||
+            !info.TryGetProperty("mediaType", out var type) || type.ValueKind != JsonValueKind.String || type.GetString() != (series ? "tv" : "movie"))
+            throw new DeletionQueue.Core.QueueException("TargetUnavailable");
+        return info;
+    }
 
     // Exactly one application-level attempt, no redirect/retry loop. Only the file endpoint, never /request or /media/{id}.
     public async Task DeleteFilesOnceAsync(int id, bool is4K, CancellationToken ct)

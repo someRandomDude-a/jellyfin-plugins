@@ -10,6 +10,8 @@ public sealed class DeliveryWorker(NotificationStore store, NotificationService 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var nextPrune = time.GetUtcNow().AddDays(1);
+        var webPush = new WebPush(store, host, time);
+        var pace = TimeSpan.FromSeconds(5);
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -25,17 +27,22 @@ public sealed class DeliveryWorker(NotificationStore store, NotificationService 
                     var result = await DeliverAsync(delivery, stoppingToken);
                     store.Complete(delivery, result);
                 }
-                await new WebPush(store,host,time).ProcessAsync(stoppingToken);
+                await webPush.ProcessAsync(stoppingToken);
                 if (time.GetUtcNow() >= nextPrune)
                 {
                     await host.AppendAuditAsync(new(1, Guid.NewGuid(), "account-hub", "notifications.retention.pruning", "success", time.GetUtcNow()), stoppingToken);
                     store.PrunePresentation(store.Settings().NotificationDays);
                     nextPrune = time.GetUtcNow().AddDays(1);
                 }
+                // Keep existing batch pacing. Once caught up, sleep until a
+                // committed write, a lease/retry deadline, or daily maintenance.
+                await Task.Delay(pace, time, stoppingToken);
+                await store.WaitForWorkAsync(nextPrune, stoppingToken);
+                continue;
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception) { logger.LogWarning("Notification work deferred; inspect module/database health. No transport payload is logged."); }
-            await Task.Delay(TimeSpan.FromSeconds(5), time, stoppingToken);
+            await Task.Delay(pace, time, stoppingToken);
         }
     }
     public async Task ProcessReceiptAsync((string Hash, NotificationEvent? Event, AuditEvent? Audit) receipt, CancellationToken ct)
@@ -67,13 +74,20 @@ public sealed class DeliveryWorker(NotificationStore store, NotificationService 
         if (!await host.CanAccessNotificationAsync(delivery.UserId, delivery.Event, ct)) return new(false, false, "library_access_revoked");
         var current = store.Settings(false).Routes.FirstOrDefault(r => r.Id == delivery.Route.Id);
         if (current is null || current.Channel != delivery.Route.Channel || current.DirectMessage != delivery.Route.DirectMessage ||
+            !NotificationService.Matches(current.Source, delivery.Event.Source) || !NotificationService.Matches(current.Type, delivery.Event.Type) ||
+            (current.AdminOnly && !delivery.Event.AdminOnly) || (!current.DirectMessage && !current.AdminOnly) ||
             (!current.DirectMessage && current.Destination != delivery.Route.Destination)) return new(false, false, "route_revoked");
         if (delivery.Route.DirectMessage)
         {
             var link = await host.DiscordLinkAsync(delivery.UserId, ct);
             if (link is null || link != delivery.DiscordLink || link != delivery.Route.Destination) return new(false, false, "link_revoked");
-            if (delivery.Event.Severity != "critical" && (!NotificationService.Enabled(store.Preferences(delivery.UserId), delivery.Event, "discord", NotificationService.DefaultsFor(delivery.Event,store.NotificationTypes())?.Discord??false)||!NotificationService.CategoryEnabled(store.Preferences(delivery.UserId),delivery.Event,"discord")))
-                return new(false, false, "opt_out");
+            if (delivery.Event.Severity != "critical")
+            {
+                var preferences = store.Preferences(delivery.UserId);
+                if (!NotificationService.Enabled(preferences, delivery.Event, "discord", NotificationService.DefaultsFor(delivery.Event, store.NotificationTypes())?.Discord ?? false) ||
+                    !NotificationService.CategoryEnabled(preferences, delivery.Event, "discord"))
+                    return new(false, false, "opt_out");
+            }
         }
         // Recheck policy and use the latest secret; immutable ID/body remain unchanged.
         delivery = delivery with { Route = delivery.Route with { Secret = current.Secret, AllowHttp = current.AllowHttp, AllowPrivate = current.AllowPrivate } };

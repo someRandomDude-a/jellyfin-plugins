@@ -4,7 +4,7 @@
 
 This is an optional Hub implementation module, not an installable replacement for
 native Jellyfin Security. Install/configure its native provider using the
-[current guide](../../docs/security-recovery-integration.md). Supported versions
+[current guide](../../docs/main/security-recovery-integration.md). Supported versions
 are discovered and bound to reviewed source contracts and official asset/binary
 metadata; an old fixed version in a handoff is not an authorization allowlist.
 
@@ -23,7 +23,7 @@ Security remains installed/enforcing during module failure or rollback.
 
 ## References
 
-- [Developer host contract](docs/host-integration.md)
-- [Recovery, ingress setup and validation](../../docs/security-recovery-integration.md)
-- [Storage recovery](../../docs/plugin-storage-recovery.md)
-- [Testing](../../docs/testing.md) · [Current status](../../docs/review-status.md)
+- [Developer host contract](../../docs/main/security-host-contract.md)
+- [Recovery, ingress setup and validation](../../docs/main/security-recovery-integration.md)
+- [Storage recovery](../../docs/main/plugin-storage-recovery.md)
+- [Testing](../../docs/dev/testing.md) · [Current status](../../docs/dev/review-status.md)

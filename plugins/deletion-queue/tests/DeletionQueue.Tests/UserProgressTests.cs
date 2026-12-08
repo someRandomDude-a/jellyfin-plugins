@@ -92,10 +92,12 @@ public sealed class UserProgressTests
         QueueRules.Expire(state,p, Now.AddDays(60)); Assert.Equal("AdministratorApprovalExpired", p.Reason);
         Assert.Equal("expired", QueueRules.Project(state, p, Owner.Id, Now.AddDays(60)).Timeline.Single(step => step.Key == "approval").Decision);
     }
-    [Fact] public void CompleteNativeHistoryReplacesObservationWarmupButNotConsentOrDelay()
+    [Fact] public void NativeHistoryIsRequiredRegardlessOfObservationDurationAndDoesNotReplaceConsentOrDelay()
     {
         var state = State(); var p = Propose(state); state.CoverageSince = Now;
-        QueueRules.Evaluate(state, p, Good, Now); Assert.Equal("ActivityCoverageIncomplete", p.Reason);
+        QueueRules.Evaluate(state, p, Good with { NativeHistoryVerified = false }, Now); Assert.Equal("ActivityCoverageIncomplete", p.Reason);
+        state.CoverageSince = Now.AddYears(-1);
+        QueueRules.Evaluate(state, p, Good with { NativeHistoryVerified = false }, Now); Assert.Equal("ActivityCoverageIncomplete", p.Reason);
         var native = Good with { NativeHistoryVerified = true };
         QueueRules.Evaluate(state, p, native, Now); Assert.Equal(ProposalStatus.Waiting, p.Status);
         Assert.True(p.NotBefore >= Now.AddHours(48));

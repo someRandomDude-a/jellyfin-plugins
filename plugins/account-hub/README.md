@@ -14,25 +14,19 @@ and original keys before upgrading.
 - Compatible native **Jellyfin Security** supplies supported factor/session verdicts.
 - **Seerr** lifecycle features require a configured external Seerr connection.
 
-This is an integration preview, not completed v1 software. Installation does not
-authorize bulk account changes or certify every optional integration.
+## First steps
 
-## What it offers
+1. Open **People** to see Jellyfin users and edit their access.
+2. Use **Access templates** to reuse a set of permissions. A user's own
+   overrides take precedence over the template.
+3. In **Invitation settings**, choose the default profile, who may invite, and
+   when approval is required. Use **Invitations** to review pending requests.
+   After approval, only the requester can open the signup link from Notifications.
+4. For Seerr, open **Settings → Seerr connection**, save and test the connection,
+   then use **Import Jellyfin account links from Seerr** to review existing links.
 
-- People management: search, managed access edits, enable/disable, session revocation
-  and verified Discord link management.
-- Group access templates, primary assignments, overrides, previews, drift inspection
-  and rollback of managed changes without overwriting unrelated native settings.
-- Onboarding invitations with approval, explicit creator delegation and safe native
-  provisioning; invitation credentials are not disclosed again from history.
-- Verified identity links, session-bound recovery and Seerr account lifecycle integration.
-- Durable central audit with deduplication, retention checkpoints and protected integration secrets.
-- Optional library notices supplied by Notifications; Hub does not observe additions.
-
-Hub is an account workspace, **not a universal settings screen** for the suite.
-Configure Discord transport, removal policy and parties in their owning plugins.
-Invitations are an integrated Account Hub feature, not a separate plugin. Other
-plugins retain independent connection settings and optional feature integrations.
+See [account setup and permissions](../../docs/main/account-management.md) for detailed
+steps, including how to configure the public URL for links.
 
 ## Security and recovery limits
 
@@ -52,6 +46,11 @@ Jellyfin's plugin configuration directory. Protect both and take consistent stop
 backups. Protected integration secrets do not make the whole SQLite database,
 audit journal or backups encrypted. Missing/corrupt storage fails closed: never
 delete databases or regenerate keys as a repair shortcut.
+
+The Seerr **1 → 2** migration runs automatically and retains uncertain attempts
+and verified identity snapshots. Live discovery must prove an existing connection
+identity before rebinding it. See the
+[1.0 upgrade inventory](../../docs/dev/migration-consolidation-review.md).
 
 When upgrading embedded notifications, update Notifications and its consumers
 together and follow its migration guide. Hub's retained compatibility routes must
@@ -76,10 +75,10 @@ versions and ABI come from the selected immutable release, not this README.
 
 ## References
 
-- [Account configuration and permissions](../../docs/account-management.md)
-- [Security/recovery contract](../../docs/security-recovery-integration.md)
-- [Library notifications](../../docs/library-notifications.md) · [Discord integration](../../docs/discord-suite-integration.md)
+- [Account configuration and permissions](../../docs/main/account-management.md)
+- [Security/recovery contract](../../docs/main/security-recovery-integration.md)
+- [Library notifications](../../docs/main/notifications.md#future-library-additions) · [Discord integration](../../docs/dev/discord-suite-integration.md)
 - [Notifications upgrade guide](../notifications/README.md)
-- [Storage recovery](../../docs/plugin-storage-recovery.md) · [Producer contracts](contracts/v1/README.md)
-- [Testing](../../docs/testing.md) · [Release policy](../../docs/independent-plugin-releases.md)
-- [Current evidence and blockers](../../docs/review-status.md)
+- [Storage recovery](../../docs/main/plugin-storage-recovery.md) · [Producer contracts](contracts/v1/README.md)
+- [Testing](../../docs/dev/testing.md) · [Release policy](../../docs/dev/independent-plugin-releases.md)
+- [Current evidence and blockers](../../docs/dev/review-status.md)

@@ -8,22 +8,42 @@ using Jellyfin.Plugin.UserManager.Data;
 using MediaBrowser.Common.Api;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using DiscordBridge.Api;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace AccountHub.Api;
 
 [ApiController, Route("AccountHub"), TypeFilter(typeof(HubBodyFilter)), RequestSizeLimit(32768)]
-public sealed class InviteOnboardingController(InviteOnboardingService invites, HubHost host, IngressLimiter limiter, AccountHub.Groups.GroupPolicyService groups, NativeWebStyles styles, DiscordBridgeClient bridge, ExternalCommandGate commands, UserCreationOwnership ownership) : ControllerBase
+public sealed class InviteOnboardingController(InviteOnboardingService invites, HubHost host, IngressLimiter limiter, AccountHub.Groups.GroupPolicyService groups, NativeWebStyles styles, ExternalCommandGate commands, UserCreationQueue creationQueue, InvitationPolicyService? profilePolicy = null, InvitationApplication? application = null, InvitationAdmission? admission = null, MediaBrowser.Controller.Library.IUserManager? nativeUsers = null) : ControllerBase
 {
     [Authorize(Policy = Policies.RequiresElevation), HttpGet("api/v1/invites")]
-    public Task<IActionResult> List([FromQuery] int skip = 0, [FromQuery] int limit = 50, CancellationToken ct = default) => Run(async () => { await host.RequireAdministratorAsync(HttpContext, ct); return await invites.ListAsync(skip, limit, ct); });
+    public Task<IActionResult> List([FromQuery] int skip = 0, [FromQuery] int limit = 50, [FromQuery] bool includeArchived = false, CancellationToken ct = default, [FromQuery] string? scope = null, [FromQuery] Guid? focus = null) => Run(async () => { await host.RequireAdministratorAsync(HttpContext, ct); return await invites.ListAsync(skip, limit, ct, includeArchived, id => nativeUsers?.GetUserById(id)?.Username, scope: scope, focus: focus); });
+    [Authorize(Policy = Policies.RequiresElevation), HttpGet("api/v1/invites/pending")]
+    public Task<IActionResult> Pending([FromQuery] int skip = 0, [FromQuery] int limit = 25, CancellationToken ct = default) => Run(async () =>
+    {
+        await host.RequireAdministratorAsync(HttpContext, ct);
+        return await invites.ListAsync(skip, limit, ct, creatorName: id => nativeUsers?.GetUserById(id)?.Username, pendingOnly: true);
+    });
     [Authorize(Policy = Policies.RequiresElevation), HttpGet("api/v1/invites/{id:guid}")]
-    public Task<IActionResult> Detail(Guid id, CancellationToken ct) => Run(async () => { await host.RequireAdministratorAsync(HttpContext, ct); return await invites.DetailAsync(id, ct); });
+    public Task<IActionResult> Detail(Guid id, CancellationToken ct) => Run(async () => { await host.RequireAdministratorAsync(HttpContext, ct); return await invites.DetailAsync(id, ct, userId => nativeUsers?.GetUserById(userId)?.Username); });
     [Authorize(Policy = Policies.RequiresElevation), HttpPost("api/v1/invites")]
     public Task<IActionResult> Create(JsonElement body, CancellationToken ct) => Run(async () =>
     {
         var caller = await host.RequireAdministratorAsync(HttpContext, ct);
+        if (body.TryGetProperty("delivery", out var delivery) &&
+            (delivery.TryGetProperty("discordDm", out var dm) && dm.ValueKind == JsonValueKind.True ||
+             delivery.TryGetProperty("copyLink", out var copy) && copy.ValueKind == JsonValueKind.False))
+            throw new HubException("invalid_request", "Approved links are issued to the requester in Notifications");
+        if (profilePolicy is not null && await profilePolicy.ReadAsync(ct) is not null)
+        {
+            if (application is null) throw new HubException("unavailable", "Profile issuer unavailable", true);
+            var issued = await application.CreateAsync(caller.UserId, body.GetProperty("commandId").GetGuid(), body.GetProperty("revision").GetInt64(),
+                body.TryGetProperty("profileId", out var profile) && profile.ValueKind != JsonValueKind.Null ? profile.GetGuid() : null,
+                body.TryGetProperty("maxUses", out var count) ? count.GetInt32() : null,
+                body.TryGetProperty("expiresInMinutes", out var lifetime) ? lifetime.GetInt32() : null,
+                body.TryGetProperty("note", out var memo) ? memo.GetString() ?? "" : "",
+                token => host.AuthorizeAsync(HttpContext, CommandRisk.Configuration, token), ct);
+            return (object)new { result = issued.Result, oneTimeLink = issued.Token is null ? null : Request.PathBase + "/AccountHub/invite#token=" + issued.Token };
+        }
         var hasGroup=body.TryGetProperty("groupId",out var g);
         var group=hasGroup&&g.ValueKind==JsonValueKind.String?g.GetString():null;
         if(!hasGroup)group=(await HttpContext.RequestServices.GetRequiredService<InviteDefaultsService>().ReadAsync(ct)).DefaultGroupId?.ToString("D");
@@ -35,29 +55,24 @@ public sealed class InviteOnboardingController(InviteOnboardingService invites, 
             policy = template.PolicyJson;
             _ = ManagedPolicy.Apply(new MediaBrowser.Model.Users.UserPolicy(), JsonSerializer.Deserialize<JsonElement>(policy));
         }
-        string? discordId = null; var copyLink = true;
-        if (body.TryGetProperty("delivery", out var delivery))
-        {
-            copyLink = !delivery.TryGetProperty("copyLink", out var copy) || copy.ValueKind == JsonValueKind.True;
-            if (delivery.TryGetProperty("discordDm", out var dm) && dm.ValueKind == JsonValueKind.True)
-            {
-                discordId = delivery.GetProperty("discordUserId").GetString();
-                var health = await bridge.CallAsync("health", new { }, ct);
-                if (health is not { } h || !h.GetProperty("ok").GetBoolean() || !h.GetProperty("data").GetProperty("connected").GetBoolean()) throw new HubException("delivery_unavailable", "Discord Bridge is not connected");
-            }
-        }
-        return await invites.CreateAsync(caller.UserId, body.GetProperty("commandId").GetGuid(), body.GetProperty("revision").GetInt64(), new InviteRequest(
+        return (object)await invites.CreateAsync(caller.UserId, body.GetProperty("commandId").GetGuid(), body.GetProperty("revision").GetInt64(), new InviteRequest(
             body.TryGetProperty("expiresInMinutes", out var expiry) ? expiry.GetInt32() : 10080,
             body.TryGetProperty("maxUses", out var uses) ? uses.GetInt32() : 1,
-            body.TryGetProperty("note", out var note) ? note.GetString() ?? "" : "", group, policy, discordId, copyLink), token => host.AuthorizeAsync(HttpContext, CommandRisk.Configuration, token), ct);
+            body.TryGetProperty("note", out var note) ? note.GetString() ?? "" : "", group, policy), token => host.AuthorizeAsync(HttpContext, CommandRisk.Configuration, token), ct);
     });
     [Authorize(Policy = Policies.RequiresElevation), HttpPost("api/v1/invites/{id:guid}/{operation}")]
     public Task<IActionResult> Change(Guid id, string operation, JsonElement body, CancellationToken ct) => Run(async () =>
     {
         var caller = await host.RequireAdministratorAsync(HttpContext, ct);
+        if (operation == "edit")
+            return (object)await invites.EditAsync(caller.UserId, body.GetProperty("commandId").GetGuid(), body.GetProperty("revision").GetInt64(), id,
+                new(body.GetProperty("note").GetString()!, body.GetProperty("maxUses").GetInt32(), body.GetProperty("expiresAt").GetInt64()),
+                token => host.AuthorizeAsync(HttpContext, CommandRisk.Configuration, token), ct);
+        var reason = operation == "deny" && body.TryGetProperty("reason", out var value) ? value.GetString() : null;
+        var snapshot = body.TryGetProperty("approvalSnapshot", out var reviewed) ? reviewed.GetString() : null;
         var result = await invites.ChangeAsync(caller.UserId, body.GetProperty("commandId").GetGuid(), body.GetProperty("revision").GetInt64(), id, operation,
-            token => host.AuthorizeAsync(HttpContext, operation is "revoke" or "expire" ? CommandRisk.Destructive : CommandRisk.Configuration, token), ct);
-        var link = result.Token is null ? null : Request.PathBase + "/AccountHub/invite#token=" + result.Token;
+            token => host.AuthorizeAsync(HttpContext, operation is "revoke" or "expire" or "archive" ? CommandRisk.Destructive : CommandRisk.Configuration, token), ct, reason, snapshot);
+        var link = operation == "approve" || result.Token is null ? null : Request.PathBase + "/AccountHub/invite#token=" + result.Token;
         return new { result = result.Result, oneTimeLink = link };
     });
     [Authorize(Policy = Policies.RequiresElevation), HttpPost("api/v1/invite-reservations/{id:guid}/reconcile")]
@@ -70,17 +85,37 @@ public sealed class InviteOnboardingController(InviteOnboardingService invites, 
     });
     [AllowAnonymous, HttpPost("public/v1/invites/lookup")]
     public Task<IActionResult> Lookup(JsonElement body, CancellationToken ct) => Run(async () => { var raw = PublicToken(body); return await invites.LookupAsync(raw, ct, body.TryGetProperty("claimId", out var claim) ? claim.GetGuid() : null); });
+    [AllowAnonymous, HttpPost("public/v1/invites/discord")]
+    public Task<IActionResult> DiscordProof(JsonElement body, CancellationToken ct) => Run(async () =>
+    {
+        var raw = PublicToken(body);
+        if (admission is null) throw new HubException("unavailable", "Verification unavailable", true);
+        return await admission.PrepareAsync(raw, body.GetProperty("claimId").GetGuid(), ct);
+    });
+    [AllowAnonymous, HttpPost("public/v1/invites/discord-status")]
+    public Task<IActionResult> DiscordStatus(JsonElement body, CancellationToken ct) => Run(async () =>
+    {
+        var raw = PublicToken(body);
+        if (admission is null) throw new HubException("unavailable", "Verification unavailable", true);
+        return await admission.StatusAsync(raw, body.GetProperty("claimId").GetGuid(), ct);
+    });
     [AllowAnonymous, HttpPost("public/v1/invites/redeem"), HttpPost("public/v1/invites/resume")]
     public Task<IActionResult> Redeem(JsonElement body, CancellationToken ct) => Run(async () =>
     {
         var raw = PublicToken(body);
-        ownership.RequireHub();
-        return await ownership.RunAsync(false, async () =>
+        var claim = body.GetProperty("claimId").GetGuid();
+        var username = body.GetProperty("username").GetString();
+        var password = body.GetProperty("password").GetString();
+        if (claim == Guid.Empty || username is null || password is not { Length: > 0 and <= 1024 })
+            throw new HubException("invalid_request", "Invalid invitation signup");
+        InviteOnboardingService.ValidateUsername(username);
+        var resume = Request.Path.Value?.EndsWith("/resume", StringComparison.Ordinal) == true;
+        return await creationQueue.RunHubAsync(async () =>
         {
-        if (!await host.LocalPasswordFlowsAllowedAsync(ct)) throw new SecurityFailure("password_login_disabled", 403);
-        return Request.Path.Value?.EndsWith("/resume", StringComparison.Ordinal) == true
-            ? await invites.ResumeAsync(raw, body.GetProperty("claimId").GetGuid(), body.GetProperty("username").GetString()!, body.GetProperty("password").GetString()!, ct)
-            : await invites.RedeemAsync(raw, body.GetProperty("claimId").GetGuid(), body.GetProperty("username").GetString()!, body.GetProperty("password").GetString()!, ct);
+            if (!await host.LocalPasswordFlowsAllowedAsync(ct)) throw new SecurityFailure("password_login_disabled", 403);
+            return resume
+                ? await invites.ResumeAsync(raw, claim, username, password, ct)
+                : await invites.RedeemAsync(raw, claim, username, password, ct);
         }, ct);
     });
     private string PublicToken(JsonElement body)
@@ -93,7 +128,7 @@ public sealed class InviteOnboardingController(InviteOnboardingService invites, 
     [AllowAnonymous, HttpGet("invite-assets/{file}")]
     public IActionResult Asset(string file)
     {
-        if (file is not ("invite-public.js" or "invite-admin.js")) return NotFound();
+        if (file is not ("invite-public.js" or "invite-admin.js" or "invite-policy.mjs" or "invite-personal.mjs")) return NotFound();
         var stream = GetType().Assembly.GetManifestResourceStream("AccountHub.Web." + file);
         return stream is null ? NotFound() : File(stream, "text/javascript");
     }

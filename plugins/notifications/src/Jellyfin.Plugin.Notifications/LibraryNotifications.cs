@@ -11,7 +11,7 @@ namespace Jellyfin.Plugin.Notifications;
 
 public sealed class LibraryNotifications(IServiceProvider services, LibraryNoticeStore store) : ILibraryNoticeHost
 {
-    public bool Ready => services.GetRequiredService<NotificationStore>().Ready;
+    public bool Ready => services.GetRequiredService<NotificationStore>().Healthy();
     public bool CaptureLocally => store.Settings().Enabled || services.GetKeyedService<Func<bool>>(DiscordBridgeClient.LibraryCaptureKey)?.Invoke() == true;
     public bool IncludeAudience => store.Settings().Enabled;
     public bool DirectDiscord => false;
@@ -55,10 +55,18 @@ public sealed class NotificationLibraryWorker(IServiceProvider services, ILogger
 {
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
-        try {
-            using var worker = new LibraryNoticeWorker(services,services.GetRequiredService<LibraryNotifications>(),logging.CreateLogger<LibraryNoticeWorker>());
-            await worker.StartAsync(ct); try { if(worker.ExecuteTask is { } task) await task; } finally { await worker.StopAsync(CancellationToken.None); }
-        } catch(OperationCanceledException) when(ct.IsCancellationRequested) { }
-        catch { logging.CreateLogger<NotificationLibraryWorker>().LogWarning("Library notifications unavailable; restore original storage. No state was reset."); }
+        var failures = 0;
+        while (!ct.IsCancellationRequested)
+        {
+            try {
+                using var worker = new LibraryNoticeWorker(services,services.GetRequiredService<LibraryNotifications>(),logging.CreateLogger<LibraryNoticeWorker>(),Registrator.LibraryStoreKey);
+                await worker.StartAsync(ct); try { if(worker.ExecuteTask is { } task) await task; } finally { await worker.StopAsync(CancellationToken.None); }
+            } catch(OperationCanceledException) when(ct.IsCancellationRequested) { break; }
+            catch { logging.CreateLogger<NotificationLibraryWorker>().LogWarning("Library notifications unavailable; restore original storage. No state was reset."); }
+            if (ct.IsCancellationRequested) break;
+            failures = Math.Min(failures + 1, 7);
+            try { await Task.Delay(TimeSpan.FromSeconds(Math.Min(60, 1 << (failures - 1))) + TimeSpan.FromMilliseconds(Random.Shared.Next(100, 500)), ct); }
+            catch(OperationCanceledException) when(ct.IsCancellationRequested) { break; }
+        }
     }
 }

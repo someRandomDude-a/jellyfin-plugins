@@ -16,6 +16,11 @@ public sealed class PartyStore(TimeProvider clock)
     private readonly Dictionary<string, Invite> _invites = [];
     private readonly Dictionary<string, Guest> _guests = [];
     private readonly Dictionary<string, (DateTimeOffset Start, int Count)> _attempts = [];
+    private TaskCompletionSource _partyOpened = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal PartyChange PublicChanges { get; } = new();
+    internal PartyChange AllChanges { get; } = new();
+    private readonly Dictionary<string, int> _watchingSessions = new(StringComparer.OrdinalIgnoreCase);
+    private int _watchers;
     // Raised after revocation, under Gate. GuestMedia owns the one stream for this party.
     internal event Action<Guid>? GuestAccessEnded;
     internal event Action<Party, Guest>? GuestJoined;
@@ -25,20 +30,56 @@ public sealed class PartyStore(TimeProvider clock)
         try { DomainEvent?.Invoke(new(type, party.Id, party.Owner, party.Members.Values.Distinct().ToArray(), guest, reason)); }
         catch { /* Optional federation must never affect authoritative party state. */ }
     }
+
+    internal void Changed(Party party, bool discovery = true)
+    {
+        party.Changes.Signal();
+        party.OwnerChanges.Signal();
+        if (!discovery) return;
+        AllChanges.Signal();
+        if (party.Mode == GroupMode.Public) PublicChanges.Signal();
+    }
+
+    internal void StartWatching(string session)
+    {
+        var count = _watchingSessions.GetValueOrDefault(session);
+        if (count >= 4 || _watchers >= 256) throw new PartyException(429, "Watch party updates are busy.");
+        _watchingSessions[session] = count + 1;
+        _watchers++;
+    }
+
+    internal void StopWatching(string session)
+    {
+        if (_watchingSessions[session] == 1) _watchingSessions.Remove(session);
+        else _watchingSessions[session]--;
+        _watchers--;
+    }
     public DateTimeOffset Now => clock.GetUtcNow();
     public static string Secret() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private static string Digest(string secret) => Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(secret)));
 
-    public Party Create(Guid id, Guid owner, string session, GroupMode mode, int capacity)
+    internal Task WaitForPartyAsync(CancellationToken ct)
+    {
+        lock (Gate) return Parties.Count == 0 ? _partyOpened.Task.WaitAsync(ct) : Task.CompletedTask;
+    }
+
+    public Party Create(Guid id, Guid owner, string session, GroupMode mode, int capacity, string? name = null)
     {
         string code;
         const string alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
         do { code = new string(Enumerable.Range(0, 8).Select(_ => alphabet[RandomNumberGenerator.GetInt32(alphabet.Length)]).ToArray()); }
         while (Parties.Values.Any(p => p.Code == code));
-        var party = new Party(id, owner, session, mode, code, capacity);
+        var party = new Party(id, owner, session, mode, code, capacity) { Name = name, CreatedAt = Now };
         party.Members.Add(session, owner);
         Parties.Add(id, party);
+        if (Parties.Count == 1)
+        {
+            var previous = _partyOpened;
+            _partyOpened = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            previous.SetResult();
+        }
         NotifyDomain(party, "party.created");
+        Changed(party);
         return party;
     }
 
@@ -80,6 +121,7 @@ public sealed class PartyStore(TimeProvider clock)
         var invite = new Invite(Guid.NewGuid(), party.Id, guests, uses, expiry);
         _invites.Add(Digest(token), invite);
         NotifyDomain(party, "party.invite.created");
+        party.OwnerChanges.Signal();
         return (token, invite);
     }
 
@@ -93,17 +135,22 @@ public sealed class PartyStore(TimeProvider clock)
         return invite;
     }
 
-    public string RedeemGuest(string token, string? existing, Configuration config)
+    public string RedeemGuest(string token, string? existing, Configuration config, Func<Party, bool>? canShare = null)
     {
         Sweep(config);
         if (token is null || token.Length != 64) throw new PartyException(404, "Invalid or expired invitation.");
         var prior = ExistingGuest(token, existing);
         if (prior is not null)
-        { prior.LastSeen = Now; return existing!; }
+        {
+            if (canShare?.Invoke(Require(prior.PartyId)) == false) throw new PartyException(403, "Guest access is unavailable.");
+            prior.LastSeen = Now;
+            return existing!;
+        }
         var invite = ValidateInvite(token, config);
         var party = Require(invite.PartyId);
         if (!party.Policy.AllowJoins) throw new PartyException(403, "This party is not accepting new viewers.");
-        if (!invite.AllowGuests || !party.Policy.AllowGuests || !config.CanInviteGuests(party.Owner)) throw new PartyException(403, "Guest access is not permitted.");
+        if (!invite.AllowGuests || !party.Policy.AllowGuests || !config.CanInviteGuests(party.Owner) || canShare?.Invoke(party) == false)
+            throw new PartyException(403, "Guest access is not permitted.");
         CheckSeat(party, null, config);
         var secret = Secret();
         // A browser gets one party-scoped lease; switching must not strand its old seat.
@@ -116,20 +163,22 @@ public sealed class PartyStore(TimeProvider clock)
         {
             if (Parties.TryGetValue(replaced.PartyId, out var previous)) NotifyDomain(previous, "party.guest.left", replaced.Name, "switched_party");
             StopIfNoGuests(replaced.PartyId);
+            if (previous is not null) Changed(previous);
         }
         GuestJoined?.Invoke(party, guest);
         NotifyDomain(party, "party.guest.joined", guest.Name);
+        Changed(party);
         return secret;
     }
 
     // Invitation landing preflight only: no use/seat is consumed and no lease heartbeat is sent.
-    public bool GuestAdmissionAllowed(string token, string? existing, Configuration config)
+    public bool GuestAdmissionAllowed(string token, string? existing, Configuration config, Func<Party, bool>? canShare = null)
     {
         Sweep(config);
         var prior = token?.Length == 64 ? ExistingGuest(token, existing) : null;
         var invite = prior is null ? ValidateInvite(token!, config) : _invites[Digest(token!)];
         var party = Require(invite.PartyId);
-        return invite.AllowGuests && party.Policy.AllowGuests && config.CanInviteGuests(party.Owner)
+        return invite.AllowGuests && party.Policy.AllowGuests && config.CanInviteGuests(party.Owner) && canShare?.Invoke(party) != false
             && (prior is not null || (party.Policy.AllowJoins && party.Members.Count + GuestCount(party.Id) < Math.Min(party.Capacity, config.MaxViewers)));
     }
     private Guest? ExistingGuest(string token, string? credential)
@@ -160,19 +209,29 @@ public sealed class PartyStore(TimeProvider clock)
     public void Revoke(Party party, Guid inviteId)
     {
         var exists = _invites.Values.Any(i => i.PartyId == party.Id && i.Id == inviteId);
-        foreach (var guest in _guests.Values.Where(g => g.PartyId == party.Id && g.InviteId == inviteId).ToArray())
+        var guests = _guests.Where(x => x.Value.PartyId == party.Id && x.Value.InviteId == inviteId).ToArray();
+        foreach (var (_, guest) in guests)
             NotifyDomain(party, "party.guest.revoked", guest.Name, "invite_revoked");
         foreach (var key in _invites.Where(x => x.Value.PartyId == party.Id && x.Value.Id == inviteId).Select(x => x.Key).ToArray()) _invites.Remove(key);
-        foreach (var key in _guests.Where(x => x.Value.InviteId == inviteId && x.Value.PartyId == party.Id).Select(x => x.Key).ToArray()) _guests.Remove(key);
+        foreach (var (key, _) in guests) _guests.Remove(key);
         StopIfNoGuests(party.Id);
-        if (exists) NotifyDomain(party, "party.invite.revoked");
+        if (exists)
+        {
+            NotifyDomain(party, "party.invite.revoked");
+            if (guests.Length > 0) Changed(party);
+            else party.OwnerChanges.Signal();
+        }
     }
 
     public void LeaveGuest(string secret)
     {
         if (_guests.Remove(Digest(secret), out var guest))
         {
-            if (Parties.TryGetValue(guest.PartyId, out var party)) NotifyDomain(party, "party.guest.left", guest.Name, "left");
+            if (Parties.TryGetValue(guest.PartyId, out var party))
+            {
+                NotifyDomain(party, "party.guest.left", guest.Name, "left");
+                Changed(party);
+            }
             StopIfNoGuests(guest.PartyId);
         }
     }
@@ -187,7 +246,9 @@ public sealed class PartyStore(TimeProvider clock)
         foreach (var party in Parties.Values.ToArray())
         {
             party.ReadOnlySessions.Remove(session);
-            if (party.Members.Remove(session) && party.Members.Count == 0) Close(party.Id);
+            if (!party.Members.Remove(session)) continue;
+            if (party.Members.Count == 0) Close(party.Id);
+            else Changed(party);
         }
     }
     public void Close(Guid id)
@@ -196,6 +257,7 @@ public sealed class PartyStore(TimeProvider clock)
         {
             foreach (var guest in Guests(id)) NotifyDomain(party, "party.guest.left", guest.Name, "party_ended");
             NotifyDomain(party, "party.ended", reason: "closed");
+            Changed(party);
         }
         Parties.Remove(id);
         foreach (var key in _guests.Where(x => x.Value.PartyId == id).Select(x => x.Key).ToArray()) _guests.Remove(key);
@@ -214,7 +276,11 @@ public sealed class PartyStore(TimeProvider clock)
         foreach (var pair in expired)
         {
             _guests.Remove(pair.Key);
-            if (Parties.TryGetValue(pair.Value.PartyId, out var party)) NotifyDomain(party, "party.guest.left", pair.Value.Name, "lease_ended");
+            if (Parties.TryGetValue(pair.Value.PartyId, out var party))
+            {
+                NotifyDomain(party, "party.guest.left", pair.Value.Name, "lease_ended");
+                Changed(party);
+            }
         }
         foreach (var id in expired.Select(x => x.Value.PartyId).Distinct()) StopIfNoGuests(id);
         foreach (var pair in _invites.Where(x => x.Value.ExpiresAt <= Now).ToArray())
@@ -225,6 +291,12 @@ public sealed class PartyStore(TimeProvider clock)
 
 public sealed class Party(Guid id, Guid owner, string hostSession, GroupMode mode, string code, int capacity)
 {
+    internal const int MaxNameLength = 200;
+    public string? Name { get; init; }
+    public DateTimeOffset CreatedAt { get; init; }
+    internal PartyChange Changes { get; } = new();
+    internal PartyChange OwnerChanges { get; } = new();
+    internal NativePartyPlaybackAnchor? PlaybackAnchor { get; set; }
     internal long LastGuestNumber { get; set; }
     internal bool StartPublished { get; set; }
     public Guid Id { get; } = id;
@@ -243,6 +315,18 @@ public sealed class Party(Guid id, Guid owner, string hostSession, GroupMode mod
     public PartyAccount Account(Guid user) => Accounts.TryGetValue(user, out var account) ? account : Accounts[user] = new(user);
     public bool CanControl(Guid user) => user == Owner || (Policy.ParticipantsControlPlayback && Account(user).ControlPlayback);
     public bool CanEditQueue(Guid user) => user == Owner || (CanControl(user) && Policy.ParticipantsEditQueue && Account(user).EditQueue);
+}
+internal sealed class PartyChange
+{
+    private TaskCompletionSource? next;
+    internal Guid Revision { get; private set; } = Guid.NewGuid();
+    internal Task Wait => (next ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+    internal void Signal()
+    {
+        Revision = Guid.NewGuid();
+        next?.SetResult();
+        next = null;
+    }
 }
 public sealed record PartyPolicy(bool AllowJoins = true, bool AllowGuests = true, bool ParticipantsControlPlayback = true,
     bool ParticipantsEditQueue = true);

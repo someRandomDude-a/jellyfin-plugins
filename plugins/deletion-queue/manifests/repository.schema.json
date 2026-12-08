@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "Deletion queue Jellyfin repository manifest",
+  "title": "Deletion Requests Jellyfin repository manifest (retained Queue identity)",
   "type": "array",
   "minItems": 1,
   "maxItems": 1,
@@ -10,7 +10,7 @@
     "required": ["guid", "name", "description", "overview", "owner", "category", "versions"],
     "properties": {
       "guid": { "const": "3de88ba1-6d5c-49f5-854b-65a72f473f21" },
-      "name": { "const": "Deletion queue" },
+      "name": { "enum": ["Deletion Requests", "Deletion queue"] },
       "description": { "type": "string", "minLength": 1 },
       "overview": { "type": "string", "minLength": 1 },
       "owner": { "type": "string", "minLength": 1 },

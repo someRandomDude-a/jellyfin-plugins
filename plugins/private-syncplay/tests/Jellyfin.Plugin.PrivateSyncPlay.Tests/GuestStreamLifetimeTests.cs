@@ -24,7 +24,7 @@ public sealed class GuestStreamLifetimeTests : IDisposable
         _store = new PartyStore(_clock);
         var paths = new Mock<IApplicationPaths>(); paths.SetupGet(p => p.CachePath).Returns(_root);
         _media = new GuestMedia(_store, Mock.Of<ISessionManager>(), Mock.Of<ILibraryManager>(), Mock.Of<IMediaEncoder>(), paths.Object,
-            Mock.Of<IUserManager>(), new GuestEncoding(null!, Mock.Of<IConfigurationManager>(), Mock.Of<IMediaSourceManager>()), () => _config);
+            Mock.Of<IUserManager>(), new GuestEncoding(null!, Mock.Of<IConfigurationManager>(), Mock.Of<IMediaSourceManager>()), _ => null, () => _config);
     }
 
     private (Party Party, string Guest, Invite Invite) Admit()

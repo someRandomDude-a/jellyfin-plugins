@@ -10,6 +10,14 @@ namespace AccountHub.Security;
 public sealed class SecurityController(ISecurityHubHost host, ISecurityCompatibility compatibility,
     SecurityClient client, CommandAuthorization authorization) : ControllerBase
 {
+    [HttpGet("verification")]
+    public Task<IActionResult> Verification([FromQuery] CommandRisk risk, CancellationToken ct) => Run(async () =>
+    {
+        var caller = await host.RequireAdministratorAsync(HttpContext, ct);
+        var (settings, _) = await host.ReadSettingsAsync(ct);
+        return new { required = await authorization.ProofRequiredAsync(caller, settings, risk, ct) };
+    });
+
     [HttpGet("status")]
     public Task<IActionResult> Status(CancellationToken ct) => Run(async () =>
     {

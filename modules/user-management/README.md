@@ -23,8 +23,8 @@ editors, controllers or public routes to work around authorization failures.
 
 ## References and license
 
-- [Account workflows](../../docs/account-management.md)
-- [Existing-session recovery](../../docs/security-recovery-integration.md)
-- [Storage recovery](../../docs/plugin-storage-recovery.md) · [Testing](../../docs/testing.md)
-- [Current evidence](../../docs/review-status.md)
+- [Account workflows](../../docs/main/account-management.md)
+- [Existing-session recovery](../../docs/main/security-recovery-integration.md)
+- [Storage recovery](../../docs/main/plugin-storage-recovery.md) · [Testing](../../docs/dev/testing.md)
+- [Current evidence](../../docs/dev/review-status.md)
 - MIT; relicensed by the code owner on 2026-10-23. See [LICENSE](LICENSE).

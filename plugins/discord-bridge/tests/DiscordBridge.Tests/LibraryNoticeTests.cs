@@ -63,14 +63,36 @@ public sealed class LibraryNoticeTests : IDisposable
         Assert.Throws<ArgumentException>(() => store.Prepare(Guid.NewGuid(), notice));
     }
     [Fact]
+    public async Task CommittedIntakeWakesIdleWorkerButDoesNotBypassPacingForDueJobs()
+    {
+        var store = new LibraryNoticeStore(Database);
+        using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var idle = store.WaitForWorkAsync(shutdown.Token);
+        Assert.False(idle.IsCompleted);
+
+        var notice = Notice();
+        Assert.True(store.Capture(notice.ItemId, notice.Kind, Now, notice));
+        await idle;
+        Assert.Equal(notice.Id, Assert.Single(store.Due(Now)).Id);
+
+        // A disconnected gateway leaves the first job due while new items arrive.
+        var next = Notice();
+        Assert.True(store.Capture(next.ItemId, next.Kind, Now, next));
+        var paced = store.WaitForWorkAsync(shutdown.Token);
+        Assert.False(paced.IsCompleted);
+        await shutdown.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => paced);
+    }
+    [Fact]
     public void InterruptedAndFailedDiscordSendsAreNeverAutomaticallyReplayed()
     {
         var store = new LibraryNoticeStore(Database); var notice = Notice(); store.Capture(notice.ItemId, notice.Kind, Now, notice);
-        store.InboxDone(notice.Id); store.DiscordClaim(notice.Id);
+        store.InboxDone(notice.Id); Assert.True(store.TryDiscordClaim(notice.Id)); Assert.False(store.TryDiscordClaim(notice.Id));
         var restarted = new LibraryNoticeStore(Database); Assert.Empty(restarted.Due(Now.AddDays(1)));
         var health = JsonSerializer.SerializeToElement(restarted.Health()); Assert.Equal(1, health.GetProperty("uncertainDiscord").GetInt64());
         var second = Notice(); restarted.Capture(second.ItemId, second.Kind, Now, second);
-        restarted.InboxDone(second.Id); restarted.DiscordUncertain(second.Id);
+        restarted.InboxDone(second.Id); Assert.True(restarted.TryDiscordClaim(second.Id)); restarted.DiscordUncertain(second.Id);
+        Assert.False(restarted.TryDiscordClaim(second.Id));
         Assert.Empty(restarted.Due(Now.AddDays(1)));
     }
     [Fact]

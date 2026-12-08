@@ -125,13 +125,14 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
             // Authenticate with a read-only connection before opening any existing database for writes.
             using (var verification = Open(readOnly: true)) { _ = Load(verification); }
             using var connection = Open();
-            using var transaction = connection.BeginTransaction(deferred: false);
+            using var transaction = BeginWrite(connection);
             var loaded = Load(connection, transaction);
             if (loaded.Commands.Contains(commandId)) throw new QueueException("CommandReplay");
             var before = FingerprintWithoutHeartbeat(loaded.State);
             var previousSchema = loaded.State.Schema;
             var result = command(loaded.State);
-            if (loaded.State.Schema is not (1 or 2) || previousSchema == 2 && loaded.State.Schema != 2)
+            ValidateArrSettings(loaded.State);
+            if (loaded.State.Schema is not (1 or 2 or 3) || loaded.State.Schema < previousSchema || loaded.State.Schema > previousSchema + 1)
                 throw new QueueException("InvalidSchemaTransition");
             var next = loaded.Sequence + 1;
             var nonce = RandomNumberGenerator.GetBytes(12);
@@ -170,6 +171,17 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
             if (loaded.Bytes + ciphertext.Length >= RotationBytes || loaded.Records + 1 >= RotationRecords)
                 Rotate();
             return result;
+        }
+    }
+
+    private static SqliteTransaction BeginWrite(SqliteConnection connection)
+    {
+        try { return connection.BeginTransaction(deferred: false); }
+        catch (SqliteException error) when (error.SqliteErrorCode is 5 or 6) // SQLITE_BUSY or SQLITE_LOCKED
+        {
+            // No command has run. After acquiring the transaction, a failure
+            // around commit or seal must still follow the integrity path.
+            throw new QueueException("QueueBusy");
         }
     }
 
@@ -237,7 +249,7 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
                     finally { CryptographicOperations.ZeroMemory(clear); }
                     state = checkpoint.State;
                     commands = checkpoint.Commands.ToHashSet();
-                    if (state.Schema is not (1 or 2) || commands.Count != sequence || commands.Contains(Guid.Empty) ||
+                    if (state.Schema is not (1 or 2 or 3) || commands.Count != sequence || commands.Contains(Guid.Empty) ||
                         checkpoint.History.Length != Math.Min(sequence, 200) ||
                         checkpoint.History.Where((entry, index) => entry.Sequence != sequence - checkpoint.History.Length + index + 1 || !commands.Contains(entry.CommandId)).Any() || row.Read())
                         throw new IntegrityException("Invalid checkpoint context.");
@@ -276,7 +288,7 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
                 if (evt.HeartbeatOnly) state.LastHeartbeat = evt.Heartbeat;
                 else
                 {
-                    if (evt.State!.Schema is not (1 or 2) || state.Schema == 2 && evt.State.Schema == 1)
+                    if (evt.State!.Schema is not (1 or 2 or 3) || evt.State.Schema < state.Schema || evt.State.Schema > state.Schema + 1)
                         throw new IntegrityException("Invalid or downgraded journal context.");
                     state = evt.State;
                 }
@@ -290,10 +302,30 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
             if (head.Sequence != sequence || head.Digest != digest ||
                 !CryptographicOperations.FixedTimeEquals(Convert.FromHexString(head.Mac), HeadMac(sequence, digest)))
                 throw new IntegrityException("Head mismatch: possible truncation, rollback or interrupted commit. No repair performed.");
+            ValidateArrSettings(state);
             return new Loaded(state, sequence, digest, history.TakeLast(200).ToArray(), commands, bytes, records);
         }
         catch (Exception e) when (e is not IntegrityException)
         { throw new IntegrityException("Journal authentication failed; original state preserved."); }
+    }
+
+    private static void ValidateArrSettings(QueueState state)
+    {
+        if (state.Arr is null) throw new QueueException("InvalidArrConnection");
+        _ = state.Arr.Get(ArrSource.Radarr);
+        _ = state.Arr.Get(ArrSource.Sonarr);
+        if (state.RequestWorkflows is not null) DeletionQueue.Core.Workflows.WorkflowGraphRules.Validate(state.RequestWorkflows);
+        foreach (var proposal in state.Proposals)
+        {
+            if (proposal.HistoricalMediaReviewVersion is { } review &&
+                (review != 1 || state.Schema < 3 || proposal.Target.ArrTarget is not null || proposal.Target.RequestOnly ||
+                 proposal.Claim is not null || proposal.FilesDeletedAt is not null))
+                throw new QueueException("InvalidHistoricalMediaReview");
+            DeletionQueue.Core.Workflows.RequestWorkflowRules.Validate(proposal);
+            if (proposal.Target.ArrTarget is { } target) ArrRemovalRules.Validate(target);
+            ArrExecutionRules.Validate(proposal);
+        }
+        AutomaticSubmissionReviewRules.Validate(state);
     }
 
     private byte[] CheckpointAad(long sequence, string digest) =>

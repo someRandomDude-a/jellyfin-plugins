@@ -13,6 +13,28 @@ public sealed class BridgeStoreTests : IDisposable
         first.Save(new Configuration(), 0, null, false);
         var next = new BridgeStore(directory); Assert.Equal(1, next.Read().Revision); Assert.Null(next.Read().Token);
     }
+
+    [Fact]
+    public async Task RuntimeWakesOnlyForCommittedSettingsAndCannotMissAMidSetupSave()
+    {
+        var store = new BridgeStore(directory);
+        var (original, changed) = store.ReadForRuntime();
+        Assert.False(original.Settings.Enabled);
+        Assert.Throws<InvalidOperationException>(() => store.Save(new Configuration(), 1, null, false));
+        Assert.True(store.Claim("1234567890"));
+        Assert.False(changed.IsCompleted);
+
+        store.Save(new Configuration { Enabled = true, GuildId = "1234567890" }, original.Revision, null, false);
+        await changed.WaitAsync(TimeSpan.FromSeconds(5));
+        var (enabled, next) = store.ReadForRuntime();
+        Assert.True(enabled.Settings.Enabled);
+        Assert.Equal(1, enabled.Revision);
+        Assert.False(next.IsCompleted);
+
+        store.Save(new Configuration(), enabled.Revision, null, false);
+        await next.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(store.ReadForRuntime().Snapshot.Settings.Enabled);
+    }
     [Fact]
     public void MissingDatabaseDoesNotResetSettingsOrInteractionHistoryEvenWithoutBotKeys()
     {

@@ -1,13 +1,11 @@
 <!doctype html><html><head><title>Private SyncPlay</title></head><body>
 <div id="privateSyncPlaySettings" data-suite-plugin="private-syncplay" data-role="page" class="page type-interior pluginConfigurationPage privateSyncPlaySettings suiteAdmin">
-<div data-role="content"><div class="content-primary"><div class="readOnlyContent">
-<h2 class="sectionTitle">Private SyncPlay</h2>
-<p id="pspVersion" class="fieldDescription" role="status">Loading version…</p>
-<p data-help-for="#EnableGuestInvites">Guests do not need a Jellyfin account. Use HTTPS for guest viewing. All guest limits are enforced by the server.</p>
-<p id="pspDependencyStatus" class="fieldDescription" role="status">Native parties and invitations work independently. Checking optional integrations…</p>
+<div data-role="content"><div class="content-primary">
+<h1 class="sectionTitle">Private SyncPlay</h1>
+<div class="readOnlyContent" data-suite-settings>
 <p><a is="emby-linkbutton" class="emby-button raised" href="#/configurationpage?name=privateSyncPlayPlayer">Guest player designer</a></p>
 <form id="pspForm"><p class="fieldDescription" role="status">Loading settings…</p></form>
-</div></div></div>
+</div><section data-suite-local-diagnostics hidden></section></div></div>
 <script type="text/javascript">
 (function () {
     'use strict';
@@ -15,7 +13,7 @@
     var page = document.querySelector('#privateSyncPlaySettings'), form = page.querySelector('#pspForm');
     // Reveal filtered invalid rows before asking the browser to focus their validation message.
     form.noValidate = true;
-    var config, rows = [], feedback, UI, loading, editor, saving = false, dirty = false, loadStage;
+    var config, rows = [], feedback, UI, loading, editor, save, saving = false, dirty = false;
     var search, selectAll, selectionStatus, bulkToggle, bulkPanel, bulkApply, bulkReset, clearSelection, undoButton, resetAll, discardButton;
     var bulkFields = [], undo, discardUnlisted = false;
     var columns = [
@@ -24,12 +22,13 @@
         { key:'CreatePrivate', label:'Create private groups', choices:['Inherit','Allow','Deny'] },
         { key:'GuestInvites', label:'Guest invitations', choices:['Inherit','Allow','Deny'] }
     ];
-    var bools = { EnablePrivateGroups:'Enable private groups', AllowPublicGroups:'Allow public groups',
+    var bools = { EnablePrivateGroups:'Enable private groups', AllowPublicGroups:'Allow public groups', AllowAdministratorPartyBrowsing:'Let administrators browse and join private parties',
         EnableGuestInvites:'Enable guest invitations', DefaultGuestPermission:'Allow guest invitations by default',
         HubIntegrationEnabled:'Enable shared publishing', PublishAudit:'Publish audit summaries', NativeNotifications:'Enable local fallback notices' };
     var helpText = {
         EnablePrivateGroups:'Allow invite-only watch parties.', AllowPublicGroups:'Allow public watch parties.',
-        EnableGuestInvites:'Server-wide switch. Guests can watch through an invitation without a Jellyfin account. Use HTTPS.',
+        AllowAdministratorPartyBrowsing:'Show administrators all parties and let them join without a code. Party admission and library access still apply.',
+        EnableGuestInvites:'Guests can watch through an HTTPS invitation without a Jellyfin account. Turning this off disconnects current guests.',
         DefaultGuestPermission:'Allow users to invite guests unless a user override denies it.',
         HubIntegrationEnabled:'Publish events to the shared Notifications inbox and optional Account Hub integrations.',
         PublishAudit:'Send redacted watch-party audit summaries to Account Hub when available.',
@@ -54,10 +53,12 @@
         };
         return button;
     }
-    function markDirty(manual) {
+    function markDirty(manual, checkPermissions = true) {
         dirty = true; if (manual) undo = null;
-        updateSelection(); validateDefaults();
-        UI.message(feedback, 'Unsaved changes. Select Save to apply permissions to the server.');
+        save.disabled = false;
+        if (checkPermissions) { updateSelection(); validateDefaults(); }
+        else if (discardButton) discardButton.disabled = false;
+        if (feedback.textContent !== 'Unsaved changes.') UI.message(feedback, 'Unsaved changes.');
     }
     function validateDefaults() {
         var serverMode = page.querySelector('#DefaultMode');
@@ -80,14 +81,15 @@
         selectAll.disabled = visible.length === 0;
         selectAll.parentElement.querySelector('.checkboxIcon-unchecked').classList.toggle('remove', selectAll.indeterminate);
         var hiddenPicked = picked.length - visiblePicked;
-        selectionStatus.textContent = visible.length + ' of ' + rows.length + ' users shown · ' + picked.length + ' selected'
-            + (hiddenPicked ? ' (' + hiddenPicked + ' hidden by search). Bulk actions include hidden selections.' : '.');
-        bulkToggle.querySelector('span').textContent = 'Bulk edit selected (' + picked.length + ')';
-        bulkToggle.disabled = !picked.length;
+        var summary = (visible.length ? '' : 'No matching users. ') + (picked.length ? picked.length + ' selected.' : '')
+            + (hiddenPicked ? ' Includes ' + hiddenPicked + ' hidden by search.' : '');
+        if (selectionStatus.textContent !== summary) selectionStatus.textContent = summary;
+        bulkToggle.querySelector('span').textContent = 'Edit selected (' + picked.length + ')';
+        bulkToggle.hidden = bulkToggle.disabled = !picked.length;
         bulkApply.disabled = !picked.length || !bulkFields.some(function (field) { return field.enabled.checked; });
-        bulkReset.disabled = !picked.length; clearSelection.disabled = !picked.length;
+        bulkReset.disabled = !picked.length; clearSelection.hidden = clearSelection.disabled = !picked.length;
         resetAll.disabled = !rows.length && !(config.Users || []).length;
-        undoButton.disabled = !undo; discardButton.disabled = !dirty;
+        undoButton.hidden = undoButton.disabled = !undo; discardButton.disabled = !dirty;
         if (!picked.length) { bulkPanel.hidden = true; bulkToggle.setAttribute('aria-expanded','false'); }
     }
     function filterUsers() {
@@ -104,7 +106,7 @@
         remember(targets);
         targets.forEach(function (row) { columns.forEach(function (column) { row.fields[column.key].value = 'Inherit'; }); });
         markDirty(false);
-        UI.message(feedback, targets.length + ' users reset to inherited server defaults. Server settings are unchanged. Select Save to apply.');
+        UI.message(feedback, 'Select Save to apply the reset.');
     }
     function confirmAction(title, text, run) {
         var popup = UI.dialog(title);
@@ -114,17 +116,16 @@
         popup.dialog.showModal();
     }
     function userTable(users, parent) {
-        UI.element('h3', 'User overrides', parent, 'sectionTitle');
-        var overridesHelp = UI.element('p', 'Inherit follows server settings. Allow cannot enable a server-disabled capability or grant library access. Save to apply changes.', parent, 'fieldDescription'); overridesHelp.setAttribute('data-help-for','#pspUserSearch');
+        var overridesHelp = UI.element('p', 'Inherit uses server settings. Overrides cannot enable a server-disabled feature.', parent, 'fieldDescription'); overridesHelp.setAttribute('data-help-for','#pspUserSearch');
         var toolbar = UI.element('div', null, parent, 'privateSyncPlayUserToolbar');
         search = UI.field('Search users', 'search', '', toolbar, 'pspUserSearch'); search.oninput = filterUsers;
         search.onkeydown = function (event) { if (event.key === 'Enter') event.preventDefault(); };
-        bulkToggle = command('Bulk edit selected (0)', toolbar, function () {
+        bulkToggle = command('Edit selected (0)', toolbar, function () {
             bulkPanel.hidden = !bulkPanel.hidden;
             bulkToggle.setAttribute('aria-expanded',String(!bulkPanel.hidden));
         });
         bulkToggle.id = 'pspBulkToggle'; bulkToggle.setAttribute('aria-controls','pspBulkPanel'); bulkToggle.setAttribute('aria-expanded','false');
-        clearSelection = command('Clear selection', toolbar, function () { rows.forEach(function (row) { row.selected.checked = false; }); updateSelection(); });
+        clearSelection = command('Clear selection', toolbar, function () { rows.forEach(function (row) { row.selected.checked = false; }); search.focus(); });
         clearSelection.id = 'pspClearSelection';
         undoButton = command('Undo last permission action', toolbar, function () {
             var snapshot = undo; if (!snapshot) return;
@@ -134,7 +135,6 @@
         selectionStatus = UI.status(parent, 'pspSelectionStatus');
         bulkPanel = UI.element('section', null, parent, 'paperList verticalSection privateSyncPlayBulkPanel');
         bulkPanel.id = 'pspBulkPanel'; bulkPanel.hidden = true; bulkPanel.setAttribute('aria-label','Bulk edit selected user overrides');
-        UI.element('p', 'Check the fields to change. Unchecked fields are left as they are. All selected users, including hidden search results, are affected.', bulkPanel, 'fieldDescription');
         bulkFields = columns.map(function (column) {
             var field = UI.element('div', null, bulkPanel, 'privateSyncPlayBulkField');
             var enabled = UI.field('Change ' + column.label.toLocaleLowerCase(), 'checkbox', false, field, 'pspBulkChange' + column.key);
@@ -152,9 +152,9 @@
         }, 'primary'); bulkApply.id = 'pspBulkApply';
         bulkReset = command('Reset selected to defaults', bulkActions, function () { resetRows(selected()); }); bulkReset.id = 'pspBulkReset';
         var scroll = UI.element('div', null, parent, 'privateSyncPlayTableScroll');
-        scroll.tabIndex = 0; scroll.setAttribute('role','region'); scroll.setAttribute('aria-label','User override table (scroll horizontally on small screens)');
+        scroll.tabIndex = 0; scroll.setAttribute('role','region'); scroll.setAttribute('aria-label','User overrides');
         var table = UI.element('table', null, scroll, 'detailTable privateSyncPlayUserTable');
-        UI.element('caption', 'Per-user watch party overrides', table, 'fieldDescription');
+        UI.element('caption', 'Watch party permissions by user', table, 'privateSyncPlayVisuallyHidden');
         var head = UI.element('tr', null, UI.element('thead', null, table));
         var pick = UI.element('th', null, head, 'detailTableHeaderCell privateSyncPlaySelectCell'); pick.scope = 'col';
         selectAll = UI.field('Select all visible users', 'checkbox', false, pick, 'pspSelectAllUsers');
@@ -174,21 +174,26 @@
             columns.forEach(function (column) {
                 var value = column.key === 'DefaultMode' ? (settings.DefaultMode == null ? 'Inherit' : enumValue(settings.DefaultMode,['Public','Private']))
                     : enumValue(settings[column.key],column.choices) || 'Inherit';
-                row.fields[column.key] = UI.select(column.label + ' — ' + user.Name, column.choices, value,
-                    UI.element('td', null, row.tr, 'detailTableBodyCell'), 'pspUser' + index + column.key);
+                row.fields[column.key] = UI.select(column.label, column.choices, value,
+                     UI.element('td', null, row.tr, 'detailTableBodyCell'), 'pspUser' + index + column.key);
+                row.fields[column.key].setAttribute('aria-label', column.label + ' — ' + user.Name);
                 row.fields[column.key].onchange = function () { markDirty(true); };
             });
             var reset = UI.button('Reset', UI.element('td', null, row.tr, 'detailTableBodyCell'), function () { resetRows([row]); });
             reset.className = 'emby-button button-flat'; reset.setAttribute('aria-label','Reset overrides for ' + user.Name);
             rows.push(row);
         });
+        // Preserve native table relationships when the narrow layout stacks rows.
+        for (const [tag, role] of [['table', 'table'], ['thead', 'rowgroup'], ['tbody', 'rowgroup'], ['tr', 'row'], ['th[scope=col]', 'columnheader'], ['th[scope=row]', 'rowheader'], ['td', 'cell']]) {
+            for (const node of scroll.querySelectorAll(tag)) node.setAttribute('role', role);
+        }
         if (!rows.length) UI.element('p', 'No users are available.', parent, 'fieldDescription');
         var listed = new Set(rows.map(function (row) { return userKey(row.id); }));
         var unlisted = (config.Users || []).filter(function (entry) { return !listed.has(userKey(entry.UserId)); }).length;
-        if (unlisted) UI.element('p', unlisted + ' saved override entries are not in this user list and will be preserved. Reset all user overrides also clears those entries.', parent, 'fieldDescription');
         var footer = UI.element('div', null, parent, 'privateSyncPlayUserToolbar');
         resetAll = command('Reset all user overrides', footer, function () {
-            confirmAction('Reset all user overrides?', 'All users will inherit server defaults, including entries for users no longer listed. This may restore permissions currently denied by an override. Server settings will not change. Nothing is applied until Save.', function () {
+            confirmAction('Reset all user overrides?', 'After you save, all users will inherit server defaults. This can restore permissions you previously denied.' +
+                (unlisted ? ' Unlisted overrides will also be cleared.' : ''), function () {
                 resetRows(rows); discardUnlisted = true;
             });
         }, 'delete'); resetAll.id = 'pspResetAllUsers';
@@ -206,49 +211,74 @@
         })).catch(function (error) { window.privateSyncPlayUILoading = null; throw error; });
     }
     async function readSettings() {
-        loadStage = 'web controls'; UI = await loadUI();
-        loadStage = 'plugin configuration';
+        UI = await loadUI();
         var nextConfig = await ApiClient.getPluginConfiguration(id);
-        loadStage = 'user directory';
-        var users = await ApiClient.getUsers();
-        loadStage = 'settings editor';
-        try {
-            var version = await ApiClient.ajax({ type:'GET', url:ApiClient.getUrl('PrivateSyncPlay/Version'), dataType:'json' });
-            page.querySelector('#pspVersion').textContent = 'Private SyncPlay ' + (version.PluginVersion || version.pluginVersion)
-                + ' · Jellyfin ' + (version.ServerVersion || version.serverVersion)
-                + '. Version history and updates: Dashboard → Plugins → Catalog → Private SyncPlay. Restart Jellyfin after installing an update.';
-        } catch {
-            page.querySelector('#pspVersion').textContent = 'Version information unavailable. Check Dashboard → Plugins for installed versions and updates.';
-        }
+        // Existing overrides participate in default-mode validation, even while
+        // the section is collapsed. A fresh setup needs no user directory yet.
+        var users = (nextConfig.Users || []).length ? await ApiClient.getUsers() : null;
         config = nextConfig; form.replaceChildren(); rows = []; dirty = false; undo = null; discardUnlisted = false;
+        selectAll = discardButton = null;
         editor = UI.element('fieldset', null, form, 'privateSyncPlaySettingsEditor');
         editor.disabled = true;
-        UI.element('legend', 'Watch party settings', editor, 'privateSyncPlayVisuallyHidden');
-        Object.keys(bools).forEach(function (key) { var input = UI.field(bools[key], 'checkbox', config[key], editor, key); input.setAttribute('data-help',helpText[key]); input.onchange = function () { markDirty(false); }; });
-        UI.select('Default creation mode', ['Public','Private'], enumValue(config.DefaultMode,['Public','Private']), editor, 'DefaultMode').onchange = function () { markDirty(false); };
-        UI.select('Notification routing', ['Auto','Local','Hub','Disabled'], enumValue(config.NotificationMode ?? 'Auto',['Auto','Local','Hub','Disabled']), editor, 'NotificationMode').onchange = function () { markDirty(false); };
+         UI.element('legend', 'Watch party settings', editor, 'privateSyncPlayVisuallyHidden');
+         function disclosure(label) { var section = UI.element('details', null, editor, 'suiteCard'); UI.element('summary', label, section); return section; }
+         function checks(keys,parent) { keys.forEach(function (key) { var input = UI.field(bools[key], 'checkbox', config[key], parent, key); input.setAttribute('data-help',helpText[key]); input.onchange = function () { markDirty(false); }; }); }
+         checks(['EnablePrivateGroups','AllowPublicGroups','AllowAdministratorPartyBrowsing'],editor);
+         UI.select('Default creation mode', ['Public','Private'], enumValue(config.DefaultMode,['Public','Private']), editor, 'DefaultMode').onchange = function () { markDirty(false); };
+         checks(['EnableGuestInvites','DefaultGuestPermission'],editor);
+         var guestLimits = disclosure('Guest limits');
+         Object.keys(numbers).forEach(function (key) {
+             var spec = numbers[key], input = UI.field(spec[0], 'number', config[key], guestLimits, key);
+             input.min = spec[1]; input.max = spec[2]; input.required = true;
+             input.setAttribute('data-help',helpText[key]);
+              input.oninput = function () { markDirty(false, false); };
+         });
+         var delivery = disclosure('Notifications and audit');
+         var dependencyStatus = UI.status(delivery,'pspDependencyStatus');
+         checks(['HubIntegrationEnabled','PublishAudit','NativeNotifications'],delivery);
+         UI.select('Notification routing', ['Auto','Local','Hub','Disabled'], enumValue(config.NotificationMode ?? 'Auto',['Auto','Local','Hub','Disabled']), delivery, 'NotificationMode').onchange = function () { markDirty(false); };
         try {
             var health = await ApiClient.ajax({ type:'GET', url:ApiClient.getUrl('PrivateSyncPlay/admin/dependencies'), dataType:'json' });
             var dependencies = health.data?.items || [], hub = dependencies.find(function (item) { return item.id === 'account-hub'; });
-            page.querySelector('#pspDependencyStatus').textContent = dependencies.map(function (item) { return item.name + ': ' + item.state + '. ' + (!item.available ? item.reason + ' ' + item.fix : item.reason); }).join(' ') + ' Native watch parties, playback and web invitations do not require either integration.';
+             dependencyStatus.textContent = hub && !hub.available ? hub.fix : '';
             if (hub && !hub.available) {
                 ['HubIntegrationEnabled','PublishAudit'].forEach(function (key) { var input = page.querySelector('#'+key); input.disabled = true; input.title = hub.reason + ' ' + hub.fix; });
                 page.querySelector('#NotificationMode option[value="Hub"]').disabled = true;
             }
         } catch {
-            page.querySelector('#pspDependencyStatus').textContent = 'Optional integration health could not be verified. Central publishing is disabled in this editor until health is restored. Check Dashboard → Plugins, enable compatible providers and restart. Native parties and web invitations remain independent.';
+             dependencyStatus.textContent = 'Shared publishing unavailable. Check installed plugins.';
             ['HubIntegrationEnabled','PublishAudit'].forEach(function (key) { page.querySelector('#'+key).disabled = true; });
             page.querySelector('#NotificationMode option[value="Hub"]').disabled = true;
         }
-        Object.keys(numbers).forEach(function (key) {
-            var spec = numbers[key], input = UI.field(spec[0], 'number', config[key], editor, key);
-            input.min = spec[1]; input.max = spec[2]; input.required = true;
-            input.setAttribute('data-help',helpText[key]);
-            input.oninput = function () { markDirty(false); };
-        });
-        userTable(users, editor);
-        feedback = UI.status(form, 'pspResult');
-        var save = UI.button('Save', editor, null, 'primary'); save.type = 'submit'; save.id = 'pspSave';
+        var overrides = disclosure('User overrides');
+        if (users) userTable(users, overrides);
+        else {
+            var userStatus = UI.status(overrides, 'pspUsersStatus');
+            var retryUsers = UI.button('Retry loading users', overrides);
+            retryUsers.hidden = true;
+            var readUsers = async function () {
+                if (!overrides.open || !userStatus.isConnected || retryUsers.disabled) return;
+                var account = ApiClient.getCurrentUserId?.();
+                retryUsers.hidden = retryUsers.disabled = true;
+                UI.message(userStatus, 'Loading users…');
+                try {
+                    var directory = await ApiClient.getUsers();
+                    if (!userStatus.isConnected || account !== ApiClient.getCurrentUserId?.()) return;
+                    userTable(directory, overrides);
+                    overrides.removeEventListener('toggle', readUsers);
+                    userStatus.remove(); retryUsers.remove();
+                } catch {
+                    if (userStatus.isConnected && account === ApiClient.getCurrentUserId?.()) {
+                        UI.message(userStatus, 'Could not load users.', true);
+                        retryUsers.hidden = retryUsers.disabled = false;
+                    }
+                }
+            };
+            overrides.addEventListener('toggle', readUsers);
+            retryUsers.onclick = readUsers;
+        }
+          save = UI.button('Save settings', editor, null, 'primary'); save.type = 'submit'; save.id = 'pspSave'; save.disabled = true;
+         feedback = UI.status(form, 'pspResult');
         validateDefaults();
     }
     function load() {
@@ -260,8 +290,9 @@
             var target = feedback?.isConnected ? feedback : form.querySelector('[role=status]');
             if (!target) { target = document.createElement('p'); target.className = 'fieldDescription'; form.prepend(target); }
             target.setAttribute('role','alert');
-            var status = Number.isInteger(error?.status) ? ' (HTTP ' + error.status + ')' : '';
-            target.textContent = 'Could not load settings: ' + loadStage + status + '. Check that this plugin version is installed, restart Jellyfin and reload the web client. Administrator access is required.';
+            target.textContent = error?.status === 401 || error?.status === 403
+                ? 'Sign in as a Jellyfin administrator to open these settings.'
+                 : 'Could not load watch-party settings. Try again.';
             if (!form.querySelector('#pspRetrySettings')) {
                 var retry = document.createElement('button'); retry.id = 'pspRetrySettings'; retry.type = 'button'; retry.className = 'emby-button raised'; retry.textContent = 'Retry loading settings';
                 retry.onclick = function () { retry.remove(); void load(); }; form.append(retry);
@@ -276,12 +307,15 @@
     }
     function refresh() { if (!dirty && !saving) void load(); }
     page.addEventListener('viewshow', refresh);
-    form.addEventListener('submit', async function (event) {
-        event.preventDefault(); if (!config || !UI || saving || loading) return;
+     form.addEventListener('invalid', function (event) {
+         for (var section = event.target.closest('details'); section; section = section.parentElement.closest('details')) section.open = true;
+     }, true);
+     form.addEventListener('submit', async function (event) {
+         event.preventDefault(); if (!config || !UI || !dirty || saving || loading) return;
         validateDefaults();
         var invalid = rows.find(function (row) { return !row.fields.DefaultMode.validity.valid; });
-        if (invalid) {
-            search.value = ''; filterUsers(); invalid.fields.DefaultMode.focus();
+         if (invalid) {
+             invalid.tr.closest('details').open = true; search.value = ''; filterUsers(); invalid.fields.DefaultMode.focus();
             UI.message(feedback, invalid.fields.DefaultMode.validationMessage, true);
         }
         if (!form.reportValidity()) return;
@@ -299,13 +333,14 @@
         });
         saving = true; editor.disabled = true; form.setAttribute('aria-busy', 'true');
         try {
-            await ApiClient.updatePluginConfiguration(id, next); config = await ApiClient.getPluginConfiguration(id);
-            rows.forEach(function(row) {
-                row.original = (config.Users || []).find(function(u) {return userKey(u.UserId) === userKey(row.id);}) || {};
+             await ApiClient.updatePluginConfiguration(id, next); config = await ApiClient.getPluginConfiguration(id);
+             var savedUsers = new Map((config.Users || []).map(function (user) { return [userKey(user.UserId), user]; }));
+             rows.forEach(function(row) {
+                 row.original = savedUsers.get(userKey(row.id)) || {};
                 columns.forEach(function(column) {row.fields[column.key].value = enumValue(row.original[column.key], column.key === 'DefaultMode' ? ['Public','Private'] : ['Inherit','Allow','Deny']) || 'Inherit';});
             });
-            dirty = false; undo = null; discardUnlisted = false; updateSelection();
-            UI.message(feedback, 'Saved. Guest permission changes revoke affected sessions.');
+             dirty = false; save.disabled = true; undo = null; discardUnlisted = false; updateSelection();
+             UI.message(feedback, 'Saved.');
         }
         catch (error) { var mapped = UI.authError(error); UI.message(feedback, mapped?.code === 'two_factor_required' ? mapped.message : 'Save failed. Reload settings if another administrator changed them; check limits and allowed default modes.', true); }
         finally { saving = false; editor.disabled = false; form.setAttribute('aria-busy', 'false'); }

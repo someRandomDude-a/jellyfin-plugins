@@ -4,7 +4,7 @@
   </Target>
   <Import Project="$(MSBuildThisFileDirectory)Jellyfin.Target.props" Condition="'$(JellyfinVersion)' == ''" />
   <!-- One SDK target and SQLitePCL family in combined test hosts. -->
-  <ItemGroup Condition="'$(MSBuildProjectName)' == 'AccountHub' Or '$(MSBuildProjectName)' == 'Jellyfin.Plugin.Notifications' Or '$(MSBuildProjectName)' == 'Jellyfin.Plugin.DiscordBridge' Or '$(MSBuildProjectName)' == 'Jellyfin.Plugin.PrivateSyncPlay' Or '$(MSBuildProjectName)' == 'Jellyfin.Plugin.DeletionQueue' Or '$(MSBuildProjectName)' == 'Jellyfin.Plugin.AutomaticDeletionRequests'">
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'AccountHub' Or '$(MSBuildProjectName)' == 'Jellyfin.Plugin.Notifications' Or '$(MSBuildProjectName)' == 'Jellyfin.Plugin.DiscordBridge' Or '$(MSBuildProjectName)' == 'Jellyfin.Plugin.PrivateSyncPlay' Or '$(MSBuildProjectName)' == 'Jellyfin.Plugin.DeletionQueue'">
     <EmbeddedResource Include="$(MSBuildThisFileDirectory)shared/Web/admin-ui.js" LogicalName="Suite.Web.admin-ui.js" />
     <Compile Remove="$(MSBuildThisFileDirectory)shared/Jellyfin.NativeUi/NativeAuthorization.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)shared/Jellyfin.NativeUi/NativeAuthorization.cs" Link="NativeAuthorization.cs" />
@@ -17,6 +17,7 @@
     <PackageReference Update="Jellyfin.Controller;Jellyfin.Model;Jellyfin.Common" Version="$(JellyfinVersion)" />
     <PackageReference Update="Microsoft.Data.Sqlite;Microsoft.Data.Sqlite.Core;Microsoft.EntityFrameworkCore.Sqlite;Microsoft.EntityFrameworkCore.Design" Version="$(JellyfinDatabasePackageVersion)" />
     <PackageReference Update="SkiaSharp;SkiaSharp.NativeAssets.Linux.NoDependencies" Version="$(JellyfinSkiaPackageVersion)" />
+    <PackageReference Update="Microsoft.AspNetCore.TestHost" Version="$(JellyfinAspNetCorePackageVersion)" />
     <PackageReference Update="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
   </ItemGroup>
 </Project>

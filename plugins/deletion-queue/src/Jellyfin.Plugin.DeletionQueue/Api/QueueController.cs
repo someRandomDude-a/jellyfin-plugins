@@ -1,5 +1,6 @@
 using DeletionQueue.Core;
 using DeletionQueue.Infrastructure;
+using DeletionQueue.Core.Workflows;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
@@ -14,7 +15,7 @@ namespace Jellyfin.Plugin.DeletionQueue.Api;
 [RequestSizeLimit(32768)]
 public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity, TargetResolver targets,
     IUserManager users, IServerApplicationHost host, TimeProvider clock,
-    EnhancedConnection enhanced) : ControllerBase
+    EnhancedConnection enhanced, SeerrRequesterConnections? requesterConnections = null) : ControllerBase
 {
     [AllowAnonymous, HttpGet("assets/{name}")]
     public IActionResult Asset(string name) => name switch
@@ -34,149 +35,136 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
         if(scope is not ("visible" or "all-users"))throw new QueueException("InvalidPagination");
         if(scope=="all-users")caller=identity.Caller(User,administrator:true);
         if (skip < 0 || take is < 1 or > 100) throw new QueueException("InvalidPagination");
-        var state = runtime.Read();
         if (view is not ("all" or "active" or "history")) throw new QueueException("InvalidPagination");
-        foreach (var proposal in state.Proposals) QueueRules.Expire(state, proposal, clock.GetUtcNow());
-        return Ok(state.Proposals.Where(p => targets.Accessible(caller.Id, p))
+        var state = runtime.Read();
+        var now = clock.GetUtcNow();
+        foreach (var proposal in state.Proposals) QueueRules.Expire(state, proposal, now);
+        return Ok(state.Proposals
             .Where(p => view == "all" || (view == "history" ? p.Terminal : !p.Terminal))
-            .OrderByDescending(p => view=="history"?p.ClosedAt??p.CreatedAt:p.CreatedAt).Skip(skip).Take(take)
-            .Select(p => {var projected=QueueRules.Project(state,p,caller.Id,clock.GetUtcNow());return scope=="all-users"?projected with{RequesterLabel=p.RequiresAutomaticRuleValidation&&p.RequesterId is null?"Automation · requester unknown":users.GetUserById(p.RequesterId??p.OwnerId)?.Username??"Requester unavailable"}:projected;}).ToArray());
+            .Where(p => scope == "all-users" || QueueRules.VotingEligible(state, p, caller.Id, now) ||
+                p.OwnerId == caller.Id && QueueRules.HistoricalMediaNeedsReview(p))
+            .OrderByDescending(p => view == "history" ? p.ClosedAt ?? p.CreatedAt : p.CreatedAt)
+            .Where(p => targets.Accessible(caller.Id, p)).Skip(skip).Take(take)
+            .Select(p => {var projected=QueueRules.Project(state,p,caller.Id,now,QueueRuntime.DirectArrExecutionIntegrated);return scope=="all-users"?projected with{RequesterLabel=p.RequiresAutomaticRuleValidation&&p.RequesterId is null?"Automation · requester unknown":users.GetUserById(p.RequesterId??p.OwnerId)?.Username??"Requester unavailable"}:projected;}).ToArray());
     }
 
     [HttpGet("proposals/{id:guid}")]
+    [HttpGet("proposals/{id:guid}/status")]
     public IActionResult Detail(Guid id)
     {
         var caller = identity.Caller(User);
         var state = runtime.Read();
         var p = Visible(state, id, caller.Id);
-        return Ok(QueueRules.Project(state, p, caller.Id, clock.GetUtcNow()));
+        return Ok(QueueRules.Project(state, p, caller.Id, clock.GetUtcNow(), QueueRuntime.DirectArrExecutionIntegrated));
     }
 
     [HttpGet("admin/approvals")]
     public IActionResult Approvals([FromQuery]int skip=0,[FromQuery]int take=50){
         var caller=identity.Caller(User,administrator:true);if(skip<0||take is <1 or >100)throw new QueueException("InvalidPagination");var state=runtime.Read();var now=clock.GetUtcNow();
         foreach(var p in state.Proposals)QueueRules.Expire(state,p,now);
-        return Ok(state.Proposals.Where(p=>!p.Terminal&&p.Claim is null&&state.Policy.RequireAdministratorApproval&&p.Reason=="AdministratorApprovalRequired"&&!QueueRules.AdministratorApprovalCurrent(state,p)&&targets.Accessible(caller.Id,p)).OrderBy(p=>p.ApprovalDeadline).ThenBy(p=>p.CreatedAt).Skip(skip).Take(take)
-            .Select(p=>QueueRules.Project(state,p,caller.Id,now) with{CanApprove=true,CanConsent=false,CanUndo=false,AdministratorApprovalSnapshot=QueueRules.AdministratorSnapshot(state,p),RequesterLabel=p.RequiresAutomaticRuleValidation&&p.RequesterId is null?"Automation · requester unknown":users.GetUserById(p.RequesterId??p.OwnerId)?.Username??"Requester unavailable"}).ToArray());
+        return Ok(state.Proposals.Where(p => !p.Terminal && p.Claim is null && !QueueRules.HistoricalMediaNeedsReview(p) &&
+                QueueRules.AdministratorApprovalConfigured(state, p) &&
+                (p.Workflow is null ? p.Reason == "AdministratorApprovalRequired" : p.Reason == "WorkflowPending") &&
+                !CurrentApproval(p) && targets.Accessible(caller.Id, p)).OrderBy(p=>p.ApprovalDeadline).ThenBy(p=>p.CreatedAt).Skip(skip).Take(take)
+            .Select(p=>QueueRules.Project(state,p,caller.Id,now,QueueRuntime.DirectArrExecutionIntegrated) with{CanApprove=true,CanConsent=false,CanUndo=false,AdministratorApprovalSnapshot=QueueRules.AdministratorSnapshot(state,p),RequesterLabel=p.RequiresAutomaticRuleValidation&&p.RequesterId is null?"Automation · requester unknown":users.GetUserById(p.RequesterId??p.OwnerId)?.Username??"Requester unavailable"}).ToArray());
+
+        bool CurrentApproval(Proposal p) => QueueRules.AdministratorApprovalCurrent(state, p) &&
+            p.AdministratorApproval is { } approval && identity.Account(approval.UserId) is { Enabled: true, Administrator: true } &&
+            targets.Accessible(approval.UserId, p.Target);
     }
 
     [HttpPost("targets/preview")]
     public async Task<IActionResult> Preview(TargetSelection selection, CancellationToken ct)
     {
         var caller = identity.Caller(User);
-        var target = await targets.ResolveAsync(caller, selection, ct);
+        _ = RequestWorkflowRules.ManualEntry(runtime.Read(), caller);
+        var target = await targets.ResolveForIntakeAsync(caller, selection, ct);
         var state = runtime.Read();
-        QueueRules.RequireProposalAuthority(state, identity.Caller(User), target, targets.Accessible(caller.Id, target));
+        var entry = RequireManualIntake(state, identity.Caller(User), target);
+        QueueRules.RequireHistoricalIntake(state, target, clock.GetUtcNow());
         return Ok(new { target.Title, target.Fingerprint, Snapshot = QueueRules.Snapshot(state, target, caller.Id),
-            target.Kind, target.Is4K, Selection = selection, target.RequestOnly, ExecutionAvailable = true });
-    }
-
-    [HttpGet("proposals/{id:guid}/status")]
-    public async Task<IActionResult> RefreshStatus(Guid id, [FromServices] SeerrExecutionGateway gateway)
-    {
-        var caller = identity.Caller(User);
-        var p = Visible(runtime.Read(), id, caller.Id);
-        if (!p.Terminal && p.Claim is null) {
-            try {
-                using var verificationBudget = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);
-                verificationBudget.CancelAfter(TimeSpan.FromSeconds(45));
-                var check = await gateway.PreflightAsync(p, verificationBudget.Token);
-                runtime.Write(Guid.NewGuid(), "status-check", "EligibilityEvaluated", state => {
-                    var current = Visible(state, id, identity.Caller(User).Id);
-                    if (current.Revision != check.ProposalRevision) throw new QueueException("RevisionChanged");
-                    var before = (current.Status, current.Reason, current.NotBefore, current.EligibleSince, current.DelayFloorHours);
-                    QueueRules.Evaluate(state, current, check.Evidence, clock.GetUtcNow());
-                    if (before != (current.Status, current.Reason, current.NotBefore, current.EligibleSince, current.DelayFloorHours)) current.Revision++;
-                    return true;
-                });
-            } catch (QueueException e) when (e.Code == "RevisionChanged") { /* A concurrent domain change wins. */ }
-            catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested) { throw; }
-            catch (Exception error) {
-                if (!runtime.Available) throw;
-                runtime.Write(Guid.NewGuid(), "status-check", "VerificationUnavailable", state => {
-                    var current = Visible(state, id, identity.Caller(User).Id);
-                    if (current.Revision == p.Revision && !current.Terminal && current.Claim is null) {
-                        QueueRules.VerificationUnavailable(state, current, clock.GetUtcNow(), (error as QueueException)?.Code); current.Revision++;
-                    }
-                    return true;
-                });
-            }
-        }
-        return Detail(id);
+            target.Kind, target.Is4K, Selection = selection, target.RequestOnly,
+            HandlerName = entry is null ? null : state.RequestWorkflows?.Handlers.SingleOrDefault(handler => handler.Id == entry.HandlerId)?.Name,
+            ExecutionAvailable = QueueRuntime.DirectArrExecutionIntegrated && ArrRemovalRules.ExecutionEnabled(state, target) });
     }
 
     [HttpPost("targets/items/{id:guid}/preview")]
-    public async Task<IActionResult> PreviewItem(Guid id, CancellationToken ct)
-    {
-        var caller = identity.Caller(User);
-        var selection = new TargetSelection(id, null, false);
-        VerifiedTarget target;
-        try { target = await targets.ResolveAsync(caller, selection, ct); }
-        catch (QueueException e) when (e.Code is "TargetEditionUnverified" or "SeerrTargetNotManaged")
-        { selection = selection with { Is4K = true }; target = await targets.ResolveAsync(caller, selection, ct); }
-        QueueRules.RequireProposalAuthority(runtime.Read(), identity.Caller(User), target, targets.Accessible(caller.Id, id));
-        var state = runtime.Read();
-        return Ok(new { target.Title, target.Fingerprint, Snapshot = QueueRules.Snapshot(state, target, caller.Id),
-            target.Kind, target.Is4K, Selection = selection, ExecutionAvailable = true });
-    }
+    public Task<IActionResult> PreviewItem(Guid id, CancellationToken ct) => Preview(new(id, null, false), ct);
 
     [HttpGet("targets/items/{id:guid}/capabilities")]
     public IActionResult Capabilities(Guid id)
     {
         var caller = identity.Caller(User);
-        return Ok(new { CanPropose = targets.Accessible(caller.Id, id) && QueueRules.Authority(runtime.Read(), caller.Id) != ProposalAuthority.Denied });
+        var state = runtime.Read();
+        return Ok(new { CanPropose = targets.Accessible(caller.Id, id) && QueueRules.Authority(state, caller.Id) != ProposalAuthority.Denied && RequestWorkflowRules.ManualAllowed(state, caller) });
     }
 
     [HttpGet("targets/items/{id:guid}/removal")]
-    public async Task<IActionResult> ItemRemoval(Guid id, [FromServices] SeerrExecutionGateway? gateway = null)
+    public async Task<IActionResult> ItemRemoval(Guid id)
     {
         var caller = identity.Caller(User);
         var selectedId=id;id=targets.ContextItem(caller.Id,id);
         if (!targets.Accessible(caller.Id, id)) throw new QueueException("TargetUnavailable");
         var state = runtime.Read(); var now = clock.GetUtcNow();
         var matching = state.Proposals.Where(p => p.Target.JellyfinItemId == id && targets.Accessible(caller.Id, p)).ToArray();
-        if (gateway is not null) {
-            foreach (var p in matching.Where(p => !p.Terminal && p.Claim is null)) await RefreshStatus(p.Id, gateway);
-            state = runtime.Read();
-            matching = state.Proposals.Where(p => p.Target.JellyfinItemId == id && targets.Accessible(caller.Id, p)).ToArray();
-        }
         foreach (var p in matching) QueueRules.Expire(state, p, now);
         var authority = QueueRules.Authority(state, caller.Id);
-        var canPropose = authority != ProposalAuthority.Denied;
+        var canPropose = authority != ProposalAuthority.Denied && RequestWorkflowRules.ManualAllowed(state, caller);
         string? reason = canPropose ? null : "ProposalNotPermitted";
+        if (matching.Any(p => !p.Terminal) && !matching.Any(p => !p.Terminal && QueueRules.VotingEligible(state, p, caller.Id, now))) {
+            canPropose = false; reason = "ConsentNotPermitted";
+        }
         if (canPropose && !matching.Any(p => !p.Terminal)) {
             try {
                 VerifiedTarget target;
-                try { target = await targets.ResolveAsync(caller, new(id, null, false), HttpContext.RequestAborted); }
-                catch (QueueException e) when (e.Code is "TargetEditionUnverified" or "SeerrTargetNotManaged") {
-                    target = await targets.ResolveAsync(caller, new(id, null, true), HttpContext.RequestAborted);
-                }
-                canPropose = authority == ProposalAuthority.AnyAccessibleItem || target.OwnRequestVerified;
-                if (!canPropose) reason = "NotYourRequest";
+                target = await targets.ResolveForIntakeAsync(caller, new(id, null, false), HttpContext.RequestAborted);
+                var currentState = runtime.Read();
+                RequireManualIntake(currentState, identity.Caller(User), target);
+                QueueRules.RequireHistoricalIntake(currentState, target, now);
             } catch (QueueException e) { canPropose = false; reason = e.Code; }
         }
         return Ok(new {
             CanPropose = canPropose, Reason = reason, TargetItemId=id, WholeSeries=selectedId!=id,
-            Proposals = matching.Where(p => !p.Terminal).OrderByDescending(p => p.CreatedAt)
-                .Select(p => QueueRules.Project(state, p, caller.Id, now)).ToArray()
+            Proposals = matching.Where(p => !p.Terminal && (QueueRules.VotingEligible(state, p, caller.Id, now) ||
+                p.OwnerId == caller.Id && QueueRules.HistoricalMediaNeedsReview(p))).OrderByDescending(p => p.CreatedAt)
+                .Select(p => QueueRules.Project(state, p, caller.Id, now, QueueRuntime.DirectArrExecutionIntegrated)).ToArray()
         });
     }
 
     [HttpPost("proposals")]
-    public async Task<IActionResult> Propose(ProposeBody body, CancellationToken ct)
+    public async Task<IActionResult> Propose(ProposeBody body, CancellationToken ct, [FromServices] RequestWorkflowService? workflows = null)
     {
         var caller = identity.Caller(User);
         if (body.CommandId == Guid.Empty) throw new QueueException("CommandIdRequired");
-        var target = await targets.ResolveAsync(caller, body.Selection, ct);
+        _ = RequestWorkflowRules.ManualEntry(runtime.Read(), caller);
+        var target = await targets.ResolveForIntakeAsync(caller, body.Selection, ct);
         if (body.Fingerprint != target.Fingerprint) throw new QueueException("TargetChanged");
         var id = runtime.Write(body.CommandId, caller.Id.ToString(), "ProposalCreatedOrJoined", state =>
         {
-            if (state.Seerr.Revision != target.ConfigurationRevision) throw new QueueException("RevisionChanged");
-            var proposal = QueueRules.Propose(state, identity.Caller(User), target,
-                targets.Accessible(caller.Id, target), body.Snapshot, clock.GetUtcNow());
+            var liveCaller = identity.Caller(User);
+            var entry = RequireManualIntake(state, liveCaller, target);
+            var prior = state.Proposals.Select(p => p.Id).ToHashSet();
+            var proposal = QueueRules.Propose(state, liveCaller, target, true, body.Snapshot, clock.GetUtcNow(), handlerBound: entry is not null);
+            if (!prior.Contains(proposal.Id) && entry is not null) RequestWorkflowRules.Bind(state, proposal, entry.HandlerId, entry.Id, clock.GetUtcNow());
+            if (entry is not null)
+            {
+                if (prior.Contains(proposal.Id) && proposal.Contributions.Count == 0) throw new QueueException("WorkflowOriginReviewRequired");
+                RequestContributions.Add(state, proposal, new("manual-" + caller.Id.ToString("N"), RequestContributionKind.Manual,
+                    caller.Id, entry.HandlerId, clock.GetUtcNow()) { EntryPointId = entry.Id });
+            }
+            workflows?.Evaluate(state, proposal);
             return proposal.Id;
         });
         return Detail(id);
+    }
+
+    private ManualEntryPoint? RequireManualIntake(QueueState state, Account caller, VerifiedTarget target)
+    {
+        var entry = RequestWorkflowRules.ManualEntry(state, caller);
+        QueueRules.RequireProposalAuthority(state, caller, target, targets.Accessible(caller.Id, target));
+        if (entry?.Authority == ProposalAuthority.OwnRequests && !target.OwnRequestVerified)
+            throw new QueueException("ProposalNotPermitted");
+        return entry;
     }
 
     [HttpPost("proposals/{id:guid}/consent")]
@@ -240,9 +228,18 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
         var caller = identity.Caller(User);
         var state = runtime.Read();
         if (state.NoticeDeliveryIncomplete) Response.Headers["X-DeletionQueue-Notice-Delivery"] = "incomplete";
-        var accessible = state.Proposals.Where(p => targets.Accessible(caller.Id, p)).Select(p => p.Id).ToHashSet();
-        return Ok(state.Notices.Where(n => n.UserId == caller.Id && n.Delivery == "local" && accessible.Contains(n.ProposalId))
-             .OrderBy(n => n.ReadAt.HasValue).ThenByDescending(n => state.Notices.IndexOf(n)).Take(100).Select(n => new { n.Id, n.ProposalId, n.Text, IsRead = n.ReadAt.HasValue }).ToArray());
+        var notices = state.Notices.AsEnumerable().Reverse().Where(n => n.UserId == caller.Id && n.Delivery == "local").ToArray();
+        if (notices.Length == 0) return Ok(Array.Empty<object>());
+        var proposals = state.Proposals.ToDictionary(p => p.Id);
+        var visibility = new Dictionary<Guid, bool>();
+        bool CanRead(Guid proposalId)
+        {
+            if (!visibility.TryGetValue(proposalId, out var accessible))
+                visibility[proposalId] = accessible = proposals.TryGetValue(proposalId, out var proposal) && targets.Accessible(caller.Id, proposal);
+            return accessible;
+        }
+        return Ok(notices.OrderBy(n => n.ReadAt.HasValue).Where(n => CanRead(n.ProposalId)).Take(100)
+            .Select(n => new { n.Id, n.ProposalId, n.Text, IsRead = n.ReadAt.HasValue }).ToArray());
     }
 
     [HttpGet("me/integration")]
@@ -271,35 +268,97 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
     }
 
     [HttpGet("admin/status")]
-    public async Task<IActionResult> AdminStatus(CancellationToken ct)
+    public async Task<IActionResult> AdminStatus(CancellationToken ct, [FromQuery] bool includeDiagnostics = true,
+        [FromQuery] bool includeRequests = true)
     {
         var caller = identity.Caller(User, administrator: true);
         if (!runtime.Available) return Ok(new { StorageAvailable = false, ExecutionAvailable = false, Mode = QueueRuntime.ReleaseMode });
         var state = runtime.Read();
         var notificationsReady = await new AccountHub.Api.NotificationsClient(HttpContext.RequestServices).ReadyForRegisteredTypesAsync(ct);
+        using var sharedSeerr = requesterConnections is null ? null : await requesterConnections.FindHubAsync(state.Seerr, ct);
+        _ = identity.Caller(User, administrator: true);
+        var now = clock.GetUtcNow();
+        foreach (var proposal in state.Proposals) QueueRules.Expire(state, proposal, now);
+        var proposals = includeRequests ? state.Proposals.TakeLast(200).ToArray() : [];
         return Ok(new
         {
-            StorageAvailable = true, ExecutionAvailable = true, Mode = QueueRuntime.ReleaseMode, NotificationsReady = notificationsReady,
+            StorageAvailable = true, ExecutionAvailable = QueueRuntime.DirectArrExecutionIntegrated,
+             ActiveCount = state.Proposals.Count(p => !p.Terminal),
+             ArrRemovalConfigured = state.Arr.Radarr.EffectsEnabled || state.Arr.Sonarr.EffectsEnabled,
+             RadarrRemovalConfigured = state.Arr.Radarr.EffectsEnabled,
+             SonarrRemovalConfigured = state.Arr.Sonarr.EffectsEnabled,
+            ExecutionBlockReason = QueueRuntime.DirectArrExecutionIntegrated ? null : "Automatic removal is unavailable. You can still review requests.",
+            Mode = QueueRuntime.ReleaseMode, NotificationsReady = notificationsReady,
             state.Policy, state.CoverageSince, state.LastHeartbeat, state.CoverageHealthy, state.ClockHealthy,
              state.CoverageProblem, CollectorHealthy = runtime.CollectorHealthy,CollectorRunning=runtime.CollectorRunning, LocalIntegrityVerified = true, IndependentRollbackProtection = false,
-            ContinuousWindowCollected = QueueRules.CoverageComplete(state, clock.GetUtcNow()),
+            ActivitySource = "Jellyfin native history and live playback",
             PerProposalInventoryChecksEnabled = true, SeerrDelegationTrusted = true,
             state.NoticeDeliveryIncomplete,
              Integration = new { Pending = state.Outbox.Count(e => e.Status is "pending" or "delivering"),
                 DeadLetters = state.Outbox.Count(e => e.Status == "dead_letter"), LocalFallbacks = state.Outbox.Count(e => e.Status == "local_fallback"),
                  state.HubDeliveryMetadataRolledOff },
              ReevaluationPending=runtime.ReevaluationPending,
-             Seerr = new { state.Seerr.BaseUrl, state.Seerr.Revision, KeyConfigured = state.Seerr.ApiKey.Length > 0, JellyfinServerId = host.SystemId },
+              Seerr = new { state.Seerr.BaseUrl, state.Seerr.Revision, KeyConfigured = state.Seerr.ApiKey.Length > 0, JellyfinServerId = host.SystemId,
+                  RequesterSource = sharedSeerr is not null ? "account-hub" : SeerrRequesterConnections.HasLocal(state.Seerr) ? "local" : null,
+                  SharedBaseUrl = sharedSeerr?.BaseUrl },
              Enhanced = new { ConnectionAvailable = enhanced.Discover() is not null },
-            Accounts = users.GetUsers().OrderBy(u => u.Username, StringComparer.OrdinalIgnoreCase).Take(500).Select(u => new { u.Id, u.Username, EffectiveAuthority = QueueRules.Authority(state, u.Id), Account = identity.Account(u.Id),
-                 PreferencesRevision = state.Preferences.GetValueOrDefault(u.Id)?.Revision ?? 0 }).ToArray(),
-             Proposals = state.Proposals.TakeLast(200).ToArray(), ActivityEvidence = state.Activity.TakeLast(500).ToArray(),
-             ProposalProgress = state.Proposals.TakeLast(200).ToDictionary(p=>p.Id,p=>QueueRules.Project(state,p,caller.Id,clock.GetUtcNow())),
-            AdministratorApprovalSnapshots = state.Proposals.TakeLast(200).ToDictionary(p => p.Id, p => QueueRules.AdministratorSnapshot(state, p)),
+             Accounts = users.GetUsers().OrderBy(u => u.Username, StringComparer.OrdinalIgnoreCase).Take(500).Select(u => new { u.Id, u.Username, EffectiveAuthority = QueueRules.Authority(state, u.Id), Account = includeDiagnostics ? identity.Account(u.Id) : null,
+                  PreferencesRevision = state.Preferences.GetValueOrDefault(u.Id)?.Revision ?? 0 }).ToArray(),
+              Proposals = proposals, ActivityEvidence = includeDiagnostics ? state.Activity.TakeLast(500).ToArray() : null,
+               ProposalProgress = proposals.ToDictionary(p => p.Id, p => QueueRules.Project(state, p, caller.Id, now, QueueRuntime.DirectArrExecutionIntegrated)
+                   with { CanApprove = QueueRules.AdministratorApprovalConfigured(state, p) }),
+             AdministratorApprovalSnapshots = proposals.Where(p => includeDiagnostics || !p.Terminal && p.Claim is null)
+                 .ToDictionary(p => p.Id, p => QueueRules.AdministratorSnapshot(state, p)),
             MonitoringLimits = new { Accounts = 500, Proposals = 200, Activity = 500 },
-            Journal = runtime.History(),
+             Journal = includeDiagnostics ? runtime.History() : null,
             HistoryAuthentication = "All events since first initialization are authenticated; no imported legacy history."
         });
+    }
+
+    [HttpGet("admin/requests")]
+    public IActionResult AdminRequests([FromQuery] string view = "active", [FromQuery] int skip = 0, [FromQuery] int take = 25)
+    {
+        var caller = identity.Caller(User, administrator: true);
+        if (view is not ("active" or "closed" or "all") || skip < 0 || take is < 1 or > 50)
+            throw new QueueException("InvalidPagination");
+        var state = runtime.Read();
+        var now = clock.GetUtcNow();
+        foreach (var proposal in state.Proposals) QueueRules.Expire(state, proposal, now);
+        var matches = state.Proposals.Where(p => view == "all" || p.Terminal == (view == "closed"))
+            .OrderByDescending(p => view == "closed" ? p.ClosedAt ?? p.CreatedAt : p.CreatedAt).ThenBy(p => p.Id)
+            .Skip(skip).Take(take + 1).ToArray();
+        var proposals = matches.Take(take).ToArray();
+        return Ok(new
+        {
+            Proposals = proposals,
+            More = matches.Length > take,
+            ProposalProgress = proposals.ToDictionary(p => p.Id, p => QueueRules.Project(state, p, caller.Id, now, QueueRuntime.DirectArrExecutionIntegrated)
+                with { CanApprove = QueueRules.AdministratorApprovalConfigured(state, p) }),
+            AdministratorApprovalSnapshots = proposals.Where(p => !p.Terminal && p.Claim is null && targets.Accessible(caller.Id, p))
+                .ToDictionary(p => p.Id, p => QueueRules.AdministratorSnapshot(state, p))
+        });
+    }
+
+    [HttpPatch("admin/removal-pause")]
+    public IActionResult RemovalPause(RemovalPauseBody body)
+    {
+        var caller = identity.Caller(User, administrator: true);
+        LiveIdentity.RequireSameOrigin(Request);
+        if (body.Paused is not { } paused) throw new QueueException("InvalidPolicy");
+        runtime.Write(body.CommandId, caller.Id.ToString("D"), "AdministratorPolicyChanged", state =>
+        {
+            _ = identity.Caller(User, administrator: true);
+            QueueRules.SetRemovalPaused(state, paused, body.Revision);
+            return true;
+        });
+        return NoContent();
+    }
+
+    [HttpGet("admin/request-journal")]
+    public IActionResult RequestJournal()
+    {
+        _ = identity.Caller(User, administrator: true);
+        return Ok(runtime.History());
     }
 
     [HttpPatch("admin/policy")]
@@ -307,46 +366,97 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
     {
         var caller = identity.Caller(User, administrator: true);
         runtime.Write(body.CommandId, caller.Id.ToString(), "AdministratorPolicyChanged", state =>
-        { _ = identity.Caller(User, administrator: true); QueueRules.UpdatePolicy(state, body.Policy, body.Revision); return true; });
+        {
+            _ = identity.Caller(User, administrator: true);
+            if (body.Policy.AutomaticDeletion && !state.Policy.AutomaticDeletion ||
+                body.Policy.SeerrManagedDeletionAcknowledged && !state.Policy.SeerrManagedDeletionAcknowledged)
+                throw new QueueException("SeerrExecutionNotSupported");
+            QueueRules.UpdatePolicy(state, body.Policy, body.Revision);
+            return true;
+        });
+        return NoContent();
+    }
+
+    public sealed record ManualPermissionsBody(Guid CommandId, long Revision, ProposalAuthority? DefaultAuthority,
+        Dictionary<Guid, ProposalAuthority>? Accounts);
+
+    [HttpPatch("admin/manual-permissions")]
+    public IActionResult ManualPermissions(ManualPermissionsBody body)
+    {
+        var caller = identity.Caller(User, administrator: true);
+        LiveIdentity.RequireSameOrigin(Request);
+        if (body.DefaultAuthority is not { } authority || body.Accounts is not { } accounts)
+            throw new QueueException("InvalidPolicy");
+        runtime.Write(body.CommandId, caller.Id.ToString(), "AdministratorPolicyChanged", state =>
+        {
+            _ = identity.Caller(User, administrator: true);
+            QueueRules.UpdateManualPermissions(state, authority, accounts, body.Revision);
+            return true;
+        });
         return NoContent();
     }
 
     [HttpPatch("admin/seerr")]
-    public IActionResult Integration(IntegrationBody body)
+    public Task<IActionResult> Integration(IntegrationBody body, [FromServices] ISeerrClientFactory clients, CancellationToken ct) =>
+        SaveSeerr(body, "SeerrConfigurationChanged", clients, ct);
+
+    [HttpDelete("admin/seerr")]
+    public IActionResult RemoveSeerr(RevisionBody body)
     {
         var caller = identity.Caller(User, administrator: true);
-        if (!Uri.TryCreate(body.BaseUrl, UriKind.Absolute, out var url) || url.Scheme is not ("http" or "https") ||
-            url.UserInfo.Length > 0 || url.Query.Length > 0 || url.Fragment.Length > 0 || body.BaseUrl.Length > 2048 || body.ApiKey?.Length > 512)
-            throw new QueueException("InvalidSeerrSettings");
-        if (body.ApiKey?.Any(c => c < 33 || c > 126) == true) throw new QueueException("InvalidSeerrSettings");
-        runtime.Write(body.CommandId, caller.Id.ToString(), "SeerrConfigurationChanged", state =>
+        LiveIdentity.RequireSameOrigin(Request);
+        runtime.Write(body.CommandId, caller.Id.ToString("D"), "SeerrConfigurationChanged", state =>
         {
             _ = identity.Caller(User, administrator: true);
             if (body.Revision != state.Seerr.Revision) throw new QueueException("RevisionChanged");
-            state.Seerr.BaseUrl = url.AbsoluteUri.TrimEnd('/');
-            if (body.ApiKey is not null) state.Seerr.ApiKey = body.ApiKey;
-            state.Seerr.JellyfinServerId = host.SystemId;
-            state.Seerr.Revision++;
-            QueueRules.BreakCoverage(state, "IntegrationChanged", clock.GetUtcNow());
+            if (state.Seerr.BaseUrl.Length == 0 && state.Seerr.ApiKey.Length == 0) throw new QueueException("SeerrNotConfigured");
+            state.Seerr = new SeerrSettings { Revision = checked(body.Revision + 1) };
             return true;
         });
         return NoContent();
     }
 
     [HttpPost("admin/seerr/enhanced")]
-    public IActionResult ImportEnhanced(RevisionBody body)
+    public Task<IActionResult> ImportEnhanced(RevisionBody body, [FromServices] ISeerrClientFactory clients, CancellationToken ct)
+    {
+        _ = identity.Caller(User, administrator: true);
+        LiveIdentity.RequireSameOrigin(Request);
+        var connection = enhanced.Discover() ?? throw new QueueException("EnhancedConnectionUnavailable");
+        return SaveSeerr(new IntegrationBody(body.CommandId, body.Revision, connection.Url, connection.Key),
+            "EnhancedSeerrConnectionImported", clients, ct);
+    }
+
+    private async Task<IActionResult> SaveSeerr(IntegrationBody body, string kind, ISeerrClientFactory clients, CancellationToken ct)
     {
         var caller = identity.Caller(User, administrator: true);
-        var connection = enhanced.Discover() ?? throw new QueueException("EnhancedConnectionUnavailable");
-        runtime.Write(body.CommandId, caller.Id.ToString(), "EnhancedSeerrConnectionImported", state =>
+        LiveIdentity.RequireSameOrigin(Request);
+        var saved = runtime.Read().Seerr;
+        if (body.Revision != saved.Revision) throw new QueueException("RevisionChanged");
+        var endpoint = string.IsNullOrWhiteSpace(body.BaseUrl) ? saved.BaseUrl : body.BaseUrl.Trim();
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var url) || url.Scheme is not ("http" or "https") ||
+            url.UserInfo.Length > 0 || url.Query.Length > 0 || url.Fragment.Length > 0 || endpoint.Length > 2048 || body.ApiKey?.Length > 512)
+            throw new QueueException("InvalidSeerrSettings");
+        if (body.ApiKey?.Any(c => c < 33 || c > 126) == true) throw new QueueException("InvalidSeerrSettings");
+        if (body.ApiKey is null && !EndpointSafety.SameEndpoint(saved.BaseUrl, url))
+            throw new QueueException("SeerrNewEndpointNeedsKey");
+        var candidate = new SeerrSettings { BaseUrl = url.AbsoluteUri.TrimEnd('/'), ApiKey = body.ApiKey ?? saved.ApiKey, JellyfinServerId = host.SystemId };
+        if (candidate.ApiKey.Length == 0) throw new QueueException("SeerrNewEndpointNeedsKey");
+        try
+        {
+            using var client = clients.Create(candidate);
+            if (!SeerrMatches(await client.JellyfinSettingsAsync(ct))) throw new QueueException("ConnectionVerificationFailed");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch { throw new QueueException("ConnectionVerificationFailed"); }
+        ct.ThrowIfCancellationRequested();
+        runtime.Write(body.CommandId, caller.Id.ToString(), kind, state =>
         {
             _ = identity.Caller(User, administrator: true);
-            if (state.Seerr.Revision != body.Revision) throw new QueueException("RevisionChanged");
-            state.Seerr.BaseUrl = connection.Url;
-            state.Seerr.ApiKey = connection.Key;
-            state.Seerr.JellyfinServerId = host.SystemId;
+            if (body.Revision != state.Seerr.Revision) throw new QueueException("RevisionChanged");
+            state.Seerr.BaseUrl = candidate.BaseUrl;
+            state.Seerr.ApiKey = candidate.ApiKey;
+            state.Seerr.JellyfinServerId = candidate.JellyfinServerId;
             state.Seerr.Revision++;
-            QueueRules.BreakCoverage(state, "IntegrationChanged", clock.GetUtcNow());
             return true;
         });
         return NoContent();
@@ -357,13 +467,15 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
     {
         _ = identity.Caller(User, administrator: true); Response.Headers.CacheControl = "no-store";
         var settings = runtime.Read().Seerr;
-        if (settings.BaseUrl.Length == 0 || settings.ApiKey.Length == 0) return Ok(new { working = false, message = "Save a Seerr URL and API key first.", version = (string?)null });
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(35));
         try {
-            using var client = clients.Create(settings);
-            var connection = await client.JellyfinSettingsAsync(ct);
-            var matches = connection.TryGetProperty("serverId", out var id) && id.ValueKind == System.Text.Json.JsonValueKind.String && string.Equals(id.GetString(), host.SystemId, StringComparison.OrdinalIgnoreCase);
+            using ISeerrRequesterReader? client = SeerrRequesterConnections.HasLocal(settings) ? clients.Create(settings) :
+                requesterConnections is null ? null : await requesterConnections.FindHubAsync(settings, budget.Token);
+            if (client is null) return Ok(new { working = false, message = "Configure Seerr in Account Hub or save a connection here.", version = (string?)null });
+            var matches = string.Equals(await client.ServerIdAsync(budget.Token), host.SystemId, StringComparison.OrdinalIgnoreCase);
             string? version = null;
-            if (matches) try { var status = await client.StatusAsync(ct); if (status.TryGetProperty("version", out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String && v.GetString() is { Length: > 0 and <= 80 } text && System.Text.RegularExpressions.Regex.IsMatch(text, @"^v?\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9.-]+)?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant)) version = text; }
+            if (matches) try { var status = await client.StatusAsync(budget.Token); if (status.TryGetProperty("version", out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String && v.GetString() is { Length: > 0 and <= 80 } text && System.Text.RegularExpressions.Regex.IsMatch(text, @"^v?\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9.-]+)?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant)) version = text; }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch { /* Version discovery is optional; authenticated identity verification is not. */ }
             _ = identity.Caller(User, administrator: true);
@@ -371,8 +483,12 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
             return Ok(new { working = matches, version, message = matches ? "Authenticated Seerr connection and Jellyfin server identity verified. No media or requests changed." : "Seerr authenticated, but its Jellyfin server identity does not match this server." });
         } catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (QueueException) { throw; }
-        catch { return Ok(new { working = false, version = (string?)null, message = "Connection could not be verified. Check the saved URL/key, Seerr permissions and outbound network access. No changes were made." }); }
+        catch { return Ok(new { working = false, version = (string?)null, message = "Could not verify Seerr. Check the connection settings and network access." }); }
     }
+
+    private bool SeerrMatches(System.Text.Json.JsonElement connection) =>
+        connection.TryGetProperty("serverId", out var id) && id.ValueKind == System.Text.Json.JsonValueKind.String &&
+        string.Equals(id.GetString(), host.SystemId, StringComparison.OrdinalIgnoreCase);
 
     [HttpPost("admin/users/{id:guid}/reset")]
     public IActionResult ResetUser(Guid id, UserResetBody body)

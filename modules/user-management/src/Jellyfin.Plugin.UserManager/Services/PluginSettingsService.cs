@@ -5,7 +5,7 @@ namespace Jellyfin.Plugin.UserManager.Services;
 
 public interface IIntegrationSecretReader
 {
-    Task<string?> ReadAsync(string name, CancellationToken ct);
+    Task<string?> ReadAsync(string name, string? endpoint, CancellationToken ct);
 }
 
 /// <summary>
@@ -14,6 +14,7 @@ public interface IIntegrationSecretReader
 public sealed class PluginSettings
 {
     public string? SeerrUrl { get; set; }
+    public string? SeerrPublicUrl { get; set; }
 
     public string? SeerrApiKey { get; set; }
     public bool SeerrAllowHttp { get; set; }
@@ -55,6 +56,7 @@ public sealed class PluginSettings
 /// </summary>
 public sealed class SettingsUpdate
 {
+    public string? SeerrPublicUrl { get; set; }
     public bool? SeerrAllowHttp { get; set; }
     public bool? SeerrAllowPrivateNetwork { get; set; }
     public string? SeerrUrl { get; set; }
@@ -91,6 +93,7 @@ public sealed class SettingsUpdate
 public sealed class PluginSettingsService
 {
     public const string SeerrUrlKey = "seerr.url";
+    public const string SeerrPublicUrlKey = "seerr.publicUrl.v1";
     public const string SeerrApiKeyKey = "seerr.apiKey";
     public const string DiscordBotTokenKey = "discord.botToken";
     public const string DiscordGuildIdKey = "discord.guildId";
@@ -157,6 +160,7 @@ public sealed class PluginSettingsService
         var raw = new Dictionary<string, string?>(await _store.GetSettingsAsync(cancellationToken).ConfigureAwait(false), StringComparer.OrdinalIgnoreCase);
 
         SetIfNotNull(raw, SeerrUrlKey, update.SeerrUrl);
+        SetIfNotNull(raw, SeerrPublicUrlKey, update.SeerrPublicUrl);
         SetBool(raw, "seerr.allowHttp", update.SeerrAllowHttp);
         SetBool(raw, "seerr.allowPrivateNetwork", update.SeerrAllowPrivateNetwork);
         SetIfNotNull(raw, DiscordGuildIdKey, update.DiscordGuildId);
@@ -197,12 +201,13 @@ public sealed class PluginSettingsService
             SeerrUrl = Trim(raw, SeerrUrlKey),
             SeerrAllowHttp = GetBool(raw, "seerr.allowHttp", false),
             SeerrAllowPrivateNetwork = GetBool(raw, "seerr.allowPrivateNetwork", false),
-            SeerrApiKey = _secrets is null ? Unprotect(raw, SeerrApiKeyKey) : await _secrets.ReadAsync(SeerrApiKeyKey, cancellationToken),
+            SeerrApiKey = _secrets is null ? Unprotect(raw, SeerrApiKeyKey) : await _secrets.ReadAsync(SeerrApiKeyKey, Trim(raw, SeerrUrlKey), cancellationToken),
             DiscordBotToken = Unprotect(raw, DiscordBotTokenKey),
             DiscordGuildId = Trim(raw, DiscordGuildIdKey),
             DiscordAdminWebhookUrl = Unprotect(raw, DiscordWebhookKey),
             DiscordAdminRoleIds = Trim(raw, DiscordAdminRoleIdsKey),
             PublicBaseUrl = Trim(raw, PublicBaseUrlKey)?.TrimEnd('/'),
+            SeerrPublicUrl = Trim(raw, SeerrPublicUrlKey)?.TrimEnd('/'),
             InviteDefaultExpiryDays = GetInt(raw, InviteExpiryKey, 7, 1, 365),
             InviteDefaultMaxUses = GetInt(raw, InviteUsesKey, 1, 1, 10000),
             AllowPublicInviteRequests = GetBool(raw, PublicInviteRequestsKey, false),

@@ -4,7 +4,7 @@ namespace Jellyfin.Plugin.DiscordBridge;
 // provider exception text, response bodies, credentials or another user's state.
 public sealed class AccountCommandException(string message,string code="account_unavailable") : Exception(message)
 {
-    private static readonly HashSet<string> Codes=["link_required","forbidden","permission_denied","rate_limited","invite_limits","password_login_disabled","public_url_required","delivery_unavailable","not_found","revision_changed","account_commands_disabled","account_provider_missing","account_unavailable","party_commands_disabled","active_device_required","party_provider_missing","party_permission_denied","invalid_party_recipient","party_public_url_required","native_party_denied"];
+    private static readonly HashSet<string> Codes=["link_required","forbidden","permission_denied","rate_limited","invite_limits","password_login_disabled","public_url_required","delivery_unavailable","not_found","revision_changed","account_commands_disabled","account_provider_missing","account_unavailable","party_commands_disabled","active_device_required","party_provider_missing","party_permission_denied","invalid_party_recipient","party_public_url_required","native_party_denied","native_profile_review_required","invite_profile_required","invite_setup_required"];
     public string Code { get; }=Codes.Contains(code)?code:"account_unavailable";
     public string? ErrorId { get; init; }
     public static AccountCommandException FromCode(string? code,string? errorId=null) => new(code switch
@@ -13,6 +13,8 @@ public sealed class AccountCommandException(string message,string code="account_
         "forbidden" or "permission_denied" => "This Discord action is not permitted for your account. Ask the Jellyfin administrator to review Discord permissions.",
         "rate_limited" => "Request limit reached. Try again later.",
         "invite_limits" => "The signup owner's invitation limits are tighter than these options. Choose fewer uses or a shorter expiry, or ask the administrator to align Account Hub and Discord Bridge limits.",
+        "native_profile_review_required" => "Choose an invitation profile in Jellyfin Web so native administrator verification can be completed. Never send verification codes to Discord.",
+        "invite_profile_required" or "invite_setup_required" => "Ask a Jellyfin administrator to configure invitation permissions and assign an invite profile in Account Hub.",
         "party_commands_disabled" => "Watch-party commands are disabled. Ask an administrator to enable them in Discord Bridge settings.",
         "active_device_required" => "Open Jellyfin on your playback device and start the movie or episode, then run /watchparty again. No invitation was created.",
         "party_provider_missing" => "Private SyncPlay is unavailable. Ask an administrator to install or enable it and restart Jellyfin.",

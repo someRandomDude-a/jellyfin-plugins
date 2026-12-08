@@ -12,6 +12,7 @@ public sealed class BridgeStore
     private readonly string path;
     private readonly IDataProtector protector;
     private readonly object gate = new();
+    private TaskCompletionSource settingsChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public BridgeStore(string directory)
     {
         Directory.CreateDirectory(directory);
@@ -48,15 +49,29 @@ public sealed class BridgeStore
     {
         lock (gate)
         {
-            using var db = Open(); using var cmd = db.CreateCommand(); cmd.CommandText = "SELECT revision,json,token FROM settings WHERE id=1";
-            using var reader = cmd.ExecuteReader();
-            if (!reader.Read()) return (new Configuration(), 0, null);
-            var settings = JsonSerializer.Deserialize<Configuration>(reader.GetString(1))!;
-            foreach (var retired in new[] { "party.activity", "party.activity.control", "party.devices" }) {
-                settings.Permissions.Defaults.Remove(retired); foreach (var rules in settings.Permissions.Users.Values) rules.Remove(retired);
-            }
-            return (settings, reader.GetInt64(0), reader.IsDBNull(2) ? null : protector.Unprotect(reader.GetString(2)));
+            using var db = Open();
+            var (settings, revision, ciphertext) = ReadStored(db);
+            return (settings, revision, ciphertext is null ? null : protector.Unprotect(ciphertext));
         }
+    }
+    private static (Configuration Settings, long Revision, string? Ciphertext) ReadStored(SqliteConnection db, SqliteTransaction? tx = null)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT revision,json,token FROM settings WHERE id=1";
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read()) return (new Configuration(), 0, null);
+        var settings = JsonSerializer.Deserialize<Configuration>(reader.GetString(1))!;
+        foreach (var retired in new[] { "party.activity", "party.activity.control", "party.devices" })
+        {
+            settings.Permissions.Defaults.Remove(retired);
+            foreach (var rules in settings.Permissions.Users.Values) rules.Remove(retired);
+        }
+        return (settings, reader.GetInt64(0), reader.IsDBNull(2) ? null : reader.GetString(2));
+    }
+    internal ((Configuration Settings, long Revision, string? Token) Snapshot, Task Changed) ReadForRuntime()
+    {
+        lock (gate) return (Read(), settingsChanged.Task);
     }
     public void Save(Configuration value, long revision, string? token, bool clear, Guid? actor = null, string method = "native_confirmation", string? fallback = null)
     {
@@ -65,15 +80,16 @@ public sealed class BridgeStore
         if (token is not null && (token.Length is < 20 or > 512 || token.Any(char.IsWhiteSpace))) throw new ArgumentException("Invalid bot token.");
         lock (gate)
         {
-            var old = Read();
-            if (old.Revision != revision) throw new InvalidOperationException("revision_changed");
-            value.LibraryEnabledSince = value.LibraryAnnouncementsEnabled ? old.Settings.LibraryAnnouncementsEnabled ? old.Settings.LibraryEnabledSince : DateTimeOffset.UtcNow : null;
             using var db = Open(); using var tx = db.BeginTransaction(deferred: false);
+            var old = ReadStored(db, tx);
+            if (old.Revision != revision) throw new InvalidOperationException("revision_changed");
+            if (old.Ciphertext is not null) _ = protector.Unprotect(old.Ciphertext);
+            value.LibraryEnabledSince = value.LibraryAnnouncementsEnabled ? old.Settings.LibraryAnnouncementsEnabled ? old.Settings.LibraryEnabledSince : DateTimeOffset.UtcNow : null;
             using var cmd = db.CreateCommand(); cmd.Transaction = tx;
             cmd.CommandText = "INSERT INTO settings VALUES(1,$revision,$json,$token) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,json=excluded.json,token=excluded.token";
             cmd.Parameters.AddWithValue("$revision", revision + 1); cmd.Parameters.AddWithValue("$json", JsonSerializer.Serialize(value));
-            var next = clear ? null : token ?? old.Token;
-            cmd.Parameters.AddWithValue("$token", next is null ? DBNull.Value : protector.Protect(next)); cmd.ExecuteNonQuery();
+            var next = clear ? null : token is null ? old.Ciphertext : protector.Protect(token);
+            cmd.Parameters.AddWithValue("$token", next is null ? DBNull.Value : next); cmd.ExecuteNonQuery();
             if (actor is { } user)
             {
                 cmd.Parameters.Clear();
@@ -84,6 +100,9 @@ public sealed class BridgeStore
                 cmd.ExecuteNonQuery();
             }
             tx.Commit();
+            var previous = settingsChanged;
+            settingsChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            previous.SetResult();
         }
     }
     public bool Claim(string id) => TryClaim(id) == InteractionClaim.Claimed;
@@ -111,7 +130,7 @@ public sealed class BridgeStore
     public static bool Snowflake(string? value) => value is { Length: > 0 and <= 20 } && ulong.TryParse(value, out var id) && id != 0;
     // Fingerprints only: never store message text, recovery links or invitation tokens.
     public string BeginDelivery(Guid id,string fingerprint,bool claimAllowed=true){
-        lock(gate){using var db=Open();using var tx=db.BeginTransaction(deferred:false);using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        lock(gate){using var db=Open();using var tx=db.BeginTransaction(deferred:!claimAllowed);using var cmd=db.CreateCommand();cmd.Transaction=tx;
             cmd.CommandText="SELECT fingerprint,status FROM delivery_receipts WHERE id=$id";cmd.Parameters.AddWithValue("$id",id.ToString("D"));
             using(var reader=cmd.ExecuteReader()){if(reader.Read()){if(reader.GetString(0)!=fingerprint)throw new ArgumentException("Delivery ID already belongs to another message");return reader.GetString(1);}}
             if(!claimAllowed)return "unavailable";
@@ -129,5 +148,11 @@ public sealed class BridgeStore
         if (value.AllowedChannelIds is null || value.AllowedChannelIds.Length > 50 || value.AllowedChannelIds.Any(id => !Snowflake(id))) throw new ArgumentException("Invalid channel allowlist.");
         if (value.LibraryChannelIds is null || value.LibraryChannelIds.Length > 50 || value.LibraryChannelIds.Any(id => !Snowflake(id) || !value.AllowedChannelIds.Contains(id)) || value.LibraryIds is null || value.LibraryIds.Length > 100 || value.LibraryIds.Any(id => id == Guid.Empty)) throw new ArgumentException("Invalid library announcement scope or channels.");
         if (value.LibraryAnnouncementsEnabled && (!value.LibraryDisclosureAcknowledged || value.LibraryChannelIds.Length == 0 || value.LibraryIds.Length == 0)) throw new ArgumentException("Library announcements require explicit disclosure consent and selected libraries/approved channels.");
+        if (value.LibraryEmbedTemplateV1 is { } json)
+        {
+            var template = LibraryEmbedTemplate.Parse(json);
+            foreach (var kind in new[] { "movie", "episode" })
+                template.Render(LibraryEmbedTemplate.Sample(kind), hasArtwork: true);
+        }
     }
 }

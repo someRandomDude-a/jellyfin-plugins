@@ -5,6 +5,7 @@
     history.replaceState(null, '', location.pathname);
     const join = document.getElementById('join'), signIn = document.getElementById('signin'), status = document.getElementById('status');
     let disposed = false, navigating = false;
+    const openPlayer = () => { navigating = true; location.replace(new URL('Player', root).href); };
     window.addEventListener('pagehide', () => disposed = true);
     // A second invitation can be a same-document hash navigation. Recheck its identity and policy from scratch.
     window.addEventListener('hashchange', () => { if (!disposed && !navigating) { navigating = true; location.reload(); } });
@@ -69,9 +70,10 @@
                 headers:{'Content-Type':'application/json'}, body:JSON.stringify({Token:token}) });
             if (disposed || navigating) return;
             join.hidden = result?.allowGuests !== true; join.disabled = join.hidden;
-            status.textContent = join.hidden ? 'Sign in to join this party.' : 'Sign in to join, or watch as a guest.';
+            status.textContent = '';
         } catch (error) {
-            if (!disposed && !navigating) status.textContent = 'This invitation is unavailable or could not be checked. Sign in to continue.'+(error.errorId?' Error ID: '+error.errorId:'');
+            if (!disposed && !navigating) status.textContent = error.status === 404 || error.status === 410
+                ? 'Ask the host for a fresh invitation.' : 'Could not check guest access. Sign in or reload.';
         }
     }
     join.onclick = async () => {
@@ -83,12 +85,24 @@
             await json(new URL('Guest/Redeem', root), { method:'POST', credentials:'same-origin',
                 headers:{'Content-Type':'application/json'}, body:JSON.stringify({Token:token}) });
             if (disposed || navigating) return;
-            navigating = true; location.replace(new URL('Player', root).href);
-        } catch (error) { await options();if(!disposed&&!navigating&&error.errorId)status.textContent='We could not confirm joining. Check the current state before trying again. Error ID: '+error.errorId; }
+            openPlayer();
+        } catch (error) {
+            if (disposed || navigating) return;
+            if (!error.status || error.status >= 500) {
+                status.textContent = 'Could not confirm joining. Check your guest session.';
+                join.textContent = 'Check guest session';
+                join.onclick = openPlayer;
+                join.disabled = false;
+            } else {
+                status.textContent = error.status === 409 ? 'The party is full. Ask the host for an open seat.'
+                    : error.status === 429 ? 'Too many attempts. Wait and reload.'
+                        : 'Guest access is unavailable. Sign in or ask the host for a new link.';
+            }
+        }
     };
     async function initialize() {
-        if (!token) { navigating = true; location.replace(new URL('Player', root).href); return; }
-        if (!/^[a-f0-9]{64}$/i.test(token)) { status.textContent = 'This invitation is invalid. Sign in to continue.'; return; }
+        if (!token) { openPlayer(); return; }
+        if (!/^[a-f0-9]{64}$/i.test(token)) { status.textContent = 'Ask the host for a fresh invitation.'; return; }
         signIn.href = new URL('Account', root).href + '#' + encodeURIComponent(token);
         if (await signedIn()) accountHandoff();
         else if (!disposed && !navigating) await options();

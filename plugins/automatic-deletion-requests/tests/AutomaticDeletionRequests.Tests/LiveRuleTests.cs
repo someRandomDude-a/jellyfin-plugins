@@ -66,9 +66,62 @@ public sealed class LiveRuleTests
             store.Write(s => { s.Configuration = s.Configuration with { Revision = 3, Enabled = false, Rules = [rule] }; return true; }); Assert.False(await Matches());
         } finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
-    [Fact] public void RuleJobRunsDailyBeforeSafetyAndArtworkJobs() {
-        var task = new RuleMaintenanceTask(null!, null!, null!); var trigger = Assert.Single(task.GetDefaultTriggers());
-        Assert.Equal(TaskTriggerInfoType.DailyTrigger, trigger.Type); Assert.Equal(TimeSpan.FromHours(2).Ticks, trigger.TimeOfDayTicks);
+    [Fact] public void ConsolidatedJobOwnsRuleIntakeAndRequestProgressionBeforeArtwork() {
+        var task = new Jellyfin.Plugin.DeletionQueue.RemovalMaintenanceTask(null!); var trigger = Assert.Single(task.GetDefaultTriggers());
+        Assert.Equal(TaskTriggerInfoType.DailyTrigger, trigger.Type); Assert.Equal(TimeSpan.FromHours(3).Ticks, trigger.TimeOfDayTicks);
+        Assert.Equal(typeof(RuleRunner).Assembly,typeof(Jellyfin.Plugin.DeletionQueue.Plugin).Assembly);
+        Assert.DoesNotContain(typeof(RuleRunner).Assembly.GetTypes(),t=>t.Name=="RuleMaintenanceTask");
+    }
+    [Fact]
+    public async Task LiveLifecycleSeparatesUnknownNoMatchAndIndependentTrueBranchesAndRejectsChangedAuthority()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "opencode", "automatic-lifecycle-" + Guid.NewGuid().ToString("N"));
+        using var provider = new ServiceCollection().BuildServiceProvider();
+        try
+        {
+            var store = new RuleStore(Fake<IApplicationPaths>((m, _) => m.Name == "get_DataPath" ? root : throw new NotSupportedException()));
+            var actor = new User("fixture", "auth", "reset") { Id = Guid.NewGuid() };
+            var administrator = true; var inScope = true; var changeRevision = false; var demote = false;
+            var movie = new Movie { Id = Guid.NewGuid(), Name = "Fixture", ProductionYear = 1990 };
+            var users = Fake<IUserManager>((m, _) => m.Name switch {
+                "GetUserById" => actor,
+                "GetUserDto" => new UserDto { Id = actor.Id, Policy = new UserPolicy { IsAdministrator = administrator } },
+                _ => throw new NotSupportedException()
+            });
+            var library = Fake<ILibraryManager>((m, _) => {
+                if (m.Name == "GetVirtualFolders") return VirtualFolders(m, store.Read(s => s.Configuration.LibraryId));
+                if (m.Name != "GetItemList") throw new NotSupportedException();
+                if (changeRevision) { store.Write(s => { s.Configuration = s.Configuration with { Revision = s.Configuration.Revision + 1 }; return true; }); changeRevision = false; }
+                if (demote) { administrator = false; demote = false; }
+                return inScope ? new BaseItem[] { movie } : [];
+            });
+            var known = new Condition("year", "less", JsonSerializer.SerializeToElement(2000));
+            var unknown = new Condition("seerr.ownRequest", "equals", JsonSerializer.SerializeToElement(true));
+            var rule = new Rule("lifecycle", "Lifecycle", true, "all", [unknown]);
+            store.Write(s => { s.Configuration = new(1, true, actor.Id, Guid.NewGuid(), 24, [rule]); return true; });
+            var runner = new RuleRunner(store, library, users, new(provider));
+            async Task Check(bool? expected)
+            {
+                using var result = JsonDocument.Parse(await runner.ValidateAsync(Contract.Serialize(new AutomaticRuleCheck(actor.Id, movie.Id, rule.Id)), default));
+                var evaluation = result.RootElement.GetProperty("evaluation");
+                Assert.Equal(expected, evaluation.ValueKind == JsonValueKind.Null ? (bool?)null : evaluation.GetBoolean());
+                Assert.Equal(expected == true, result.RootElement.GetProperty("matches").GetBoolean());
+            }
+            void Set(string match, params Condition[] conditions) => store.Write(s => {
+                s.Configuration = s.Configuration with { Revision = s.Configuration.Revision + 1, Rules = [rule with { Match = match, Conditions = conditions }] }; return true;
+            });
+            await Check(null); // Missing optional metadata is not a negative match.
+            Set("any", known, unknown); await Check(true);
+            movie.ProductionYear = 2026; await Check(null);
+            Set("all", known, unknown); await Check(false); // A known false AND branch is sufficient.
+            Set("all", known); movie.ProductionYear = 1990;
+            changeRevision = true; await Check(null);
+            demote = true; await Check(null); administrator = true;
+            inScope = false; await Check(false); inScope = true;
+            store.Write(s => { s.Configuration = s.Configuration with { Enabled = false }; return true; });
+            await Check(null); // Explicit withdrawal is handled separately, not inferred from match failure.
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
     [Fact] public async Task MultipleFilterInputsUnionItemsAndLiveChecksRevalidateFilters() {
         var root=Path.Combine(Path.GetTempPath(),"automatic-routing-"+Guid.NewGuid().ToString("N"));
@@ -99,6 +152,64 @@ public sealed class LiveRuleTests
             store.Write(s=>{s.Configuration=s.Configuration with{Revision=2,Filters=[]};return true;});
             using(var result=JsonDocument.Parse(await runner.ValidateAsync(request,default)))Assert.False(result.RootElement.GetProperty("matches").GetBoolean());
         } finally {if(Directory.Exists(root))Directory.Delete(root,true);}
+    }
+
+    [Fact]
+    public async Task PagedTraversalRejectsAMovedBoundaryAndCanRestartWithoutSkippingTheLastPage()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "opencode", "automatic-page-" + Guid.NewGuid().ToString("N"));
+        using var provider = new ServiceCollection().BuildServiceProvider();
+        try
+        {
+            var store = new RuleStore(Fake<IApplicationPaths>((m, _) => m.Name == "get_DataPath" ? root : throw new NotSupportedException()));
+            var scope = Guid.NewGuid();
+            var items = Enumerable.Range(0, 401).Select(i => new Movie { Id = Guid.NewGuid(), Name = "Fixture " + i, ProductionYear = 1990 }).ToArray();
+            var offsets = new List<int>();
+            var drift = true;
+            var library = Fake<ILibraryManager>((m, args) =>
+            {
+                if (m.Name == "GetVirtualFolders") return VirtualFolders(m, scope);
+                var query = Assert.IsType<InternalItemsQuery>(args[0]);
+                Assert.Equal(scope, query.ParentId);
+                var offset = query.StartIndex!.Value;
+                offsets.Add(offset);
+                Assert.InRange(query.Limit!.Value, 200, 201);
+                return items.Skip(offset + (drift && offset != 0 ? 1 : 0)).Take(query.Limit.Value).Cast<BaseItem>().ToArray();
+            });
+            var rule = new Rule("paged", "Paged", true, "all", [new("year", "less", JsonSerializer.SerializeToElement(2000))]);
+            store.Write(s => { s.Configuration = new(1, false, Guid.Empty, scope, 24, [rule]); return true; });
+            var runner = new RuleRunner(store, library, null!, new(provider));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(true, default));
+            Assert.Equal([0, 199], offsets);
+            drift = false;
+            offsets.Clear();
+            var report = JsonSerializer.SerializeToElement(await runner.RunAsync(true, default));
+            Assert.Equal([0, 199, 399], offsets);
+            Assert.Equal(401, report.GetProperty("matched").GetInt32());
+            Assert.Equal(401, report.GetProperty("scanned").GetInt32());
+            Assert.Null(store.Read(s => s.LastRun));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+    [Fact] public async Task CollectionTestScopeRetainsLibraryAndPredicateAndRejectsMissingCollections() {
+        var root=Path.Combine(Path.GetTempPath(),"automatic-collection-"+Guid.NewGuid().ToString("N"));
+        using var provider=new ServiceCollection().BuildServiceProvider();
+        try {
+            var scope=Guid.NewGuid();var collection=new BoxSet{Id=Guid.NewGuid()};var movie=new Movie{Id=Guid.NewGuid(),ProductionYear=1990};InternalItemsQuery? observed=null;
+            var library=Fake<ILibraryManager>((m,a)=>m.Name switch {
+                "GetVirtualFolders"=>VirtualFolders(m,scope),
+                "GetItemById"=>(Guid)a[0]! == collection.Id ? collection : null,
+                "GetItemList"=>Capture((InternalItemsQuery)a[0]!),
+                _=>throw new NotSupportedException() });
+            BaseItem[] Capture(InternalItemsQuery query){observed=query;return [movie];}
+            var store=new RuleStore(Fake<IApplicationPaths>((m,_)=>m.Name=="get_DataPath"?root:throw new NotSupportedException()));
+            var runner=new RuleRunner(store,library,null!,new(provider));
+            var filter=new LibraryFilter("filter","Test library",scope,new("predicate","Old",false,"all",[new("year","less",JsonSerializer.SerializeToElement(2000))]),[]);
+            var result=JsonSerializer.SerializeToElement(await runner.TestableAsync(filter,"",default,collectionId:collection.Id));
+            Assert.Single(result.GetProperty("items").EnumerateArray());Assert.Equal(scope,Assert.Single(observed!.AncestorIds));Assert.Equal(collection.Id,observed.DescendantOfId);Assert.Equal(51,observed.Limit);
+            movie.ProductionYear=2026;result=JsonSerializer.SerializeToElement(await runner.TestableAsync(filter,"",default,collectionId:collection.Id));Assert.Empty(result.GetProperty("items").EnumerateArray());
+            observed=null;await Assert.ThrowsAsync<InvalidOperationException>(()=>runner.TestableAsync(filter,"",default,collectionId:Guid.NewGuid()));Assert.Null(observed);
+        }finally{if(Directory.Exists(root))Directory.Delete(root,true);}
     }
     private static object VirtualFolders(MethodInfo method,Guid id) {
         var folders=new List<MediaBrowser.Model.Entities.VirtualFolderInfo>{new(){ItemId=id.ToString()}};

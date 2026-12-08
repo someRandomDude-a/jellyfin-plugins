@@ -1,10 +1,12 @@
 // Disposable public-API acceptance: no Seerr private-state access, .env, or CLI secrets.
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { randomUUID, randomBytes } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { ensureTargets, jellyfinTarget, assertRuntimeVersion, freshDockerArguments } from './latest-releases.mjs';
+import { ensureTargets, jellyfinTarget, assertRuntimeVersion, freshDockerArguments, releaseVersion } from './latest-releases.mjs';
+import { verifyFixturePackage } from './fixture-package-integrity.mjs';
 const targets = await ensureTargets(['jellyfin', 'seerr'], { pull: ['jellyfin', 'seerr'] });
 const target = jellyfinTarget(targets.jellyfin);
 const suffix = randomUUID().slice(0, 8);
@@ -50,10 +52,17 @@ async function wait(base, path) {
 }
 try {
   if (packages) {
-    const directory = resolve(packages), archives = (await readdir(directory)).filter(name => /^AccountHub-.*\.zip$/.test(name));
-    assert.equal(archives.length, 1, 'Choose one immutable Account Hub package');
-    pluginDirectory = await mkdtemp(join(process.env.TEMP, 'opencode', 'seerr-plugin-'));
-    const extracted = spawnSync(process.env.PWSH || 'pwsh', ['-NoProfile', '-CommandWithArgs', '[IO.Compression.ZipFile]::ExtractToDirectory($args[0],$args[1])', join(directory, archives[0]), join(pluginDirectory, 'config', 'plugins', 'AccountHub_1.0.0.0')], { encoding: 'utf8' });
+    const directory = resolve(packages);
+    const manifest = JSON.parse(await readFile(join(directory, 'manifest.json'), 'utf8'));
+    const hubs = manifest.filter(plugin => plugin.name === 'Account Hub');
+    assert.equal(hubs.length, 1, 'Choose one Account Hub package');
+    const entry = hubs[0].versions[0];
+    assert.match(entry.version, /^\d+\.\d+\.\d+\.\d+$/);
+    assert.equal(entry.targetAbi, target.abi);
+    const archive = join(directory, `AccountHub-${entry.version}-linux-x64.zip`);
+    await verifyFixturePackage(archive, entry.checksum);
+    pluginDirectory = await mkdtemp(join(process.env.RUNNER_TEMP || tmpdir(), 'seerr-plugin-'));
+    const extracted = spawnSync(process.env.PWSH || 'pwsh', ['-NoProfile', '-CommandWithArgs', '[IO.Compression.ZipFile]::ExtractToDirectory($args[0],$args[1])', archive, join(pluginDirectory, 'config', 'plugins', `Account Hub_${entry.version}`)], { encoding: 'utf8' });
     assert.equal(extracted.status, 0, 'Hub fixture extraction failed (output withheld)');
   }
   docker('network', 'create', network);
@@ -80,16 +89,7 @@ try {
   const nativeToken = login.AccessToken ?? login.accessToken;
   assert.ok(nativeToken, 'Native authentication must return a token');
   const nativeAdminHeaders = { Authorization: nativeAuth.Authorization + `, Token="${nativeToken}"` };
-  async function createNativeUser(body) {
-    const override = async enabled => {
-      const current = await api(j, '/AccountHub/api/v1/workspace', undefined, 'GET', nativeAdminHeaders);
-      await api(j, '/AccountHub/api/v1/user-creation/native-override', { enabled, commandId: randomUUID(), revision: current.data.revision, confirmation: 'CONFIRM ACCOUNT HUB CHANGE' }, 'POST', nativeAdminHeaders);
-    };
-    if (packages) await override(true);
-    try { return await api(j, '/Users/New', body, 'POST', nativeAdminHeaders); }
-    finally { if (packages) await override(false); }
-  }
-  const user = await createNativeUser({ Name: 'acceptance-user', Password: randomBytes(24).toString('hex') });
+  const user = await api(j, '/Users/New', { Name: 'acceptance-user', Password: randomBytes(24).toString('hex') }, 'POST', nativeAdminHeaders);
   const nativeId = user.Id ?? user.id;
   await api(s, '/auth/jellyfin', { username: 'acceptance-owner', password, hostname: jf, port: 8096, useSsl: false, urlBase: '', serverType: 2, email: 'owner@example.test' });
   const main = await api(s, '/settings/main', undefined, 'GET', { Cookie: cookie });
@@ -101,6 +101,7 @@ try {
   assert.equal(imported.length, 1);
   const account = await api(s, `/user/jellyfin/${nativeId}`, undefined, 'GET', auth);
   assert.equal(account.jellyfinUserId.replaceAll('-', ''), nativeId.replaceAll('-', ''));
+  assert.equal(account.userType, 3);
   assert.notEqual(account.id, 1);
   const profile = await api(s, `/user/${account.id}/settings/main`, undefined, 'GET', auth);
   const preserved = Object.fromEntries(['username', 'email', 'locale', 'discoverRegion', 'streamingRegion', 'originalLanguage', 'watchlistSyncMovies', 'watchlistSyncTv'].filter(k => k in profile).map(k => [k, profile[k]]));
@@ -128,10 +129,11 @@ try {
     await command('commands/settings.seerr', { baseUrl: `http://${seerr}:5055`, allowHttp: true, allowPrivateNetwork: true });
     await hub('settings/secrets/seerr.apiKey', { commandId: randomUUID(), revision: await revision(), confirmation: 'CONFIRM ACCOUNT HUB CHANGE', secret: key });
     const discovery = await hub('seerr/test', {});
-    assert.match(discovery.capabilities.version, /^v?3\.5\.1$/);
-    const fresh = await createNativeUser({ Name: 'plugin-managed-user' });
+    assert.equal(releaseVersion(discovery.capabilities.version), targets.seerr.version);
+    const jellyfinId = id => id.replaceAll('-', '').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+    const fresh = await api(j, '/Users/New', { Name: 'plugin-managed-user', Password: password }, 'POST', nativeHeaders);
     const id = fresh.Id ?? fresh.id;
-    const dashed = id.replaceAll('-', '').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+    const dashed = jellyfinId(id);
     const desired = { permissions: 32, movieQuota: { limit: 8, days: 7 }, tvQuota: { limit: null, days: null } };
     const provision = await command('seerr/commands/provision', { userId: dashed, desired });
     async function completed(jobId) {
@@ -144,9 +146,36 @@ try {
       assert.fail('Installed Seerr job did not complete within fixture deadline');
     }
     await completed(provision.id);
+    const signedIn = await api(s, '/auth/jellyfin', { username: 'plugin-managed-user', password });
+    assert.equal(signedIn.userType, 3, 'Provisioned user signs in through Jellyfin');
     const drift = await hub(`users/${dashed}/seerr`); assert.equal(drift.linked, true); assert.equal(drift.drift, false);
     assert.deepEqual(drift.actual, desired);
     assert.deepEqual((await hub(`users/${dashed}/seerr/requests?skip=0&limit=10`)).items, []);
+    await api(s, '/user/import-from-jellyfin', { jellyfinUserIds: [nativeId] }, 'POST', auth);
+    const importedLinks = await command('seerr/commands/import-links', {});
+    assert.equal(importedLinks.added, 1);
+    assert.equal(importedLinks.unchanged, 1);
+    const importedPolicy = await hub(`group-policy/template-source/${dashed}`);
+    assert.deepEqual(importedPolicy.seerr, desired);
+    const templateId = randomUUID();
+    const saveTemplate = (groupRevision, sessions, seerrPolicy) => command('group-policy/commands/group.save', {
+      id: templateId, groupRevision, name: 'Fixture access', description: '', managedFields: { MaxActiveSessions: sessions },
+      settings: { version: 1, allowInvitationCreation: true, seerr: seerrPolicy }
+    });
+    await saveTemplate(0, 2, importedPolicy.seerr);
+    await command('group-policy/commands/assign', { userId: dashed, assignmentRevision: 0, groupId: templateId, groupRevision: 1, overrides: {} });
+    const changed = { ...desired, movieQuota: { limit: 3, days: 14 } };
+    await saveTemplate(1, 3, changed);
+    for (let i = 0; i < 120; i++) {
+      const jobs = await hub(`seerr/jobs?userId=${dashed}&limit=100`);
+      const sync = jobs.items.find(job => job.id !== provision.id && job.desired?.movieQuota?.limit === 3);
+      if (sync) { await completed(sync.id); break; }
+      if (i === 119) assert.fail('Template change did not queue the member’s Seerr update');
+      await sleep(1000);
+    }
+    const updatedUser = await api(j, '/Users/' + id, undefined, 'GET', nativeHeaders);
+    assert.equal((updatedUser.Policy ?? updatedUser.policy).MaxActiveSessions ?? updatedUser.policy?.maxActiveSessions, 3);
+    assert.deepEqual((await hub(`users/${dashed}/seerr`)).actual, changed);
     await api(j, '/Users/' + id, undefined, 'DELETE', nativeHeaders);
     for (let i = 0; i < 120; i++) {
       const jobs = await hub('seerr/jobs?skip=0&limit=100'); const deletion = jobs.items.find(entry => entry.userId === dashed && entry.kind === 'delete');
@@ -155,7 +184,7 @@ try {
       await sleep(1000);
     }
     assert.equal((await fetch(`${s}/user/jellyfin/${id}`, { headers: auth, signal: AbortSignal.timeout(30000) })).status, 404);
-    console.log('PASS: installed Hub discovery, durable provisioning/quotas, drift/requests and native-deletion follow-up through real Seerr HTTP API only.');
+    console.log('PASS: installed Hub discovery, Jellyfin-only account provisioning and sign-in, bulk links, template quota import and member updates, drift/requests, and native-deletion follow-up.');
   }
   console.log('PASS: latest real Seerr ' + targets.seerr.version + ' HTTP API; native onboarding, API-key discovery, targeted import, immutable lookup, quota/null inheritance, permissions, request paging, deletion.');
 } catch (error) {

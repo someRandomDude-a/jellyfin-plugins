@@ -1,0 +1,102 @@
+dialog.hubInviteDialog {
+    --hub-invite-border: color-mix(in srgb, currentColor 18%, transparent);
+    --hub-invite-panel: color-mix(in srgb, currentColor 5%, transparent);
+    box-sizing: border-box;
+    width: min(43rem, calc(100% - 2rem));
+    max-height: min(46rem, calc(100dvh - 2rem));
+    margin: auto;
+    border: 1px solid var(--hub-invite-border);
+    border-radius: .9rem;
+    padding: 0;
+    --hub-invite-surface: var(--jf-palette-background-paper, var(--mui-palette-background-paper, var(--theme-background-color, Canvas)));
+    background-color: var(--hub-invite-surface);
+    color: var(--jf-palette-text-primary, var(--mui-palette-text-primary, CanvasText));
+    box-shadow: 0 1rem 3rem color-mix(in srgb, CanvasText 22%, transparent);
+    font: inherit;
+}
+:is(html[data-theme="dark"], html.theme-dark) .hubInviteDialog { color-scheme: dark; }
+:is(html[data-theme="light"], html.theme-light) .hubInviteDialog { color-scheme: light; }
+.hubInviteDialog::backdrop { background: rgb(0 0 0 / .50); }
+.hubInviteDialog :is(h2, h3, p) { margin: 0; }
+.hubInviteHeader, .hubInviteListHead, .hubInviteActions, .hubInviteNav {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .5rem;
+}
+.hubInviteHeader, .hubInviteListHead { justify-content: space-between; }
+.hubInviteHeader { padding: .65rem .7rem .65rem 1.15rem; border-block-end: 1px solid var(--hub-invite-border); }
+.hubInviteHeader h2 { font-size: 1.35em; }
+.hubInviteDialog[open] { display: flex; flex-direction: column; overflow: hidden; }
+.hubInviteDialog .hubInviteHeader { flex: none; }
+.hubInviteDialog .hubInviteClose { display: inline-grid; place-items: center; inline-size: 2.75rem; min-block-size: 2.75rem; padding: 0; }
+.hubInviteBody { display: grid; gap: .75rem; padding: .9rem 1.15rem 1rem; min-block-size: 0; overflow-y: auto; overscroll-behavior: contain; }
+.hubInviteContent { display: grid; gap: .5rem; }
+.hubInviteNav[hidden], .hubInviteContent > .hubInviteActions:empty { display: none; }
+.hubInviteStatus:empty, .hubInviteIssued:empty { display: none; }
+.hubInviteStatus { overflow-wrap: anywhere; }
+.hubInviteNav button[aria-pressed="true"] { background: var(--hub-invite-panel); box-shadow: inset 0 -2px currentColor; }
+.hubInviteCreate, .hubInviteIssued, .hubInviteConfirm {
+    padding: .9rem; border: 1px solid var(--hub-invite-border); border-radius: .65rem; background: var(--hub-invite-panel);
+}
+.hubInviteCreate { margin-block-end: .35rem; }
+.hubInviteCreate form, .hubInviteIssued, .hubInviteConfirm { display: grid; gap: .6rem; }
+.hubInviteCreate form { margin-top: .6rem; }
+.hubInviteFields { display: grid; gap: .6rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); align-items: end; }
+.hubInviteField { display: grid; gap: .25rem; min-width: 0; }
+.hubInviteDialog :is(input, select, textarea) {
+    width: 100%; min-inline-size: 0; box-sizing: border-box;
+}
+.hubInviteDialog select { appearance: auto; }
+.hubInviteDialog textarea { resize: vertical; max-height: 12rem; }
+.hubInviteDialog :is(button, input, select, textarea):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.hubInviteDialog button { justify-self: start; min-height: 2.35rem; margin: 0; }
+.hubInviteList { padding: 0; margin: .6rem 0; list-style: none; display: grid; gap: .65rem; }
+.hubInviteRow {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: .75rem;
+    padding: .85rem; border: 1px solid var(--hub-invite-border); border-radius: .65rem; overflow-wrap: anywhere;
+}
+.hubInviteRowTitle { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .65rem; }
+.hubInviteMeta { display: flex; flex-wrap: wrap; gap: .45rem .85rem; margin: .55rem 0 0; }
+.hubInviteMeta dt { font-size: .78em; color: var(--jf-palette-text-secondary, inherit); }
+.hubInviteMeta dd { margin: 0; font-size: .92em; }
+.hubInviteNote { margin-top: .55rem !important; white-space: pre-wrap; }
+.hubInviteBadge, button.hubInviteDecision, .hubInviteDialog button[data-tone] {
+    --hub-invite-tone: currentColor;
+    display: inline-flex; align-items: center; gap: .4em;
+    color: var(--hub-invite-tone);
+    background-color: color-mix(in srgb, var(--hub-invite-tone) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--hub-invite-tone) 38%, transparent);
+}
+.hubInviteBadge { border-radius: 1rem; padding: .12rem .52rem; font-size: .84em; font-weight: 600; }
+.hubInviteBadge[data-tone="success"], button.hubInviteDecision[data-tone="success"], .hubInviteDialog button[data-tone="success"] {
+    --hub-invite-tone: var(--jf-palette-success-main, var(--mui-palette-success-main, currentColor));
+}
+.hubInviteBadge[data-tone="warning"] { --hub-invite-tone: var(--jf-palette-warning-main, var(--mui-palette-warning-main, currentColor)); }
+.hubInviteBadge[data-tone="error"], button.hubInviteDecision[data-tone="error"], .hubInviteDialog button[data-tone="error"] {
+    --hub-invite-tone: var(--jf-palette-error-main, var(--mui-palette-error-main, currentColor));
+}
+.hubInviteGlyph { font-weight: 700; font-size: 1.1em; line-height: 1; margin-inline-end: .24em; }
+.hubInviteGlyph::before { content: attr(data-symbol); }
+.hubInviteDenyForm, .hubInviteDenyForm label { display: grid; gap: .5rem; }
+.hubInvitePopup {
+    position: fixed; inset: 0 auto auto 0; margin: 0;
+    width: min(22rem, calc(100vw - 1rem)); max-height: calc(100dvh - 1rem);
+}
+.hubInvitePopup::backdrop { background: rgb(0 0 0 / .18); }
+.hubInvitePopupBody { display: grid; gap: .6rem; padding: .9rem; }
+.hubInvitePopupBody form { display: grid; gap: .6rem; }
+.hubInviteDenyForm textarea {
+    box-sizing: border-box; width: 100%; max-height: 12rem; resize: vertical; padding: .45rem;
+    font: inherit; color: inherit; background: var(--jf-palette-background-paper, Canvas);
+    border: 1px solid color-mix(in srgb, currentColor 35%, transparent); border-radius: .4rem;
+}
+.hubInviteRow > .hubInviteConfirm { grid-column: 1 / -1; }
+@media (max-width: 37rem) {
+    .hubInviteRow { grid-template-columns: 1fr; }
+    .hubInviteDialog button { min-height: 2.65rem; }
+    .hubInviteDialog .hubInviteHeader { padding-inline-start: .85rem; }
+    .hubInviteBody { padding-inline: .85rem; }
+}
+.hubInviteIcon { min-inline-size: 2.75rem; min-block-size: 2.75rem; justify-content: center; }
+.hubInviteIcon .hubInviteGlyph { font-size: 1.3em; margin: 0; }

@@ -96,7 +96,7 @@ try {
     if (!catalogInstall) {
         await copyFile('src/Jellyfin.Plugin.PrivateSyncPlay/bin/Release/net10.0/Jellyfin.Plugin.PrivateSyncPlay.dll', join(root, 'config', 'plugins', 'PrivateSyncPlay', 'Jellyfin.Plugin.PrivateSyncPlay.dll'));
         await copyFile('src/Jellyfin.Plugin.PrivateSyncPlay/bin/Release/net10.0/Jellyfin.Plugin.PrivateSyncPlay.Api.dll', join(root, 'config', 'plugins', 'PrivateSyncPlay', 'Jellyfin.Plugin.PrivateSyncPlay.Api.dll'));
-        for(const dll of ['AccountHub.Api','PrivateSyncPlay.IntegrationStore'])await copyFile(`src/Jellyfin.Plugin.PrivateSyncPlay/bin/Release/net10.0/${dll}.dll`,join(root,'config','plugins','PrivateSyncPlay',`${dll}.dll`));
+        for(const dll of ['AccountHub.Api','PrivateSyncPlay.IntegrationStore','Jellyfin.Diagnostics'])await copyFile(`src/Jellyfin.Plugin.PrivateSyncPlay/bin/Release/net10.0/${dll}.dll`,join(root,'config','plugins','PrivateSyncPlay',`${dll}.dll`));
     } else {
         const catalog=JSON.parse(await readFile(join(packagesDirectory,'manifest.json'),'utf8'));
         if(testUpgrade) assert.equal(catalog[0].versions.length,2,'Upgrade fixtures must contain two real package versions');
@@ -136,6 +136,7 @@ try {
         '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=24', '-f', 'lavfi', '-i', 'sine=frequency=440',
         '-i','/test/embedded.srt','-map','0:v:0','-map','1:a:0','-map','2:s:0','-c:s','mov_text','-metadata:s:s:0','language=eng',
         '-t', '180', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', '/test/media/Party Test.mp4');
+    await copyFile(join(root, 'media', 'Party Test.mp4'), join(root, 'media', 'Second Fixture.mp4'));
     docker('run', '-d', '--name', name, '-p', '127.0.0.1::8096', '-p', '127.0.0.1::8920',
         ...(catalogInstall ? ['--network',network] : []),
         '-v', `${join(root,'config')}:/config`, '-v', `${join(root,'cache')}:/cache`, '-v', `${join(root,'media')}:/media:ro`, image);
@@ -304,17 +305,58 @@ try {
     const hostUpdates=await realtime(admin), friendUpdates=await realtime(friend);
     const otherHost=await login('party-admin','host-other-device');
     const otherHostUpdates=await realtime(otherHost);
+    const otherDevice=await login('party-friend','friend-new-device');
     const group = (await request('PrivateSyncPlay/Groups', { method:'POST', auth:admin, body:{Name:'Private Test',Mode:1,MaxViewers:3} })).data;
     await nativeUpdate(hostUpdates,'GroupJoined',group.groupId);
     assert.equal((await request('PrivateSyncPlay/Me',{auth:otherHost})).data.party ?? null,null,'Creation must not join another device of the owner');
     assert(!otherHostUpdates.some(m=>m.data?.type==='GroupJoined'),'Do not target another owner session');
     const me = (await request('PrivateSyncPlay/Me',{auth:admin})).data;
     assert.equal(me.party.id,group.groupId);
+    const viewPath = 'PrivateSyncPlay/View';
+    const administratorJoin = `PrivateSyncPlay/Groups/${group.groupId}/AdministratorJoin`;
+    await request(viewPath, {expected:401});
+    const friendView = (await request(viewPath, {auth:friend})).data;
+    assert.equal(friendView.me.defaultPartyName,"party-friend's party");
+    assert.deepEqual(friendView.parties, []);
+    assert.equal(friendView.canBrowsePrivateParties, false);
+    const disabledView = (await request(viewPath, {auth:otherHost})).data;
+    assert.equal(disabledView.me.defaultPartyName,"party-admin's party");
+    assert.deepEqual(disabledView.parties, []);
+    assert.equal(disabledView.canBrowsePrivateParties, false);
+    await request(administratorJoin, {method:'POST',auth:otherHost,expected:403});
+    const freshSettings = (await request(settingsPath, {auth:admin})).data;
+    await request(settingsPath, {method:'POST',auth:admin,body:{...freshSettings,allowAdministratorPartyBrowsing:true},expected:204});
+    const publicFixture = (await request('PrivateSyncPlay/Groups', {method:'POST',auth:friend,body:{Name:'Public browser fixture',Mode:0}})).data;
+    const adminView = (await request(viewPath, {auth:otherHost})).data;
+    assert.equal(adminView.canBrowsePrivateParties, true);
+    assert.deepEqual(adminView.parties.map(p=>[p.id,p.mode,p.state]), [[group.groupId,'Private','Idle'],[publicFixture.groupId,'Public','Idle']]);
+    assert(!JSON.stringify(adminView.parties).includes(me.party.code));
+    const ordinaryView = (await request(viewPath, {auth:otherDevice})).data;
+    assert.equal(ordinaryView.canBrowsePrivateParties, false);
+    assert.deepEqual(ordinaryView.parties.map(p=>p.id), [publicFixture.groupId]);
+    await request('SyncPlay/Leave', {method:'POST',auth:friend,expected:204});
+    await request(administratorJoin, {method:'POST',auth:friend,expected:403});
+    await request(administratorJoin, {method:'POST',auth:otherHost,extraHeaders:{Origin:'https://unrelated.invalid'},expected:403});
+    await request('SyncPlay/Join', {method:'POST',auth:otherHost,body:{GroupId:group.groupId},expected:404});
+    await request(administratorJoin, {method:'POST',auth:otherHost,expected:204});
+    await nativeUpdate(otherHostUpdates,'GroupJoined',group.groupId);
+    await request('SyncPlay/Leave', {method:'POST',auth:otherHost,expected:204});
+    const beforeJoin = (await request(viewPath, {auth:admin})).data;
+    const updates = request(`PrivateSyncPlay/Changes?cursor=${beforeJoin.cursor}`, {auth:admin});
     assert.equal((await request('SyncPlay/List',{auth:friend})).data.length,0);
     await request(`SyncPlay/${group.groupId}`,{auth:friend,expected:404});
     await request('SyncPlay/Join',{method:'POST',auth:friend,body:{GroupId:group.groupId},expected:404});
     await request('PrivateSyncPlay/JoinCode',{method:'POST',auth:friend,body:{Code:me.party.code.toLowerCase()},expected:204});
     await nativeUpdate(friendUpdates,'GroupJoined',group.groupId);
+    assert.equal((await updates).data.changed, true);
+    const ownerMembers = (await request(viewPath, {auth:admin})).data.members;
+    assert.equal(ownerMembers.participants.length, 2);
+    const memberView = (await request(viewPath, {auth:friend})).data;
+    assert.equal(memberView.me.party.name, 'Private Test');
+    assert.equal(memberView.me.party.code ?? null, null);
+    assert(memberView.members.participants.every(p => !Object.hasOwn(p, 'id')));
+    assert.equal(memberView.members.blocked, undefined);
+    console.log('PASS scoped Watch parties view, opt-in administrator discovery and native join, and server-driven private roster changes');
     console.log('PASS private list/detail/direct-join guards and join code');
     const accountOnly = (await request('PrivateSyncPlay/Invites',{method:'POST',auth:admin,body:{AllowGuests:false,MaxUses:1}})).data;
     const invite = (await request('PrivateSyncPlay/Invites',{method:'POST',auth:admin,body:{AllowGuests:true,MaxUses:2}})).data;
@@ -342,12 +384,14 @@ try {
     console.log('PASS HTTPS guest lease and no normal API privileges');
     if (!(await request('Library/VirtualFolders',{auth:admin})).data.some(v=>v.name==='Integration'))
         await request('Library/VirtualFolders?name=Integration&collectionType=movies&refreshLibrary=true', {method:'POST',auth:admin,body:{LibraryOptions:{EnableInternetProviders:false,PathInfos:[{Path:'/media'}]}},expected:204});
-    let item;
+    let item, otherItem;
     for(let i=0;i<60;i++) {
         const items=(await request('Items?Recursive=true&IncludeItemTypes=Movie&Fields=Path',{auth:admin})).data.items;
-        item=items?.find(i=>i.name.includes('Party Test')); if(item)break; await wait(1000);
+        item=items?.find(i=>i.name==='Party Test');
+        otherItem=items?.find(i=>i.name==='Second Fixture');
+        if(item && otherItem)break; await wait(1000);
     }
-    assert(item,'Synthetic movie not scanned');
+    assert(item && otherItem,'Synthetic movies not scanned');
     await request('SyncPlay/SetNewQueue',{method:'POST',auth:admin,body:{PlayingQueue:[item.id],PlayingItemPosition:0,StartPositionTicks:0},expected:204});
     await request('Sessions/Playing',{method:'POST',auth:admin,body:{ItemId:item.id,PositionTicks:0,IsPaused:false,CanSeek:true,PlayMethod:'DirectPlay',SubtitleStreamIndex:-1},expected:204});
     await request('SyncPlay/Unpause',{method:'POST',auth:admin,expected:204});
@@ -357,7 +401,16 @@ try {
     await nativeUpdate(friendUpdates,'GroupJoined',group.groupId);
     const joinedQueue=await nativeUpdate(friendUpdates,'PlayQueue',group.groupId);
     assert(JSON.stringify(joinedQueue).replaceAll('-','').toLowerCase().includes(item.id.replaceAll('-','').toLowerCase()),'Invite joining must receive the native current media queue');
-    console.log('PASS native sockets: exact creator session joins, private code/invite joins emit GroupJoined, active invite join receives PlayQueue');
+    await request('SyncPlay/Leave',{method:'POST',auth:friend,expected:204});
+    await wait(20);
+    friendUpdates.length=0;
+    await request('PrivateSyncPlay/JoinCode',{method:'POST',auth:friend,body:{Code:me.party.code},expected:204});
+    await nativeUpdate(friendUpdates,'GroupJoined',group.groupId);
+    const rejoinedQueue=(await nativeUpdate(friendUpdates,'PlayQueue',group.groupId)).data;
+    assert(Date.parse(rejoinedQueue.lastUpdate)>Date.parse(joinedQueue.data.lastUpdate),'Rejoining must deliver a queue Web will accept');
+    assert.deepEqual(rejoinedQueue.playlist,joinedQueue.data.playlist,'Join must preserve native playlist entries');
+    await request('SyncPlay/Unpause',{method:'POST',auth:admin,expected:204});
+    console.log('PASS native sockets: exact creator session joins, private code/invite joins emit GroupJoined, active join and rejoin receive a fresh native PlayQueue');
     let state;
     for(let i=0;i<30;i++) { state=(await request('PrivateSyncPlay/Guest/State',{guest:true})).data; if(state.ready)break; await wait(1000); }
     assert(state.ready,'Guest HLS did not start');
@@ -384,19 +437,36 @@ try {
     async function progress(position,index) {
         await request('Sessions/Playing/Progress',{method:'POST',auth:admin,body:{ItemId:item.id,PositionTicks:position*10000000,IsPaused:false,CanSeek:true,PlayMethod:'DirectPlay',SubtitleStreamIndex:index},expected:204});
     }
+    async function seekParty(position) {
+        await request('SyncPlay/Seek',{method:'POST',auth:admin,body:{PositionTicks:position*10000000},expected:204});
+        await request('SyncPlay/Unpause',{method:'POST',auth:admin,expected:204});
+    }
     async function readyGuest(matches) {
         return waitForGuestState(async () => (await request('PrivateSyncPlay/Guest/State',{guest:true})).data, matches);
     }
+    await request('Sessions/Playing',{method:'POST',auth:admin,body:{ItemId:otherItem.id,PositionTicks:0,IsPaused:false,CanSeek:true,PlayMethod:'DirectPlay',SubtitleStreamIndex:-1},expected:204});
+    await request(`PrivateSyncPlay/Guest/media/${state.generation}/index.m3u8`,{guest:true,expected:410});
+    const mismatched=(await request('PrivateSyncPlay/Guest/State',{guest:true})).data;
+    assert.equal(mismatched.playing,false,'A session report outside the native queue must not choose guest media');
+    assert.equal(mismatched.generation ?? null,null);
+    await request('Sessions/Playing',{method:'POST',auth:admin,body:{ItemId:item.id,PositionTicks:0,IsPaused:false,CanSeek:true,PlayMethod:'DirectPlay',SubtitleStreamIndex:-1},expected:204});
+    state=await readyGuest();
+    console.log('PASS off-queue session playback cannot select guest media or keep the previous stream accessible');
     await progress(0,ass.index);
     const burned=await readyGuest(s=>s.generation!==state.generation && s.burnedSubtitleIndex===ass.index && s.playbackMethod==='Transcode');
     assert.equal(burned.burnedSubtitleIndex,ass.index); assert.equal(burned.playbackMethod,'Transcode');
     assert(docker('top',name,'-eo','pid,args').includes('subtitles='),'Styled captions must use native FFmpeg rendering');
-    await progress(60,-1);
-    const sought=await readyGuest(s=>s.generation!==burned.generation && s.offset===60 && s.playbackMethod==='Remux' && s.selectedSubtitleIndex===-1);
-    assert.equal(sought.offset,60); assert.equal(sought.playbackMethod,'Remux');
+    await request('SyncPlay/Pause',{method:'POST',auth:admin,expected:204});
+    assert.equal((await request('PrivateSyncPlay/Guest/State',{guest:true})).data.paused,true,'Guests must pause even without a session progress report');
+    await request(`PrivateSyncPlay/Guest/media/${burned.generation}/index.m3u8`,{guest:true,expected:[404,410]});
+    await request('SyncPlay/Unpause',{method:'POST',auth:admin,expected:204});
+    await progress(0,-1);
+    await seekParty(60);
+    const sought=await readyGuest(s=>s.generation!==burned.generation && s.offset>=60 && s.offset<63 && s.playbackMethod==='Remux' && s.selectedSubtitleIndex===-1);
+    assert.equal(sought.playbackMethod,'Remux');
     const seekCaptions=(await request(`PrivateSyncPlay/Guest/media/${sought.generation}/subtitles/${sought.subtitles[0].index}.vtt`,{guest:true})).data;
     assert(seekCaptions.includes('00:01:00'),'Text delivery preserves movie timestamps for the player offset adjustment');
-    await progress(0,-1); state=await readyGuest(s=>s.generation!==sought.generation && s.offset===0 && s.playbackMethod==='Remux' && s.selectedSubtitleIndex===-1);
+    await seekParty(0); state=await readyGuest(s=>s.generation!==sought.generation && s.offset<3 && s.playbackMethod==='Remux' && s.selectedSubtitleIndex===-1);
     console.log('PASS embedded/external text subtitles, native styled burn-in, seek offsets and scoped subtitle guards');
     // Create real member-owned HLS, then borrow it without forwarding its URLs/tokens or starting another encoder.
     const nativePlaySession='native-party-'+Date.now();
@@ -509,7 +579,6 @@ try {
     await request(partyBase+`/Participants/${accountParticipant.id}`,{method:'DELETE',auth:admin,expected:204});
     await request('PrivateSyncPlay/JoinCode',{method:'POST',auth:friend,body:{Code:me.party.code},expected:403});
     await request('PrivateSyncPlay/JoinInvite',{method:'POST',auth:friend,body:{Token:invite.token},expected:403});
-    const otherDevice=await login('party-friend','friend-new-device');
     await request('PrivateSyncPlay/JoinCode',{method:'POST',auth:otherDevice,body:{Code:me.party.code},expected:403});
     management=(await request(partyBase+'/Management',{auth:admin})).data;assert(management.blocked.some(p=>p.id===accountParticipant.id));
     await request(partyBase+`/Blocked/${accountParticipant.id}/Unblock`,{method:'POST',auth:admin,expected:204});
@@ -521,6 +590,7 @@ try {
     await request('PrivateSyncPlay/JoinCode',{method:'POST',auth:friend,body:{Code:me.party.code},expected:204});
     assert.equal((await request('PrivateSyncPlay/Me',{auth:friend})).data.party.canControlPlayback,false,'Rejoining must not reset account permissions');
     await request(partyBase+`/Participants/${accountParticipant.id}/Permissions`,{method:'POST',auth:admin,body:{Kind:'account',ControlPlayback:true,EditQueue:true},expected:204});
+    await request('SyncPlay/Unpause',{method:'POST',auth:admin,expected:204});
     state=await readyGuest();
     console.log('PASS real owner moderation, native request guards, administrator-only guest options, shared-link kicks, account blocks/unblocks and locked joining');
     const ownerPolicy=(await request(`Users/${admin.user.id}`,{auth:admin})).data.policy;
@@ -652,8 +722,32 @@ try {
     await request(settingsPath,{method:'POST',auth:admin,body:settings,expected:204});
     const publicGroup=(await request('SyncPlay/New',{method:'POST',auth:admin,body:{GroupName:'Public Test'}})).data;
     assert.equal((await request('SyncPlay/List',{auth:friend})).data[0].groupId,publicGroup.groupId);
+    const friendGroup = (await request('PrivateSyncPlay/Groups',{method:'POST',auth:friend,body:{Name:'Another public party',Mode:0}})).data;
+    const publicView = async auth => (await request(viewPath,{auth})).data.parties;
+    assert.deepEqual(await publicView(admin), [], 'Browsing is hidden for an active party member');
+    assert.deepEqual(await publicView(friend), []);
+    assert.deepEqual((await publicView(otherHost)).map(p=>p.id), [publicGroup.groupId,friendGroup.groupId], 'Your parties are pinned before newer parties');
+    assert.deepEqual((await publicView(otherDevice)).map(p=>p.id), [friendGroup.groupId,publicGroup.groupId], 'Ownership follows the account, not the device');
+    await request('SyncPlay/SetNewQueue',{method:'POST',auth:admin,body:{PlayingQueue:[item.id],PlayingItemPosition:0,StartPositionTicks:200000000},expected:204});
+    await request('SyncPlay/Unpause',{method:'POST',auth:admin,expected:204});
+    let listing = (await publicView(otherDevice)).find(p=>p.id===publicGroup.groupId);
+    assert.equal(listing.state,'Playing');
+    assert(sameId(listing.media.id,item.id));
+    assert(listing.media.duration>=180 && listing.media.position>=20);
+    assert.equal(listing.viewers,1);
+    assert.equal(listing.avatars.length,1);
+    await request('SyncPlay/Pause',{method:'POST',auth:admin,expected:204});
+    assert.equal((await publicView(otherDevice)).find(p=>p.id===publicGroup.groupId).state,'Paused');
+    const friendPolicy = (await request(`Users/${friend.user.id}`,{auth:admin})).data.policy;
+    await request(`Users/${friend.user.id}/Policy`,{method:'POST',auth:admin,body:{...friendPolicy,enableAllFolders:false,enabledFolders:[]},expected:204});
+    listing = (await publicView(otherDevice)).find(p=>p.id===publicGroup.groupId);
+    assert.equal(listing.media ?? null,null);
+    assert.equal(listing.canJoin,false);
+    assert(listing.avatars.every(a => !a.name && !a.imageId), 'A restricted listing exposes viewer counts, not account identity.');
+    await request(`Users/${friend.user.id}/Policy`,{method:'POST',auth:admin,body:friendPolicy,expected:204});
+    await request('SyncPlay/Leave',{method:'POST',auth:friend,expected:204});
     await request('SyncPlay/Leave',{method:'POST',auth:admin,expected:204});
-    console.log('PASS per-user guest/creation denies, stock creation defaults and public browsing');
+    console.log('PASS per-user guest/creation denies, stock creation defaults, public ordering and playback, and restricted media redaction');
     if (withConsumer) {
         const generated=(await request('WatchPartyExample/Invite',{method:'POST',auth:admin,body:{ServerBaseUrl:base,AllowGuests:true}})).data;
         assert(generated.providerAvailable);

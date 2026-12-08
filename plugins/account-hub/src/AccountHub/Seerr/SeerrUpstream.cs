@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using AccountHub.Core;
@@ -39,49 +37,61 @@ public sealed class SeerrConnectionDiscovery(IPluginManager plugins, PluginSetti
 
 public sealed class SeerrUpstream(SeerrClient client, SeerrConnectionDiscovery discovery) : ISeerrUpstream
 {
+    private const int JellyfinUserType = 3; // Reviewed Seerr UserType.JELLYFIN.
     public async Task<ISeerrSession> OpenAsync(CancellationToken ct)
     {
         var connection = await discovery.ResolveAsync(ct);
         var frozen = client.Snapshot(connection.Settings);
         var status = await frozen.ReadDocumentAsync("/status?checkUpdateAvailable=false", ct);
         var version = status.GetProperty("version").GetString();
-        if (version is not ("3.5.1" or "v3.5.1")) throw new HubException("seerr_version_unsupported", "Lifecycle writes require source-reviewed Seerr 3.5.1");
+        // The reviewed 3.5.2 routes preserve ordinary-user semantics and protect administrator targets.
+        if (version is not ("3.5.1" or "v3.5.1" or "3.5.2" or "v3.5.2"))
+            throw new HubException("seerr_version_unsupported", "Lifecycle actions require a reviewed Seerr release. Use 3.5.1 or 3.5.2.");
         var main = await frozen.ReadDocumentAsync("/settings/main", ct);
         if (main.GetProperty("mediaServerType").GetInt32() != 2) throw new HubException("seerr_native_server_required", "Seerr must use Jellyfin as its media server");
         var owner = await frozen.GetUserAsync(1, ct);
-        if (owner?.CreatedAt is not { Length: > 0 } || !Guid.TryParse(owner.JellyfinUserId, out var ownerNative)) throw new HubException("seerr_connection_unverified", "Cannot establish immutable owner/instance evidence");
+        if (owner?.CreatedAt is not { Length: > 0 } || owner.UserType != JellyfinUserType || !Guid.TryParse(owner.JellyfinUserId, out var ownerNative) || ownerNative == Guid.Empty) throw new HubException("seerr_connection_unverified", "Cannot establish immutable owner/instance evidence");
         var defaults = main.GetProperty("defaultQuotas");
         SeerrQuota Quota(string kind) { var q = defaults.GetProperty(kind); return new(NullableInt(q, "quotaLimit"), NullableInt(q, "quotaDays")); }
         var canonical = SeerrDestination.ApiUri(connection.Settings.SeerrUrl!, "/user", connection.Settings.SeerrAllowHttp).GetLeftPart(UriPartial.Path);
-        var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical + "\n" + ownerNative.ToString("N") + "\n" + owner.CreatedAt)));
+        var fingerprint = SeerrConnectionIdentity.Stable(ownerNative, owner.CreatedAt);
         // The settings document may include API keys. Project only these fields; never persist/return the document.
-        var capabilities = new SeerrCapabilities(fingerprint, version, main.GetProperty("defaultPermissions").GetInt64(), Quota("movie"), Quota("tv"), connection.Source);
+        var capabilities = new SeerrCapabilities(fingerprint, version, main.GetProperty("defaultPermissions").GetInt64(), Quota("movie"), Quota("tv"), connection.Source)
+        { LegacyFingerprint = SeerrConnectionIdentity.Legacy(canonical, ownerNative, owner.CreatedAt) };
         return new Session(frozen, capabilities);
     }
     internal static int? NullableInt(JsonElement value, string key) => value.TryGetProperty(key, out var p) && p.ValueKind == JsonValueKind.Number ? p.GetInt32() : null;
     private sealed class Session(SeerrClient client, SeerrCapabilities capabilities) : ISeerrSession
     {
         public SeerrCapabilities Capabilities => capabilities;
-        private static SeerrAccount Account(SeerrUser u) => new(u.Id, Guid.TryParse(u.JellyfinUserId, out var native) ? native : null, u.Permissions, u.CreatedAt ?? "", u.Username);
+        private static SeerrAccount Account(SeerrUser u) => new(u.Id, Guid.TryParse(u.JellyfinUserId, out var native) ? native : null, u.Permissions, u.CreatedAt ?? "", u.Username, u.UserType == JellyfinUserType);
         public async Task<SeerrAccount?> FindAsync(int id, CancellationToken ct) => await client.GetUserAsync(id, ct) is { } u ? Account(u) : null;
         public async Task<SeerrAccount?> FindNativeAsync(Guid id, CancellationToken ct)
         {
             var exact = await client.GetUserByJellyfinIdAsync(id, ct);
             // The lookup route uses findOne, not a uniqueness constraint. Verify uniqueness with bounded pagination.
-            SeerrUser? match = null;
+            var matches = (await ListAccountsAsync(ct)).Where(account => account.NativeId == id).Take(2).ToArray();
+            if (matches.Length > 1) throw new HubException("seerr_identity_ambiguous", "Multiple upstream accounts carry the native ID");
+            var match = matches.SingleOrDefault();
+            if (exact?.Id != match?.Id || exact is not null && (exact.CreatedAt != match?.CreatedAt || (exact.UserType == JellyfinUserType) != match?.Jellyfin))
+                throw new HubException("seerr_identity_mismatch", "Upstream identity lookup and directory disagree");
+            return match;
+        }
+        public async Task<IReadOnlyList<SeerrAccount>> ListAccountsAsync(CancellationToken ct)
+        {
+            var rows = new List<SeerrAccount>();
+            var previousId = 0;
             for (var skip = 0; skip <= 10000; skip += 100)
             {
                 var page = await client.GetUsersAsync(100, ct, skip);
-                foreach (var candidate in page.Where(u => Guid.TryParse(u.JellyfinUserId, out var native) && native == id))
+                if (page.Count > 100 || skip + page.Count > 10000) break;
+                foreach (var candidate in page)
                 {
-                    if (match is not null) throw new HubException("seerr_identity_ambiguous", "Multiple upstream accounts carry the native ID");
-                    match = candidate;
+                    if (candidate.Id <= previousId) throw new HubException("seerr_directory_changed", "Seerr users changed while reading the directory. Try again.");
+                    previousId = candidate.Id;
+                    rows.Add(Account(candidate));
                 }
-                if (page.Count < 100)
-                {
-                    if (exact?.Id != match?.Id) throw new HubException("seerr_identity_mismatch", "Upstream identity lookup and directory disagree");
-                    return match is null ? null : Account(match);
-                }
+                if (page.Count < 100) return rows;
             }
             throw new HubException("seerr_directory_bound", "Cannot prove uniqueness beyond 10000 upstream accounts");
         }

@@ -7,110 +7,156 @@
     let current;
     let hubCurrent;
     let busy = false;
-    let active = true, epoch = 0, cancelOptIn;
+    let active = true, epoch = 0;
+    let nativeSession = ApiClient.accessToken?.() ?? null;
+    const pendingCommands = new Map();
     let accountDraft = {};
-    const value = (o, name) => o[name] ?? o[name[0].toUpperCase() + name.slice(1)];
-    const badge = (id, update) => window.SuiteAdminUI?.integration(page, id, update);
+    let journalRead;
+    let seerrTest;
+    let requestsVersion = 0, requestOffset = 0, deliveryLoad;
+    const requestsPageSize = 25;
+    const requestsVisible = () => !el('dqBacklog').closest('[data-workspace-panel]').hidden;
+    const commandId = () => window.DeletionRequestsUI.commandId();
+    let statusNeedsRefresh = false;
+    const value = (o, name) => o?.[name] ?? o?.[name[0].toUpperCase() + name.slice(1)];
     const authorityNumber = v => ({ Denied: 0, OwnRequests: 1, AnyAccessibleItem: 2 })[v] ?? v;
     const normalizedId = id => id.replaceAll('-', '').toLowerCase();
     // Jellyfin renders Guid values without hyphens, but System.Text.Json's Guid dictionary keys require D format.
     const policyId = id => normalizedId(id).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
-    function previewPolicy() {
-        el('dqPolicyControls').disabled=el('dqSuspend').checked;
-        el('dqApprovalOptions').hidden=!el('dqRequireAdminApproval').checked;
-        el('dqApprovalDays').disabled=!el('dqRequireAdminApproval').checked;
-        el('dqApprovalPreview').hidden=!el('dqRequireAdminApproval').checked;
-        el('dqActivityTimeoutOptions').hidden=!el('dqActivityTimeoutEnabled').checked;
-        el('dqActivityTimeoutDays').disabled=!el('dqActivityTimeoutEnabled').checked;
-        el('dqApprovalPreview').textContent = el('dqRequireAdminApproval').checked ? 'Approval required after either eligibility path.' : '';
-        const number=id=>{const input=el(id);return input.value&&input.checkValidity()?Number(input.value):null;};
-        window.DeletionQueueTimeline?.policy(el('dqPolicyTimeline'),{activityDays:number('dqDays'),delayHours:number('dqHours'),approvalDays:number('dqApprovalDays'),requireApproval:el('dqRequireAdminApproval').checked,paused:el('dqSuspend').checked,activityTimeoutEnabled:el('dqActivityTimeoutEnabled').checked,activityTimeoutDays:number('dqActivityTimeoutDays')});
-    }
-    el('dqDelayDays').addEventListener('input', () => {
-        const days = el('dqDelayDays').valueAsNumber;
-        el('dqHours').value = Number.isFinite(days) ? String(Math.round(days * 24)) : '';
-        previewPolicy();
-    });
-    el('dqHours').addEventListener('input', () => { el('dqDelayDays').value = el('dqHours').value ? Number(el('dqHours').value) / 24 : ''; previewPolicy(); });
-    for (const id of ['dqDays', 'dqApprovalDays', 'dqActivityTimeoutDays', 'dqActivityTimeoutEnabled', 'dqRequireAdminApproval', 'dqAuto', 'dqSuspend']) el(id).addEventListener('input', previewPolicy);
-    const confirmOptIn = () => new Promise(resolve => {
-        const dialog = el('dqOptInDialog');
-        const finish = result => { cancelOptIn = null; dialog.close(); el('dqOptInCancel').onclick = null; el('dqOptInYes').onclick = null; dialog.oncancel = null; resolve(result); };
-        cancelOptIn = () => finish(false);
-        el('dqOptInCancel').onclick = () => finish(false); el('dqOptInYes').onclick = () => finish(true);
-        dialog.oncancel = e => { e.preventDefault(); finish(false); };
-        dialog.showModal();
-    });
     const clearEvidence = () => {
         current = null; hubCurrent = null;
         for (const id of ['dqUsers', 'dqCoverage', 'dqBacklog', 'dqJournal']) el(id).replaceChildren();
+        el('dqJournalStatus').textContent = '';
         accountDraft = {}; el('dqResetUser').disabled = true; el('dqEnhanced').disabled = true;
+        el('dqAccountSearch').value = '';
         el('dqKey').value = ''; el('dqUrl').value = '';
+        el('dqSharedSeerrUrl').value = ''; el('dqSharedSeerr').hidden = true;
+        el('dqSeerrSource').textContent = ''; el('dqTestConnection').disabled = true;
         el('dqEnhancedStatus').textContent = ''; el('dqConnectionResult').textContent = '';
+        el('dqRequestsPaging').hidden = true;
+        el('dqRequestsStatus').textContent = '';
+        el('dqRemovalPause').disabled = true;
+        el('dqRemovalPauseStatus').textContent = '';
+        el('dqRemoveSeerr').hidden = true;
+        el('dqDeliverySettings').open = false;
+        page.querySelector('[data-active-requests]').hidden = true;
+        page.querySelector('[data-workspace-summary]').replaceChildren();
     };
-    const error = e => { if (!active || e?.name === 'AbortError') return; clearEvidence(); el('dqError').textContent = 'Operation unavailable. Refresh and review your session, revisions and integrity status.'; console.warn('Deletion queue operation failed', e?.status); };
+    const failure = (error, fallback) => window.DeletionRequestsUI?.failure(error, fallback) || fallback;
+    const error = (e, reset = false) => {
+        if (!active || e?.name === 'AbortError') return;
+        if (reset) clearEvidence();
+        el('dqError').textContent = failure(e, 'Could not confirm the update. Refresh to check the current settings.');
+    };
+    const make = (tag, text) => {
+        const element = document.createElement(tag);
+        if (text !== undefined) element.textContent = text;
+        return element;
+    };
+    const statusBadge = (text, tone) => window.SuiteAdminUI?.badge?.(text, tone) || make('span', text);
+    const stateBadge = (ok, good, other) => statusBadge(ok ? good : other, ok ? 'success' : 'warning');
+    const dateText = timestamp => timestamp ? new Date(timestamp).toLocaleString() : 'Not recorded';
+    function table(host, columns, rows) {
+        const grid = make('table'), head = make('thead'), header = make('tr'), body = make('tbody');
+        for (const label of columns) { const th = make('th', label); th.scope = 'col'; header.append(th); }
+        head.append(header); grid.append(head, body);
+        for (const row of rows) {
+            const tr = make('tr');
+            for (const cell of row) {
+                const td = make('td');
+                td.append(cell instanceof Node ? cell : document.createTextNode(String(cell ?? '—')));
+                tr.append(td);
+            }
+            body.append(tr);
+        }
+        host.classList.add('suiteTableWrap');
+        host.replaceChildren(grid);
+    }
     const request = async (path, method = 'GET', body) => {
         const view = epoch;
         if (!active) throw new DOMException('View closed', 'AbortError');
-        const result = await ApiClient.ajax({
+        if ((ApiClient.accessToken?.() ?? null) !== nativeSession) { hide(); throw new DOMException('Session changed', 'AbortError'); }
+        const key = method + ':' + path;
+        let pending = pendingCommands.get(key);
+        if (!pending) { pending = ApiClient.ajax({
         url: ApiClient.getUrl('DeletionQueue/' + path), type: method,
         dataType: method === 'GET' || path === 'admin/seerr/test' ? 'json' : undefined,
         contentType: 'application/json', data: body ? JSON.stringify(body) : undefined
-        });
+        }); pendingCommands.set(key, pending); }
+        let result;
+        try { result = await pending; }
+        catch (failure) {
+            if (!active || view !== epoch || (ApiClient.accessToken?.() ?? null) !== nativeSession)
+                throw new DOMException('Session changed', 'AbortError');
+            if (typeof failure?.clone === 'function') {
+                const payload = await failure.clone().json().catch(() => null);
+                if (!active || view !== epoch || (ApiClient.accessToken?.() ?? null) !== nativeSession)
+                    throw new DOMException('Session changed', 'AbortError');
+                throw Object.assign(new Error('Deletion Requests command failed'), { status: failure.status, responseJSON: payload });
+            }
+            throw failure;
+        }
+        finally { if (pendingCommands.get(key) === pending) pendingCommands.delete(key); }
         if (!active || view !== epoch) throw new DOMException('View closed', 'AbortError');
+        if ((ApiClient.accessToken?.() ?? null) !== nativeSession) { hide(); throw new DOMException('Session changed', 'AbortError'); }
         return result;
     };
+    async function refreshJournal() {
+        const disclosure = el('dqJournalDisclosure');
+        if (!active || disclosure.closest('[hidden]') || !disclosure.open || journalRead) return;
+        const pending = request('admin/request-journal');
+        journalRead = pending;
+        const status = el('dqJournalStatus');
+        status.textContent = 'Loading journal…';
+        try {
+            const entries = await pending;
+            if (journalRead !== pending || disclosure.closest('[hidden]') || !disclosure.open) return;
+            table(el('dqJournal'), ['Sequence', 'Time', 'Event', 'Actor'], entries.map(entry => [
+                value(entry, 'sequence'), dateText(value(entry, 'at')), value(entry, 'kind'), value(entry, 'actor')
+            ]));
+            status.textContent = '';
+        } catch (err) {
+            if (journalRead === pending && err?.name !== 'AbortError') status.textContent = 'Could not load the journal. Try refreshing it.';
+        } finally {
+            if (journalRead === pending) journalRead = undefined;
+        }
+    }
     async function refresh() {
         if (busy || !active) return;
         const view = epoch;
         busy = true;
         page.setAttribute('aria-busy', 'true');
         try {
-            current = await request('admin/status');
+            current = await request('admin/status?includeDiagnostics=false&includeRequests=false');
+            statusNeedsRefresh = false;
             el('dqError').textContent = '';
-            el('dqMode').textContent = value(current, 'mode');
-            badge('deletion-queue', { working: !!value(current, 'storageAvailable'), state: value(current, 'storageAvailable') ? 'Working · monitoring' : 'Unavailable', detail: value(current, 'mode') });
-            badge('notifications', { working: value(current, 'notificationsReady') === true, state: value(current, 'notificationsReady') === true ? 'Ready' : 'Not ready', detail: 'New removal requests require standalone Notifications with registered types and scoped commands. Existing consent, Undo and history remain available during provider failure.' });
-            if (!value(current, 'storageAvailable')) { clearEvidence(); el('dqError').textContent = 'Storage failed integrity validation; no reset was performed.'; return; }
+            if (!value(current, 'storageAvailable')) { clearEvidence(); el('dqError').textContent = 'Request storage could not be verified. Check Diagnostics before making changes.'; return; }
             const policy = value(current, 'policy');
+            page.dispatchEvent(new CustomEvent('dq-status',{detail:{
+                activeCount: value(current, 'activeCount'),
+                notificationsReady: value(current,'notificationsReady'),
+                removalAvailable: value(current,'executionAvailable') === true,
+                paused: value(policy,'suspended'),
+                providerConfigured: value(current,'arrRemovalConfigured')
+            }}));
+            const pause = el('dqRemovalPause');
+            pause.textContent = value(policy, 'suspended') ? 'Resume automatic removal' : 'Pause automatic removal';
+            pause.disabled = false;
             const seerr = value(current, 'seerr');
-            const settings = await request('admin/account-hub/v1/settings');
-            if (!settings.ok) throw new Error('Hub adapter unavailable');
-            hubCurrent = settings.data;
-            el('dqHubEnabled').checked = hubCurrent.hubIntegrationEnabled;
-            el('dqPublishAudit').checked = hubCurrent.publishAudit;
-            el('dqDeviceBell').checked = hubCurrent.deviceBell;
-            el('dqHubFallback').value = hubCurrent.hubFallbackAfterMinutes;
-            try {
-                const health = await request('admin/dependencies'), dependencies = health.data.items;
-                const hub = dependencies.find(item => item.id === 'account-hub');
-                for (const item of dependencies) if (item.id !== 'notifications') badge(item.id, { working: item.available, state: item.available ? 'Available' : 'Unavailable', detail: item.reason + ' ' + (item.available ? '' : item.fix) });
-                for (const id of ['dqHubEnabled', 'dqPublishAudit', 'dqHubFallback']) { el(id).disabled = !hub?.available;el(id).closest('.checkboxContainer,.inputContainer').hidden=!hub?.available; }
-            } catch {
-                if (!active || view !== epoch) return;
-                badge('account-hub', { working: false, state: 'Not verified', detail: 'Optional integration health could not be verified. Check Dashboard → Plugins and restart. Local queue features remain independent.' });
-                for (const id of ['dqHubEnabled', 'dqPublishAudit', 'dqHubFallback']) {el(id).disabled = true;el(id).closest('.checkboxContainer,.inputContainer').hidden=true;}
-            }
-            el('dqUrl').value = value(seerr, 'baseUrl');
+            const sharedUrl = value(seerr, 'sharedBaseUrl');
+            el('dqSharedSeerrUrl').value = sharedUrl || '';
+            el('dqSharedSeerr').hidden = !sharedUrl;
+            el('dqSeerrSource').textContent = sharedUrl
+                ? 'Requester details use Account Hub’s connection.'
+                : value(seerr, 'keyConfigured') ? 'Using the connection saved here.'
+                    : value(seerr, 'baseUrl') ? 'Enter the API key to restore the connection saved here.'
+                    : 'Configure Seerr in Account Hub to share requester details, or save a separate connection here.';
+            el('dqUrl').value = value(seerr, 'baseUrl') || '';
             el('dqKey').value = '';
+            el('dqKey').placeholder = value(seerr, 'keyConfigured') ? 'Leave blank to keep saved key' : '';
+            el('dqTestConnection').disabled = !!seerrTest || !(sharedUrl || value(seerr, 'keyConfigured'));
+            el('dqRemoveSeerr').hidden = !value(seerr, 'baseUrl') && !value(seerr, 'keyConfigured');
             el('dqAuthority').value = authorityNumber(value(policy, 'defaultAuthority'));
-            el('dqDays').value = value(policy, 'activityDays');
-            el('dqRecentHistoryDays').value=value(policy,'recentHistoryDays')??7;
-            el('dqActivityTimeoutEnabled').checked = value(policy, 'activityWaitTimeoutEnabled') === true;
-            el('dqActivityTimeoutDays').value = value(policy, 'activityWaitTimeoutDays') ?? 45;
-            el('dqHours').value = value(policy, 'delayHours');
-            el('dqDelayDays').value = value(policy, 'delayHours') / 24;
-            el('dqAuto').checked = value(policy, 'automaticDeletion') && value(policy, 'seerrManagedDeletionAcknowledged');
-            const monitoringHealthy = value(current, 'clockHealthy') !== false && value(current, 'collectorHealthy') !== false && value(current, 'coverageHealthy') !== false;
-            badge('deletion-queue', { working: monitoringHealthy, state: !monitoringHealthy ? 'Needs attention' : value(policy, 'suspended') ? 'Paused' : el('dqAuto').checked ? 'Automatic · safety gated' : 'Monitoring', detail: value(current,'collectorRunning')===false?'Activity collector stopped. Restart Jellyfin and inspect the server log; requests remain safety-blocked.':value(current,'coverageProblem')==='CollectorFailure'?'Activity collection was interrupted. A new observation window is starting; fresh native history and live-playback checks are still required.':'Activity and request checks are safety-gated. Changes re-evaluate active requests without executing deletions.' });
-            const seerrConfigured = !!value(seerr, 'baseUrl') && value(seerr, 'keyConfigured') === true;
-            badge('seerr', { name: 'Seerr API', state: seerrConfigured ? 'Saved · not tested' : 'Not configured', working: null, detail: 'Use Test connection to verify the saved key and Jellyfin server identity without changing media. Draft edits are not sent by a test.', version: null });
-            el('dqAuto').disabled = !seerrConfigured && !el('dqAuto').checked;
-            el('dqSeerrDependency').textContent = seerrConfigured ? '' : 'Configure and test Seerr to enable automatic removal.';
-            el('dqRequireAdminApproval').checked = value(policy, 'requireAdministratorApproval');
-            el('dqApprovalDays').value = value(policy, 'administratorApprovalDays') ?? 30;
-            el('dqSuspend').checked = value(policy, 'suspended');
-            previewPolicy();
             const selected = el('dqUsers').value;
             el('dqUsers').replaceChildren();
             const overrides = value(policy, 'accounts');
@@ -120,101 +166,264 @@
                 option.textContent = value(account, 'username'); el('dqUsers').append(option);
             }
             if ([...el('dqUsers').options].some(o => o.value === selected)) el('dqUsers').value = selected;
-            el('dqResetUser').disabled = !el('dqUsers').value;
-            el('dqUserAuthority').value = accountDraft[el('dqUsers').value] ?? '';
+            filterAccounts();
             const available = value(value(current, 'enhanced'), 'connectionAvailable');
             el('dqEnhanced').disabled = false;
             el('dqEnhanced').hidden = !available;
             el('dqEnhancedStatus').textContent = '';
-            badge('enhanced', { name: 'Jellyfin Enhanced', state: available ? 'Copy available' : undefined, detail: 'Optional Requests/Calendar integration and server-side Seerr connection copying. Use Copy Jellyfin Enhanced connection to check whether its connection can be copied.' });
-            const coverage={
-                coverageSince: value(current, 'coverageSince'), heartbeat: value(current, 'lastHeartbeat'),
-                healthy: value(current, 'coverageHealthy'), clockHealthy: value(current, 'clockHealthy'),
-                problem: value(current, 'coverageProblem'), localIntegrityVerified: value(current, 'localIntegrityVerified'),
-                continuousWindowCollected: value(current, 'continuousWindowCollected'), perProposalInventoryChecksEnabled: value(current, 'perProposalInventoryChecksEnabled'),
-                seerrDelegationTrusted: value(current, 'seerrDelegationTrusted'),
-                independentRollbackProtection: value(current, 'independentRollbackProtection'),
-                historyAuthentication: value(current, 'historyAuthentication'),
-                integration: value(current, 'integration')
-            };
-            const make=(tag,text)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e;};
-            const statusBadge=(text,tone)=>{if(window.SuiteAdminUI?.badge)return window.SuiteAdminUI.badge(text,tone);const badge=make('span');badge.className='suiteStatusBadge';badge.dataset.tone=tone;const icon=make('span',tone==='success'?'check_circle':tone==='warning'?'pending':'info');icon.className='material-icons';icon.setAttribute('aria-hidden','true');badge.append(icon,document.createTextNode(String(text??'—')));return badge;};
-            function table(host,columns,rows,selectable=false){host.replaceChildren();host.classList.add('suiteTableWrap');const table=make('table'),head=make('thead'),header=make('tr'),body=make('tbody');
-                for(const label of [...(selectable?['']:[]),...columns]){const th=make('th',label);th.scope='col';header.append(th);}head.append(header);table.append(head,body);host.append(table);
-                const choices=[];for(const row of rows){const tr=make('tr');if(selectable){const choice=make('input');choice.type='checkbox';choice.setAttribute('aria-label',typeof row[0]==='string'?row[0]:'Select row');const td=make('td');td.append(choice);tr.append(td);choices.push(choice);}for(const value of row){const td=make('td');td.append(value instanceof Node?value:document.createTextNode(String(value??'—')));tr.append(td);}body.append(tr);}
-                if(selectable){const all=make('input');all.type='checkbox';all.setAttribute('aria-label','Select all shown rows');header.firstChild.append(all);all.onchange=()=>{for(const choice of choices){choice.checked=all.checked;choice.closest('tr').classList.toggle('dq-row-selected',choice.checked);}};for(const choice of choices)choice.onchange=()=>{all.checked=choices.every(c=>c.checked);all.indeterminate=choices.some(c=>c.checked)&&!all.checked;choice.closest('tr').classList.toggle('dq-row-selected',choice.checked);};}
-            }
-            table(el('dqCoverage'),['Check','Status'],Object.entries(coverage).map(([key,item])=>[key.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/^./,c=>c.toUpperCase()),typeof item==='boolean'?statusBadge(item?'Verified':'Not verified',item?'success':'warning'):item&&typeof item==='object'?JSON.stringify(item):item??'Not recorded']));
-            el('dqBacklog').replaceChildren();
-            const backlog=[];
-            for (const proposal of value(current, 'proposals')) {
-                const details = document.createElement('details'); const summary = document.createElement('summary');
-                summary.textContent = 'Review request';
-                const pre = document.createElement('pre'); pre.className = 'dq-evidence';
+            const paused = value(policy, 'suspended');
+            const removalAvailable = value(current, 'executionAvailable');
+            const providerOptedIn = value(current, 'arrRemovalConfigured');
+            const integration = value(current, 'integration');
+            table(el('dqCoverage'), ['Check','Status'], [
+                ['Automatic removal', stateBadge(removalAvailable && providerOptedIn && !paused, 'Available',
+                    !removalAvailable ? 'Unavailable in this build' : paused ? 'Paused' : 'No provider opted in')],
+                ['Notifications for new requests', stateBadge(value(current, 'notificationsReady'), 'Ready', 'Unavailable')],
+                ['Playback collector', stateBadge(value(current, 'collectorHealthy'), 'Healthy', 'Needs attention')],
+                ['Playback coverage', stateBadge(value(current, 'coverageHealthy'), 'Verified', value(current, 'coverageProblem') || 'Not verified')],
+                ['Coverage since', dateText(value(current, 'coverageSince'))],
+                ['Last collector heartbeat', dateText(value(current, 'lastHeartbeat'))],
+                ['Server clock', stateBadge(value(current, 'clockHealthy'), 'Verified', 'Not verified')],
+                ['Request notification and audit delivery', `${value(integration, 'pending') ?? 0} pending · ${value(integration, 'deadLetters') ?? 0} failed · ${value(integration, 'localFallbacks') ?? 0} local fallbacks`]
+            ]);
+        } catch (e) { error(e, true); } finally { if (view === epoch) { busy = false; page.setAttribute('aria-busy', 'false'); } }
+    }
+    async function loadRequests(offset = 0) {
+        if (!active || !requestsVisible()) return;
+        const version = ++requestsVersion, filter = el('dqRequestFilter').value;
+        const status = el('dqRequestsStatus'), backlog = el('dqBacklog');
+        const paging = el('dqRequestsPaging'), previous = el('dqPreviousRequests'), next = el('dqNextRequests');
+        const focused = document.activeElement;
+        previous.disabled = next.disabled = true;
+        backlog.replaceChildren();
+        status.textContent = 'Loading requests…';
+        try {
+            const result = await request(`admin/requests?view=${filter}&skip=${offset}&take=${requestsPageSize}`);
+            if (version !== requestsVersion || !requestsVisible()) return;
+            const proposals = value(result, 'proposals');
+            if (!proposals.length && offset > 0) return loadRequests();
+            requestOffset = offset;
+            const rows = [];
+            const byId = entries => new Map(Object.entries(entries || {}).map(([id, entry]) => [normalizedId(id), entry]));
+            const progress = byId(value(result, 'proposalProgress'));
+            const snapshots = byId(value(result, 'administratorApprovalSnapshots'));
+            const stamp = epoch;
+            for (const proposal of proposals) {
+                const open = make('button', 'Review request');
+                open.type = 'button'; open.className = 'emby-button raised'; open.setAttribute('aria-haspopup', 'dialog');
+                const mediaTitle = value(value(proposal,'target'),'title');
+                open.setAttribute('aria-label','Review request for '+mediaTitle);
+                const id = normalizedId(value(proposal, 'id'));
+                const projection = progress.get(id);
+                const review = value(projection, 'reason') === 'HistoricalTargetReviewRequired';
                 const rawStatus=value(proposal,'status'),status=typeof rawStatus==='number'?['Blocked','Waiting','Ready','Claimed','Uncertain','FilesDeleted','Completed','Cancelled','Expired'][rawStatus]||'Unknown':rawStatus;
-                pre.textContent = JSON.stringify(proposal, null, 2); details.append(summary);backlog.push([value(value(proposal,'target'),'title'),statusBadge(status,status==='Completed'?'success':['Blocked','Waiting','Uncertain','Claimed'].includes(status)?'warning':'neutral'),details]);
-                const progress=value(current,'proposalProgress');
-                const progressKey=progress&&Object.keys(progress).find(k=>normalizedId(k)===normalizedId(value(proposal,'id')));
-                if(progressKey)window.DeletionQueueTimeline?.render(progress[progressKey],details);
-                const checks=document.createElement('p');
-                const evidence=value(proposal,'lastCheckEvidence'),checked=value(proposal,'lastCheckedAt');
-                const blocker=document.createElement('p');blocker.className='dq-blocker';
-                const reason=value(proposal,'reason'),failure=value(proposal,'lastVerificationFailureCode');
-                const explanations={TargetVerificationRequired:'Media identity changed. Compare the saved and current identifiers below; do not bypass this check.',SeerrNotConfigured:'The Seerr connection is not configured.',SeerrServerAssociationUnverified:'Seerr is not verified as connected to this Jellyfin server.',TargetUnavailable:'The media record is missing, inaccessible, or its provider identity could not be verified.',TargetEditionUnverified:'The requested edition is not mapped to the same accessible Jellyfin item.',SeerrTargetNotManaged:'Seerr has no verified Sonarr/Radarr target for this edition.',OwnershipScanIncomplete:'Seerr request ownership could not be fully verified.',ActivityTargetUnverified:'The Jellyfin item has no verified TMDB identity.',ProposalNotPermitted:'The current requester is not permitted to request this removal.',VerificationUnavailable:'A fresh check failed or timed out. Check Seerr connectivity and collector health; no removal is authorized.',AdministratorApprovalRequired:'A current administrator approval is required.',ConsentRequired:'Required viewer consent is missing or no longer current.',ActivityCoverageIncomplete:'The playback/history scan is incomplete.',PlaybackActive:'Playback is still active.',LocalCheckpointRequired:'The authenticated local storage checkpoint is not verified.',SeerrDelegationRequired:'The removal service is not verified.',AutomaticRuleVerificationRequired:'The originating automatic rule could not be revalidated.',OwnerNotAuthorized:'Current requester access or ownership is no longer authorized.',Suspended:'Removal processing is paused.',ClockUnverified:'The server clock is not verified.',DelayRequired:'Safety checks passed; the safety delay has not elapsed.'};
-                blocker.textContent='Current blocker: '+(explanations[failure||reason]||reason||'No blocker recorded');details.append(blocker);
-                const differences=value(evidence,'targetDifferences');
-                if(Array.isArray(differences)&&differences.length){
-                    const list=document.createElement('ul');list.setAttribute('aria-label','Media identity mismatches');
-                    for(const difference of differences){const item=document.createElement('li');item.textContent=value(difference,'field')+': saved '+value(difference,'expected')+' → current '+value(difference,'current');list.append(item);}details.append(list);
-                }
-                checks.textContent=(checked?'Last safety-check attempt: '+new Date(checked).toLocaleString()+'. ':'No safety-check attempt recorded. ')+(evidence?[
-                    ['ownerAuthorized','Access/ownership'],['targetVerified','Media target'],['completeActivityScan','Live activity scan'],['nativeHistoryVerified','Native history'],['localCheckpointVerified','Storage checkpoint'],['seerrDelegationVerified','Removal service'],['automaticRuleVerified','Automatic rule (if required)'],['administratorAuthorized','Administrator approval (if required)']
-                ].map(([key,label])=>label+': '+((key==='administratorAuthorized'&&!value(policy,'requireAdministratorApproval')||key==='automaticRuleVerified'&&!value(proposal,'requiresAutomaticRuleValidation'))?'not required':value(evidence,key)?'verified':'not verified')).join(' · '):'No completed evidence set; inspect connection and collector health.');
-                details.append(checks);
-                const technical=make('details');technical.append(make('summary','Technical details'),pre);details.append(technical);
-                if (!value(proposal, 'terminal') && !value(proposal, 'claim')) {
-                    const snapshots = value(current, 'administratorApprovalSnapshots');
-                    const key = Object.keys(snapshots).find(k => normalizedId(k) === normalizedId(value(proposal, 'id')));
-                    for (const [label, approved] of [...(value(policy, 'requireAdministratorApproval') ? [['Approve removal', true]] : []), ['Deny request', false]]) {
-                        const decision = document.createElement('button'); decision.type = 'button'; decision.className = 'emby-button raised';
-                        decision.textContent = label;decision.dataset.tone=approved?'success':'danger';
-                        decision.onclick = async () => {
-                            decision.disabled = true;
-                            try { await request('admin/proposals/' + value(proposal, 'id') + (approved ? '/approval' : '/deny'), 'POST', {
-                                commandId: crypto.randomUUID(), revision: value(proposal, 'revision'), snapshot: snapshots[key], approved }); await refresh(); }
-                            catch (err) { error(err); } finally { decision.disabled = false; }
-                        };
-                        details.append(decision);
-                    }
-                }
-                if (value(proposal, 'status') === 4 || value(proposal, 'status') === 'Uncertain') {
-                    const reconcile = document.createElement('button'); reconcile.type = 'button'; reconcile.className = 'emby-button raised';
-                    reconcile.textContent = 'Recheck Seerr outcome (never resend deletion)';
-                    reconcile.onclick = async () => {
-                        reconcile.disabled = true;
-                        try { await request('admin/proposals/' + value(proposal, 'id') + '/reconcile', 'POST', { commandId: crypto.randomUUID(), revision: value(proposal, 'revision') }); await refresh(); }
-                        catch (err) { error(err); } finally { reconcile.disabled = false; }
-                    };
-                    details.append(reconcile);
-                }
+                const label = value(projection, 'statusLabel') || status;
+                const tone = status==='Completed'?'success':review||['Blocked','Waiting','Uncertain','Claimed'].includes(status)?'warning':'neutral';
+                rows.push([mediaTitle, statusBadge(label, tone), dateText(value(proposal, 'createdAt')), open]);
+                open.onclick = () => {
+                    if (active && epoch === stamp && version === requestsVersion && requestsVisible() && open.isConnected &&
+                        (ApiClient.accessToken?.() ?? null) === nativeSession)
+                        openReview(proposal, projection, value(current, 'policy'), snapshots.get(id), { mediaTitle, status, label, tone, review });
+                };
             }
-            table(el('dqBacklog'),['Media','Status','Details'],backlog,true);
-            table(el('dqJournal'),['Sequence','Time','Event','Actor'],(value(current,'journal')||[]).map(entry=>[value(entry,'sequence'),new Date(value(entry,'at')).toLocaleString(),statusBadge(value(entry,'kind'),/Failed|Uncertain|Blocked/.test(value(entry,'kind'))?'warning':/Completed|Verified/.test(value(entry,'kind'))?'success':'neutral'),value(entry,'actor')]),true);
-        } catch (e) { error(e); } finally { if (view === epoch) { busy = false; page.setAttribute('aria-busy', 'false'); } }
+            if (rows.length) table(backlog, ['Media', 'Status', 'Requested', 'Action'], rows);
+            previous.disabled = offset === 0;
+            next.disabled = !value(result, 'more');
+            paging.hidden = previous.disabled && next.disabled;
+            status.textContent = rows.length ? `Showing requests ${offset + 1}–${offset + rows.length}.`
+                : filter === 'all' ? 'No requests yet.' : `No ${filter} requests.`;
+            if ((focused === previous || focused === next) && document.activeElement === document.body)
+                (focused.disabled ? (focused === next ? previous : next) : focused).focus();
+        } catch (err) {
+            if (!active || !requestsVisible() || version !== requestsVersion || err?.name === 'AbortError') return;
+            paging.hidden = true;
+            status.textContent = 'Could not load requests. Select Refresh requests to try again.';
+        }
+    }
+    async function refreshHub(view) {
+        const [settings] = await Promise.allSettled([request('admin/account-hub/v1/settings')]);
+        if (!active || view !== epoch) return;
+        hubCurrent = settings.value?.ok ? settings.value.data : null;
+        el('dqHubStatus').textContent = !hubCurrent ? 'Could not load delivery settings. Close and reopen this section to retry.' : '';
+        for (const id of ['dqHubEnabled', 'dqPublishAudit', 'dqHubFallback', 'dqDeviceBell']) el(id).disabled = !hubCurrent;
+        el('dqHubSettings').querySelector('button[type=submit]').disabled = !hubCurrent;
+        if (!hubCurrent) return;
+        el('dqHubEnabled').checked = hubCurrent.hubIntegrationEnabled;
+        el('dqPublishAudit').checked = hubCurrent.publishAudit;
+        el('dqDeviceBell').checked = hubCurrent.deviceBell;
+        el('dqHubFallback').value = hubCurrent.hubFallbackAfterMinutes;
+    }
+    el('dqDeliverySettings').addEventListener('toggle', () => {
+        if (!active || !el('dqDeliverySettings').open || hubCurrent || deliveryLoad) return;
+        el('dqHubSettings').querySelector('button[type=submit]').disabled = true;
+        const pending = refreshHub(epoch);
+        deliveryLoad = pending;
+        void pending.finally(() => { if (deliveryLoad === pending) deliveryLoad = undefined; });
+    });
+    function openReview(proposal, projection, policy, snapshot, { mediaTitle, status, label, tone, review }) {
+        const details = make('div'), actions = make('div'), actionStatus = make('p');
+        actions.className = 'dq-actions dq-review-decisions';
+        actionStatus.className = 'dq-review-action-status';
+        actionStatus.setAttribute('role', 'status');
+        details.append(statusBadge(label, tone));
+        const dates = make('dl');
+        dates.className = 'dq-request-facts';
+        details.append(dates);
+        const checkedAt = value(proposal, 'lastCheckedAt');
+        for (const [name, time] of [['Requested', value(proposal, 'createdAt')], ['Last safety attempt', checkedAt],
+            ['Earliest removal', value(projection, 'scheduledFor')], ['Approval deadline', value(proposal, 'approvalDeadline')],
+            ['Closed', value(proposal, 'closedAt')]]) {
+            if (!time && !['Requested', 'Last safety attempt'].includes(name)) continue;
+            const row = make('div');
+            row.append(make('dt', name), make('dd', dateText(time)));
+            dates.append(row);
+        }
+        const evidence = value(proposal, 'lastCheckEvidence');
+        const verificationHelp = {
+            SeerrNotConfigured: 'Seerr requester metadata is not configured.',
+            SeerrServerAssociationUnverified: 'The saved Seerr connection could not be verified for this Jellyfin server.',
+            TargetUnavailable: 'The media is missing, inaccessible, or could not be verified.',
+            TargetEditionUnverified: 'The requested edition is not mapped to the same accessible Jellyfin item.',
+            SeerrTargetNotManaged: 'The historical Seerr association could not be verified.',
+            OwnershipScanIncomplete: 'Seerr request ownership could not be fully verified.',
+            ActivityTargetUnverified: 'The Jellyfin item has no verified TMDB identity.',
+            ArrEffectContractUnreviewed: 'This provider version is not approved for removal. Check the version in Connections.',
+            ProposalNotPermitted: 'The current requester is not permitted to request this removal.'
+        };
+        const help = verificationHelp[value(proposal, 'lastVerificationFailureCode')] || value(projection, 'statusHelp') ||
+            (value(proposal, 'reason') === 'TargetVerificationRequired' ? 'Media identity changed. Compare the saved and current identifiers below.' : '');
+        if (help) {
+            const blocker = make('p', help);
+            blocker.className = 'dq-blocker';
+            details.append(blocker);
+        }
+        if (projection) window.DeletionQueueTimeline?.render(projection, details);
+        const differences = value(evidence, 'targetDifferences');
+        if (Array.isArray(differences) && differences.length) {
+            const list = make('ul');
+            list.setAttribute('aria-label', 'Media identity mismatches');
+            for (const difference of differences)
+                list.append(make('li', `${value(difference, 'field')}: saved ${value(difference, 'expected')} → current ${value(difference, 'current')}`));
+            details.append(list);
+        }
+        const checks = make('details');
+        checks.append(make('summary', 'Latest safety evidence'));
+        details.append(checks);
+        if (checkedAt && evidence) {
+            const rows = make('div');
+            checks.append(rows);
+            table(rows, ['Check', 'Result'], [
+                ['ownerAuthorized', 'Access and ownership', true], ['targetVerified', 'Exact media target', true],
+                ['completeActivityScan', 'Live playback scan', true], ['nativeHistoryVerified', 'Jellyfin playback history', true],
+                ['localCheckpointVerified', 'Storage checkpoint', true],
+                ['automaticRuleVerified', 'Automatic rule', value(proposal, 'requiresAutomaticRuleValidation')],
+                ['administratorAuthorized', 'Administrator approval', value(projection, 'canApprove') ?? (!value(proposal, 'workflow') && value(policy, 'requireAdministratorApproval'))]
+            ].filter(([, , required]) => required || !value(proposal, 'workflow'))
+                .map(([key, name, required]) => [name, required ? stateBadge(value(evidence, key), 'Verified', 'Not verified') : statusBadge('Not required', 'neutral')]));
+        } else checks.append(make('p', 'No completed safety evidence.'));
+
+        const technical = make('details'), pre = make('pre');
+        pre.className = 'dq-evidence';
+        pre.dataset.suiteJsonSkip = 'true';
+        pre.tabIndex = 0;
+        pre.setAttribute('aria-label', 'Request data');
+        technical.append(make('summary', 'Technical details'), pre);
+        technical.addEventListener('toggle', () => {
+            if (!technical.open || pre.hasChildNodes()) return;
+            const data = JSON.stringify(proposal, null, 2);
+            if (window.SuiteAdminUI?.renderCode) window.SuiteAdminUI.renderCode(pre, data, 'json');
+            else pre.textContent = data;
+        });
+        details.append(technical);
+
+        function addDecision(text, path, payload, tone) {
+            const control = make('button', text);
+            control.type = 'button';
+            control.className = 'emby-button raised';
+            if (tone) control.dataset.tone = tone;
+            control.onclick = async () => {
+                for (const button of actions.querySelectorAll('button')) button.disabled = true;
+                actionStatus.textContent = 'Checking current request…';
+                try {
+                    await request(`admin/proposals/${value(proposal, 'id')}/${path}`, 'POST', {
+                         commandId: commandId(), revision: value(proposal, 'revision'), ...payload
+                    });
+                    details.closest('dialog')?.close();
+                    await Promise.all([refresh(), loadRequests(requestOffset)]);
+                } catch (err) {
+                    if (details.isConnected && err?.name !== 'AbortError')
+                        actionStatus.textContent = 'The result could not be confirmed. Close this review and refresh requests before trying again.';
+                }
+            };
+            actions.append(control);
+        }
+        if (snapshot && !review && !value(proposal, 'terminal') && !value(proposal, 'claim')) {
+            if (value(projection, 'canApprove') ?? (!value(proposal, 'workflow') && value(policy, 'requireAdministratorApproval')))
+                addDecision('Approve removal', 'approval', { snapshot, approved: true }, 'success');
+            addDecision('Deny request', 'deny', { snapshot, approved: false }, 'danger');
+        }
+        if (status === 'Uncertain') {
+            const provider = value(value(proposal, 'target'), 'arrTarget') ? 'provider' : 'Seerr';
+            addDecision(`Recheck ${provider} outcome (never resend deletion)`, 'reconcile');
+        }
+        window.DeletionRequestsUI?.review(mediaTitle, details, actions, actionStatus);
     }
     el('dqRefresh').addEventListener('click', refresh);
-    el('dqRefresh').addEventListener('click', () => page.dispatchEvent(new Event('suite-status-refresh')));
-    el('dqHubSettings').addEventListener('submit', async e => {
-        e.preventDefault(); if (!hubCurrent || busy) return;
+    el('dqRefreshRequests').addEventListener('click', () => loadRequests());
+    el('dqRequestFilter').addEventListener('change', () => { requestOffset = 0; void loadRequests(); });
+    el('dqPreviousRequests').addEventListener('click', () => loadRequests(Math.max(0, requestOffset - requestsPageSize)));
+    el('dqNextRequests').addEventListener('click', () => loadRequests(requestOffset + requestsPageSize));
+    el('dqRemovalPause').addEventListener('click', async () => {
+        const button = el('dqRemovalPause'), policy = value(current, 'policy'), view = epoch;
+        if (!policy || busy || button.disabled) return;
+        const paused = !value(policy, 'suspended'), message = el('dqRemovalPauseStatus');
+        if (!paused && !await window.DeletionRequestsUI?.confirm('Resume automatic removal? The scheduled task can attempt eligible requests after fresh safety checks.')) return;
+        if (!active || view !== epoch || button.disabled) return;
+        button.disabled = true;
+        message.textContent = paused ? 'Pausing…' : 'Resuming…';
         try {
-            await request('admin/account-hub/v1/settings', 'PUT', { revision: hubCurrent.revision, commandId: crypto.randomUUID(),
+            await request('admin/removal-pause', 'PATCH', { commandId: commandId(), revision: value(policy, 'revision'), paused });
+            await refresh();
+            if (active && view === epoch) message.textContent = paused ? 'Automatic removal paused. An attempt already sent may finish.' : 'Automatic removal resumed.';
+        } catch (err) {
+            if (active && view === epoch && err?.name !== 'AbortError')
+                message.textContent = 'Could not confirm the change. Refresh status before trying again.';
+        }
+    });
+    el('dqJournalDisclosure').addEventListener('toggle', refreshJournal);
+    el('dqRefreshJournal').addEventListener('click', refreshJournal);
+    el('dqHubSettings').addEventListener('submit', async e => {
+        e.preventDefault(); const submit = e.currentTarget.querySelector('button[type=submit]');
+        if (!hubCurrent || submit.disabled) return;
+        submit.disabled = true;
+        try {
+            await request('admin/account-hub/v1/settings', 'PUT', { revision: hubCurrent.revision, commandId: commandId(),
                 hubIntegrationEnabled: el('dqHubEnabled').checked,
                 publishAudit: el('dqPublishAudit').checked, deviceBell: el('dqDeviceBell').checked,
                 hubFallbackAfterMinutes: Number(el('dqHubFallback').value) });
-            await refresh();
-        } catch (err) { error(err); }
+            await refreshHub(epoch);
+            if (hubCurrent) el('dqHubStatus').textContent = 'Delivery settings saved.';
+        } catch (err) {
+            if (active && err?.name !== 'AbortError') {
+                hubCurrent = null;
+                el('dqHubStatus').textContent = 'Could not confirm the save. Close and reopen this section before retrying.';
+            }
+        }
     });
-    el('dqUsers').addEventListener('change', () => { el('dqUserAuthority').value = accountDraft[el('dqUsers').value] ?? ''; });
+    function selectPermissionAccount() {
+        const id = el('dqUsers').value;
+        el('dqResetUser').disabled = el('dqUserAuthority').disabled = !id;
+        el('dqUserAuthority').value = accountDraft[id] ?? '';
+    }
+    function filterAccounts() {
+        const select = el('dqUsers'), query = el('dqAccountSearch').value.trim().toLowerCase();
+        for (const option of select.options) option.hidden = !option.textContent.toLowerCase().includes(query);
+        if (!select.selectedOptions.length || select.selectedOptions[0].hidden)
+            select.value = [...select.options].find(option => !option.hidden)?.value ?? '';
+        selectPermissionAccount();
+    }
+    el('dqAccountSearch').addEventListener('input', filterAccounts);
+    el('dqUsers').addEventListener('change', selectPermissionAccount);
     el('dqUserAuthority').addEventListener('change', () => {
         const id = el('dqUsers').value; if (!id) return;
         if (el('dqUserAuthority').value === '') delete accountDraft[id]; else accountDraft[id] = Number(el('dqUserAuthority').value);
@@ -222,70 +431,109 @@
     el('dqEnhanced').addEventListener('click', async () => {
         if (!current || busy) return;
         if (!value(value(current, 'enhanced'), 'connectionAvailable')) { el('dqEnhancedStatus').textContent = 'A connection cannot be copied: enable a compatible Jellyfin Enhanced plugin and configure exactly one enabled Seerr URL with a valid API key. Multiple URLs require manual selection here.'; return; }
-        if (!confirm('Copy the current Enhanced Seerr connection? This replaces the queue connection and restarts activity coverage.')) return;
-        try { await request('admin/seerr/enhanced', 'POST', { commandId: crypto.randomUUID(), revision: value(value(current, 'seerr'), 'revision') }); await refresh(); el('dqEnhancedStatus').textContent = 'Connection copied. Use Test connection to verify it.'; }
-        catch (err) { if (active && err?.name !== 'AbortError') el('dqEnhancedStatus').textContent = 'The connection could not be copied. Refresh and check Enhanced availability, your session and the saved connection revision.'; }
+        if (!await window.DeletionRequestsUI?.confirm('Replace the saved Seerr connection with the Enhanced connection?')) return;
+        el('dqEnhancedStatus').textContent = 'Verifying the Enhanced connection…';
+        try { await request('admin/seerr/enhanced', 'POST', { commandId: commandId(), revision: value(value(current, 'seerr'), 'revision') }); await refresh(); if (active) el('dqEnhancedStatus').textContent = 'Connection verified and saved.'; }
+        catch (err) { if (active && err?.name !== 'AbortError') el('dqEnhancedStatus').textContent = failure(err, 'Could not confirm the copy. Check the saved connection before retrying.'); }
     });
     el('dqTestConnection').addEventListener('click', async () => {
         const button = el('dqTestConnection'); if (!current || button.disabled) return;
-        button.disabled = true; el('dqConnectionResult').textContent = 'Testing the saved connection…';
-        try { const result = await request('admin/seerr/test', 'POST', {}); const working = value(result, 'working') === true;
-            el('dqConnectionResult').textContent = value(result, 'message'); badge('seerr', { name: 'Seerr API', working, state: working ? 'Verified' : 'Failed test', detail: value(result, 'message'), version: value(result, 'version') || null });
-        } catch (err) { if (active && err?.name !== 'AbortError') { el('dqConnectionResult').textContent = 'Test could not be confirmed. Check administrator authorization and saved settings, then retry manually.'; badge('seerr', { working: false, state: 'Not verified', detail: el('dqConnectionResult').textContent }); } }
-        finally { button.disabled = false; }
+        button.disabled = true; el('dqConnectionResult').textContent = 'Testing connection…';
+        const pending = request('admin/seerr/test', 'POST', {});
+        seerrTest = pending;
+        try { const result = await pending;
+            el('dqConnectionResult').textContent = value(result, 'message');
+        } catch (err) { if (active && err?.name !== 'AbortError') el('dqConnectionResult').textContent = failure(err, 'The connection test did not finish. Check the saved connection before retrying.'); }
+        finally {
+            if (seerrTest === pending) {
+                seerrTest = undefined;
+                const seerr = value(current, 'seerr');
+                button.disabled = !(value(seerr, 'sharedBaseUrl') || value(seerr, 'keyConfigured'));
+            }
+        }
     });
     el('dqResetUser').addEventListener('click', async () => {
-        if (!current || busy || !el('dqUsers').value || !confirm('Reset this user’s permission and personal preferences? Retained data and existing deadlines will not be reset. Other unsaved edits are not saved.')) return;
+        if (!current || busy || !el('dqUsers').value || !await window.DeletionRequestsUI?.confirm('Reset this user’s permission and personal preferences? Retained data and existing deadlines will not be reset. Other unsaved edits are not saved.')) return;
         const id = el('dqUsers').value;
         const account = value(current, 'accounts').find(a => normalizedId(value(a, 'id')) === normalizedId(id));
         if (!account) return;
-        try { await request('admin/users/' + id + '/reset', 'POST', { commandId: crypto.randomUUID(),
+        try { await request('admin/users/' + id + '/reset', 'POST', { commandId: commandId(),
             revision: value(value(current, 'policy'), 'revision'), preferencesRevision: value(account, 'preferencesRevision') }); await refresh(); }
         catch (err) { error(err); }
     });
     el('dqResetAllPermissions').addEventListener('click', async () => {
         const control = el('dqResetAllPermissions');
-        if (!current || busy || control.disabled || !confirm('Reset all users to the saved global removal permission? Personal preferences, consent and history are kept. Unsaved edits are not saved.')) return;
+        if (!current || busy || control.disabled || !await window.DeletionRequestsUI?.confirm('Reset all users to the saved global removal permission? Personal preferences, consent and history are kept. Unsaved edits are not saved.')) return;
         control.disabled = true;
         try {
-            await request('admin/users/reset-permissions', 'POST', { commandId: crypto.randomUUID(), revision: value(value(current, 'policy'), 'revision') });
+            await request('admin/users/reset-permissions', 'POST', { commandId: commandId(), revision: value(value(current, 'policy'), 'revision') });
             await refresh();
         } catch (err) { error(err); }
         finally { control.disabled = false; }
     });
-    const hide = () => { active = false; epoch++; busy = false; cancelOptIn?.(); clearEvidence(); page.setAttribute('aria-busy', 'false'); };
-    const show = () => { active = true; refresh(); };
+    const hide = () => { active = false; epoch++; requestsVersion++; busy = false; journalRead = undefined; seerrTest = undefined; deliveryLoad = undefined; pendingCommands.clear(); clearEvidence(); page.setAttribute('aria-busy', 'false'); };
+    const show = () => { if (!active) { nativeSession = ApiClient.accessToken?.() ?? null; active = true; } refresh(); if (requestsVisible()) loadRequests(requestOffset); };
     page.addEventListener('pageshow', show); page.addEventListener('viewshow', show);
     page.addEventListener('pagehide', hide); page.addEventListener('viewhide', hide); page.addEventListener('viewdestroy', hide);
     window.addEventListener('pagehide', hide);
     window.addEventListener('hashchange', hide);
+    page.addEventListener('dq-arr-saved', () => { statusNeedsRefresh = true; });
+    page.addEventListener('dq-section',event=>{
+        if (event.detail?.section === 'requests') void loadRequests();
+        else requestsVersion++;
+        if (statusNeedsRefresh && ['overview', 'diagnostics'].includes(event.detail?.section)) void refresh();
+        if (event.detail?.section !== 'connections') el('dqKey').value = '';
+        if (event.detail?.section === 'diagnostics') void refreshJournal();
+        else { el('dqJournalDisclosure').open = false; el('dqJournal').replaceChildren(); }
+    });
+    el('dqRemoveSeerr').addEventListener('click', async () => {
+        const button = el('dqRemoveSeerr'), view = epoch, revision = value(value(current, 'seerr'), 'revision');
+        if (busy || button.disabled || button.hidden || revision === undefined) return;
+        if (!await window.DeletionRequestsUI?.confirm('Remove the separate Seerr connection and its saved key? Requester details will use Account Hub if available. Checking historical Seerr attempts may require restoring the original connection.')) return;
+        if (!active || view !== epoch || button.disabled) return;
+        button.disabled = true;
+        const status = el('dqConnectionResult');
+        status.textContent = 'Removing connection…';
+        try {
+            el('dqKey').value = '';
+            await request('admin/seerr', 'DELETE', { commandId: commandId(), revision });
+            await refresh();
+            if (active && view === epoch) status.textContent = 'Separate connection removed.';
+        } catch (err) {
+            if (active && view === epoch && err?.name !== 'AbortError')
+                 status.textContent = failure(err, 'Could not confirm removal. Refresh status before trying again.');
+        } finally { button.disabled = false; }
+    });
     el('dqConnection').addEventListener('submit', async e => {
         e.preventDefault(); if (!current || busy) return;
+        const save = e.currentTarget.querySelector('button[type=submit]');
+        if (save.disabled) return;
+        save.disabled = true;
+        const view = epoch, status = el('dqConnectionResult');
+        status.textContent = 'Testing before saving…';
         try {
-            const payload = { commandId: crypto.randomUUID(), revision: value(value(current, 'seerr'), 'revision'), baseUrl: el('dqUrl').value, apiKey: el('dqKey').value || null };
+            const payload = { commandId: commandId(), revision: value(value(current, 'seerr'), 'revision'), baseUrl: el('dqUrl').value || null, apiKey: el('dqKey').value || null };
             const pending = request('admin/seerr', 'PATCH', payload); el('dqKey').value = ''; payload.apiKey = null;
             await pending;
             await refresh();
-        } catch (err) { error(err); }
+            if (active && view === epoch) status.textContent = 'Connection saved.';
+        } catch (err) {
+            if (!active || view !== epoch || err?.name === 'AbortError') return;
+            status.textContent = failure(err, 'Could not confirm the save. Reload the page before retrying.');
+        } finally { save.disabled = false; }
     });
     el('dqPolicy').addEventListener('submit', async e => {
         e.preventDefault(); if (!current || busy) return;
         const old = value(current, 'policy');
         const accounts = { ...accountDraft };
-        const automaticDeletion = el('dqAuto').checked;
-        if (automaticDeletion && !(value(old, 'automaticDeletion') && value(old, 'seerrManagedDeletionAcknowledged')) && !await confirmOptIn()) return;
-        if (!active) return;
         try {
-            await request('admin/policy', 'PATCH', { commandId: crypto.randomUUID(), revision: value(old, 'revision'), policy: {
-                defaultAuthority: Number(el('dqAuthority').value), accounts,
-                activityDays: Number(el('dqDays').value), delayHours: Number(el('dqHours').value), administratorApprovalDays: Number(el('dqApprovalDays').value),
-                activityWaitTimeoutEnabled: el('dqActivityTimeoutEnabled').checked, activityWaitTimeoutDays: Number(el('dqActivityTimeoutDays').value),
-                recentHistoryDays:Number(el('dqRecentHistoryDays').value),
-                automaticDeletion, seerrManagedDeletionAcknowledged: automaticDeletion,
-                requireAdministratorApproval: el('dqRequireAdminApproval').checked, suspended: el('dqSuspend').checked
-            } });
+            await request('admin/manual-permissions', 'PATCH', {
+                commandId: commandId(), revision: value(old, 'revision'),
+                defaultAuthority: Number(el('dqAuthority').value), accounts
+            });
             await refresh();
         } catch (err) { error(err); }
     });
     refresh();
+    if (requestsVisible()) loadRequests(requestOffset);
 }());

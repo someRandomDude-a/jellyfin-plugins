@@ -49,7 +49,7 @@ Inject the single `IWatchPartyService` into a C# service, controller, hosted ser
 
 ### Current API only
 
-- This is the new system's **single current contract**, SDK **1.1.0** for the **0.1.3** plugin being prepared here. Use the matching SDK/provider together. There are no legacy interfaces, older-provider branches, old-key fallbacks, or compatibility matrix.
+- Use SDK **1.1.0** with the matching Private SyncPlay provider. The SDK is versioned independently of the plugin release.
 - Each consuming plugin bundles its matching SDK DLL. A small in-process adapter handles Jellyfin's separate assembly load contexts; this is a .NET function call, not a web/loopback API or a legacy compatibility layer.
 - Only the supported latest Jellyfin/.NET target is supported. Missing/mismatched/disabled providers fail closed with 503; update the caller/provider instead of bypassing checks.
 

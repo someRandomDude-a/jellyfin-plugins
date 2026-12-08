@@ -104,7 +104,7 @@
         const messages={authentication:'Sign in to Jellyfin first.',device_connecting:'Your device is still connecting. Try again shortly.'};
         const error=new Error(Object.hasOwn(messages,code)?messages[code]:'Unable to complete this request.');safeErrors.add(error);return error;
     }
-    function dialog(title) {
+    function dialog(title, beforeDismiss) {
         const focus = document.activeElement;
         const d = element('dialog', null, document.body, 'dialog formDialog privateSyncPlayDialog');
         d.id = 'privateSyncPlayDialog-' + ++sequence; dialogs.add(d);
@@ -112,12 +112,33 @@
         for (const type of ['keydown','keyup','keypress','wheel']) d.addEventListener(type, event => event.stopPropagation());
         const header = element('div', null, d, 'formDialogHeader');
         const h = element('h2', title, header, 'formDialogHeaderTitle'); h.id = d.id + '-title'; d.setAttribute('aria-labelledby', h.id);
-        const close = button('Close', header, () => d.close()); close.className = 'emby-button button-flat privateSyncPlayClose';
+        const dismiss = async reason => {
+            if (!d.open) return;
+            if (beforeDismiss && !await beforeDismiss(reason)) return;
+            if (d.open) d.close();
+        };
+        const close = button('Close', header, dismiss); close.className = 'emby-button button-flat privateSyncPlayClose';
+        if (beforeDismiss) d.addEventListener('cancel', event => {
+            event.preventDefault();
+            void dismiss('escape');
+        });
         const scroll = element('div', null, d, 'formDialogContent scrollY');
         const content = element('div', null, scroll, 'dialogContentInner');
         const feedback = status(content);
-        d.addEventListener('close', () => { dialogs.delete(d); for (const input of d.querySelectorAll('input')) input.value = ''; d.remove(); if (focus?.isConnected) focus.focus(); });
-        return { dialog: d, content, feedback };
+        const outside = event => {
+            if (event.target !== d) return false;
+            const {left, right, top, bottom} = d.getBoundingClientRect();
+            return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+        };
+        let pressedOutside = false;
+        d.addEventListener('pointerdown', event => { pressedOutside = event.button === 0 && outside(event); });
+        d.addEventListener('pointercancel', () => { pressedOutside = false; });
+        d.addEventListener('click', event => {
+            if (pressedOutside && outside(event)) void dismiss();
+            pressedOutside = false;
+        });
+        d.addEventListener('close', () => { dialogs.delete(d); for (const input of d.querySelectorAll('input')) input.value = ''; d.remove(); if (focus?.isConnected) focus.focus({ preventScroll: true }); });
+        return { dialog: d, title: h, close, content, feedback };
     }
     window.PrivateSyncPlayUI = { element, button, field, select, status, message, dialog, styles, authError, localError, disposeDialogs, get navigationEpoch() { return navigationEpoch; } };
     styles();

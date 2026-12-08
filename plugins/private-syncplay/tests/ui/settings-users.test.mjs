@@ -18,12 +18,16 @@ const key=x=>x.replaceAll('-','').toLowerCase();
 async function settings({users,config,failRead=false,uiFailures=0}={}) {
     const dom=new JSDOM(html,{url:'https://server.example/jellyfin/web/configurationpage?name=privateSyncPlay',runScripts:'outside-only'});
     const w=dom.window, d=w.document;
-    const fixture={server:clone(config||initial()),writes:[],reads:0,fail:false,hold:false,resolve:null,failRead};
+    const fixture={server:clone(config||initial()),writes:[],reads:0,userReads:0,fail:false,hold:false,resolve:null,failRead};
     w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
     w.HTMLDialogElement.prototype.close=function(){this.open=false;this.dispatchEvent(new w.Event('close'));};
     w.ApiClient={getUrl:path=>'https://server.example/jellyfin/'+path,
         getPluginConfiguration:async()=>{fixture.reads++;if(fixture.holdRead)await new Promise(resolve=>fixture.releaseRead=resolve);if(fixture.failRead)throw {status:403,responseText:'sensitive response'};return clone(fixture.server);},
-        getUsers:async()=>users||[{Id:ids.carol,Name:'Carol'},{Id:ids.bob,Name:'Bob <img src=x onerror=alert(1)>',Policy:{IsDisabled:true}},{Id:ids.alice,Name:'Alice'}],
+        getUsers:async()=>{
+            fixture.userReads++;
+            if(fixture.holdUsers) await new Promise(resolve=>fixture.releaseUsers=resolve);
+            return users||[{Id:ids.carol,Name:'Carol'},{Id:ids.bob,Name:'Bob <img src=x onerror=alert(1)>',Policy:{IsDisabled:true}},{Id:ids.alice,Name:'Alice'}];
+        },
         ajax:async options=>{if(fixture.holdHealth && options.url.endsWith('/admin/dependencies'))await new Promise(resolve=>fixture.releaseHealth=resolve);return {PluginVersion:'0.1.3.0',ServerVersion:'12.3'};},
         updatePluginConfiguration:async(_,next)=>{fixture.writes.push(clone(next));if(fixture.fail)throw new Error('Server rejected settings');
             if(fixture.hold)await new Promise(resolve=>fixture.resolve=resolve);fixture.server=clone(next);}};
@@ -54,14 +58,14 @@ test('overrides use an accessible native-style table and normalize numeric enums
         assert.equal(p.field(ids.alice,'DefaultMode').value,'Private');assert.equal(p.field(ids.alice,'CreatePublic').value,'Deny');
         assert.equal(p.field(ids.carol,'GuestInvites').value,'Inherit');assert(!p.row(ids.bob).querySelector('img'));
         assert(p.row(ids.bob).textContent.includes('Account disabled'));
-        assert(p.field(ids.alice,'GuestInvites').labels[0].textContent.includes('Alice'));
+        assert.match(p.field(ids.alice,'GuestInvites').getAttribute('aria-label'), /Guest invitations.*Alice/);
         assert(p.d.querySelector('.privateSyncPlayTableScroll[tabindex="0"]'));
         assert.equal(p.d.getElementById('pspBulkToggle').disabled,true);
     }finally{p.close();}
 });
 test('configuration failure identifies the stage without exposing the response and can retry',async()=>{
     const p=await settings({failRead:true});try {
-        assert(p.d.querySelector('#pspForm').textContent.includes('plugin configuration (HTTP 403)'));
+        assert(p.d.querySelector('#pspForm').textContent.includes('Sign in as a Jellyfin administrator'));
         assert(!p.d.body.textContent.includes('sensitive response'));
         p.fixture.failRead=false;p.d.getElementById('pspRetrySettings').click();await tick();await tick();
         assert(p.d.getElementById('pspSave'));assert.equal(p.d.querySelectorAll('tbody tr').length,3);
@@ -70,10 +74,28 @@ test('configuration failure identifies the stage without exposing the response a
 });
 test('failed UI download does not poison the cached loader and retry loads the settings editor',async()=>{
     const p=await settings({uiFailures:1});try {
-        assert(p.d.querySelector('#pspForm').textContent.includes('web controls'));
+        assert.match(p.d.querySelector('#pspForm').textContent, /Could not load watch-party settings/);
         assert.equal(p.w.privateSyncPlayUILoading,null);
         p.d.getElementById('pspRetrySettings').click();await tick();await tick();
         assert(p.d.getElementById('pspSave'));assert.equal(p.fixture.reads,1);
+    }finally{p.close();}
+});
+test('fresh settings only load the user directory when overrides are opened, once per editor',async()=>{
+    const p=await settings({config:{...initial(),Users:[]}});try {
+        assert.equal(p.fixture.userReads,0);
+        p.change(p.d.getElementById('EnableGuestInvites'),'on');
+        await p.submit();
+        assert.deepEqual(p.fixture.writes[0].Users,[]);
+        const overrides=[...p.d.querySelectorAll('details')].find(section=>section.firstElementChild.textContent==='User overrides');
+        p.fixture.holdUsers=true;
+        overrides.open=true;
+        overrides.dispatchEvent(new p.w.Event('toggle'));
+        overrides.dispatchEvent(new p.w.Event('toggle'));
+        assert.equal(p.fixture.userReads,1);
+        p.fixture.releaseUsers();await tick();
+        assert(p.row(ids.alice));
+        overrides.dispatchEvent(new p.w.Event('toggle'));
+        assert.equal(p.fixture.userReads,1);
     }finally{p.close();}
 });
 test('refresh stays busy and help stays disabled until configuration and dependency loading finish',async()=>{
@@ -89,7 +111,8 @@ test('refresh stays busy and help stays disabled until configuration and depende
         assert(help.matches(':disabled'));assert.equal(form.getAttribute('aria-busy'),'true');
         p.fixture.releaseHealth();await tick();await tick();
         assert.equal(form.getAttribute('aria-busy'),'false');assert(!nextEditor.disabled);assert(!help.matches(':disabled'));
-        assert(!p.d.getElementById('pspSave').matches(':disabled'));
+        const save=p.d.getElementById('pspSave');assert(save.matches(':disabled'));
+        p.change(p.field(ids.bob,'GuestInvites'),'Deny');assert(!save.matches(':disabled'));
     }finally{p.close();}
 });
 test('select-all applies only to visible rows, reports hidden selections, and uses indeterminate checkbox state',async()=>{
@@ -132,7 +155,7 @@ test('reset-selected and per-user reset inherit server defaults, are undoable dr
 test('reset-all requires confirmation, leaves server defaults alone, and clears unlisted overrides only on Save',async()=>{
     const p=await settings();try{
         p.d.getElementById('pspResetAllUsers').click();await tick();
-        let dialog=p.d.querySelector('dialog[open]');assert(dialog.textContent.includes('Nothing is applied until Save'));
+        let dialog=p.d.querySelector('dialog[open]');assert(dialog.textContent.includes('After you save'));assert(dialog.textContent.includes('Unlisted overrides'));
         [...dialog.querySelectorAll('button')].find(b=>b.textContent==='Cancel').click();await tick();assert.equal(p.field(ids.alice,'DefaultMode').value,'Private');
         p.d.getElementById('pspResetAllUsers').click();await tick();dialog=p.d.querySelector('dialog[open]');
         [...dialog.querySelectorAll('button')].find(b=>b.textContent==='Confirm').click();await tick();
@@ -162,9 +185,13 @@ test('unsaved edits survive viewshow and server save failure; saving blocks conc
 });
 test('empty user lists and no-result searches never leave an enabled bulk action',async()=>{
     const p=await settings({users:[],config:{...initial(),Users:[]}});try{
+        const overrides=[...p.d.querySelectorAll('details')].find(section=>section.firstElementChild.textContent==='User overrides');
+        overrides.open=true;overrides.dispatchEvent(new p.w.Event('toggle'));await tick();
         assert.equal(p.d.querySelectorAll('tbody tr').length,0);assert.equal(p.d.getElementById('pspSelectAllUsers').disabled,true);
         assert.equal(p.d.getElementById('pspBulkApply').disabled,true);assert.equal(p.d.getElementById('pspResetAllUsers').disabled,true);
-        await p.submit();assert.equal(p.fixture.writes.length,1);
+        await p.submit();assert.equal(p.fixture.writes.length,0);
+        p.change(p.d.getElementById('DefaultMode'),'Private');await p.submit();
+        assert.equal(p.fixture.writes.length,1);assert.deepEqual(p.fixture.server.Users,[]);
     }finally{p.close();}
 });
 test('undoing reset-all restores both listed and unlisted overrides',async()=>{

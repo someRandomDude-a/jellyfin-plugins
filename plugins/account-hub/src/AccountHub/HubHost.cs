@@ -194,9 +194,6 @@ public sealed class HubHost(IServiceProvider services, HubStore store, ExternalC
         var accepted = await store.AppendAuditAsync(value, ct);
         return new { status = accepted.Status, auditId = accepted.AuditId };
     }
-    public async Task<object> ExportAuditAsync(string format, CancellationToken ct) => await store.ReadAsync(async (db, token) => (object)await db.Audit.AsNoTracking().OrderByDescending(e => e.Sequence).Take(10000).Select(e => e.EventJson).ToArrayAsync(token), ct);
+    public async Task<object> ExportAuditAsync(string format, CancellationToken ct) => await store.ExportAuditAsync(format, ct: ct);
     public bool SecurityCompatible => services.GetRequiredService<ISecurityCompatibility>().Check().IsOk;
-    // Receiver properties are populated from persisted settings by the composite worker, never fallback to a weaker mode.
-    public string SecurityAlertMode { get; internal set; } = "native";
-    public string? SecurityWebhookSecret { get; internal set; }
 }

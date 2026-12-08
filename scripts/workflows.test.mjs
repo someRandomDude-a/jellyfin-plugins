@@ -15,23 +15,41 @@ test('workflow references resolve; one test matrix supports suite and independen
     const tests = await read('.github/workflows/tests.yml');
     contains(tests,['run: ./scripts/test.ps1 -Plugin $env:PLUGIN',"PLUGIN: ${{ inputs.plugin || 'all' }}",
         'os: [ubuntu-latest, windows-latest]','Standalone installed plugin with and without native Security',
-        "if: inputs.plugin == 'all' || inputs.plugin == ''",'--notification-studio','--with-consumer --install-from-catalog']);
+        "if: inputs.plugin == 'all' || inputs.plugin == ''",'--with-consumer --install-from-catalog']);
     assert.equal(tests.match(/os: \[ubuntu-latest, windows-latest\]/g)?.length,1);
     assert(!tests.includes('test-combinations.mjs'),'Subset testing belongs to integration, not each owner');
+    const installed = tests.split('      - name: Standalone installed plugin with and without native Security')[1]?.split('      - name:')[0];
+    assert(installed, 'Standalone installed checks must remain in the owner matrix');
+    contains(installed, [
+        "$library = if ($env:PLUGIN -eq 'notifications') { @('--library') } else { @() }",
+        'node scripts/integration.mjs --packages=artifacts/plugin-packages "--plugins=$($keys[$env:PLUGIN])" --notifications-restart @library',
+        "if ($LASTEXITCODE) { throw 'Standalone installed test failed' }",
+        'node scripts/integration.mjs --packages=artifacts/plugin-packages "--plugins=$($keys[$env:PLUGIN])" --security=latest --notifications-restart @library',
+        "if ($LASTEXITCODE) { throw 'Standalone Security compatibility failed' }"
+    ]);
+    assert.equal(installed.match(/node scripts\/integration\.mjs /g)?.length, 2);
+    assert(!/--(?:notification-studio|theme-check|account-responsive|browser-workflows)\b|\$studio|@studio/.test(installed),
+        'Single-plugin installed checks must not pass retired visual flags or Queue-dependent browser workflows');
 });
 test('one immutable release selector preserves exact source, platform, acceptance and publication boundaries', async () => {
     const release = await read('.github/workflows/release-all.yml');
     contains(release,['workflow_dispatch:',...plugins,'default: all','ref: ${{ inputs.ref || github.sha }}',
-        'node scripts/assert-release-source.mjs "$selectedCommit" "$commit"','Existing immutable tag belongs to another commit',
+        '$source -cne $commit','Existing immutable tag belongs to another commit',
+        'git merge-base --is-ancestor $source "refs/remotes/origin/$env:DEFAULT_BRANCH"',
         'needs: [verify-ref, targets, checks, integration]',"needs.checks.result == 'success'","needs.integration.result == 'success'",
         'uses: ./.github/workflows/tests.yml','plugin: ${{ needs.verify-ref.outputs.plugin }}',
         "external_only: ${{ needs.verify-ref.outputs.plugin != 'all' }}",'runtime: [linux-x64, linux-arm64, win-x64]',
         '-Plugin $env:PLUGIN','validate-release-set.ps1','environment: plugin-release','gh release create $env:RELEASE_TAG --verify-tag --draft',
         'needs: [verify-ref, publish]',"needs.verify-ref.outputs.published == 'true'"]);
-    assert.match(release,/  verify-ref:\r?\n    needs: targets/);
-    for (const gate of ['uses: ./.github/actions/use-latest-targets','node scripts/check-dependency-freshness.mjs','node scripts/assert-release-source.mjs']) assert(release.indexOf(gate)<release.indexOf('git tag '));
+    const protectedPublish = release.indexOf('  publish:\n');
+    const tagCreation = release.indexOf('gh api --method POST "repos/$env:GH_REPO/git/refs"');
+    assert(tagCreation > protectedPublish && tagCreation > release.indexOf('validate-release-set.ps1'));
+    assert(!release.slice(0, protectedPublish).includes('contents: write'));
+    assert(!release.includes('ref: ${{ needs.verify-ref.outputs.tag }}'));
+    assert.equal(release.match(/ref: \$\{\{ needs\.verify-ref\.outputs\.source \}\}/g)?.length, 5);
+    assert(!release.includes('git push'));
     assert.equal(release.match(/uses: \.\/\.github\/workflows\/update-manifest.yml/g)?.length,1);
-    assert(!/--clobber|--force|continue-on-error|git merge-base --is-ancestor/.test(release));
+    assert(!/--clobber|--force|continue-on-error/.test(release));
     const publish=release.indexOf('gh release edit $env:RELEASE_TAG --draft=false --latest=true');
     assert(publish>release.indexOf('gh release upload'),'Only the final successful publication marks Latest');
     assert(!release.includes('--latest=false'));
