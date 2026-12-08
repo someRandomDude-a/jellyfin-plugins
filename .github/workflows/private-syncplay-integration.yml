@@ -1,0 +1,35 @@
+name: Native Private SyncPlay integration
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+      targets_artifact:
+        type: string
+        required: true
+permissions:
+  contents: read
+env:
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  catalog-consumer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: plugins/private-syncplay
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/use-latest-targets
+        with:
+          artifact: ${{ inputs.targets_artifact }}
+      - run: npm ci --ignore-scripts
+      - run: dotnet build examples/WatchPartyConsumer -c Release
+      - shell: pwsh
+        run: ./scripts/package.ps1
+      - run: node scripts/validate-package.mjs
+      - run: node scripts/integration.mjs "${{ runner.temp }}/private-syncplay-integration" --with-consumer --install-from-catalog

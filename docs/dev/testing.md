@@ -25,6 +25,11 @@ compile the solution once; selected-plugin runs cover that owner and its actual
 dependencies. Registry checks prevent accidentally dropping projects or test files.
 Temporary development tests stay outside permanent registries/CI/release gates.
 
+Hosted Tests runs on pull requests, pushes to `main`, and manual dispatch.
+Suite and independent Private SyncPlay acceptance share one catalog-consumer job.
+Direct Disposable Jellyfin integration runs include that job; release and
+dependency acceptance already run it through Tests.
+
 ### Consolidated Deletion Requests owner
 
 Use `-Plugin deletion-queue` for requests, handlers and automatic rules. Both retained

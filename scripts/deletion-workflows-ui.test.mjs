@@ -43,27 +43,61 @@ test('adding a handler node invalidates preview safely and Escape cancels source
     w.document.querySelector('.dq-workflow-viewport').dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));assert(!w.document.querySelector('[data-output][aria-pressed=true]'));
     assert(!calls.some(c=>c.method==='PUT'||/execute|submit/.test(c.path)));historyKey(w,'undo');assert.equal(w.document.querySelectorAll('[data-node-id]').length,2);
 });
-test('handler deletion returns focus to canvas and pan/zoom preserve redo and viewport',async t=>{
-    const {w,calls}=await setup(t);const card=w.document.querySelector('[data-node-id=wait]');card.focus();card.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Delete',bubbles:true,cancelable:true}));assert.equal(w.document.activeElement,w.document.querySelector('.dq-workflow-viewport'));assert(!w.document.querySelector('[data-node-id=wait]'));
-    historyKey(w,'undo',w.document.activeElement);let viewport=w.document.querySelector('.dq-workflow-viewport');assert.equal(w.document.activeElement,viewport);assert(w.document.querySelector('[data-node-id=wait]'));
-    for(const [type,x,y]of [['pointerdown',20,20],['pointermove',90,60],['pointerup',90,60]])viewport.dispatchEvent(new w.MouseEvent(type,{button:1,clientX:x,clientY:y,bubbles:true,cancelable:true}));viewport.dispatchEvent(new w.WheelEvent('wheel',{deltaY:50,clientX:100,clientY:100,bubbles:true,cancelable:true}));const transform=w.document.querySelector('.dq-workflow-stage').style.transform;
-    historyKey(w,'redo',viewport);assert(!w.document.querySelector('[data-node-id=wait]'));assert.equal(w.document.querySelector('.dq-workflow-stage').style.transform,transform);assert.equal(w.document.activeElement,w.document.querySelector('.dq-workflow-viewport'));assert.equal(calls.length,1);
+test('handler keyboard deletion, Undo and Redo return focus to the canvas without saving', async t => {
+    const { w, calls } = await setup(t);
+    const node = () => w.document.querySelector('[data-node-id=wait]');
+    const viewport = () => w.document.querySelector('.dq-workflow-viewport');
+
+    node().focus();
+    node().dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
+    assert.equal(w.document.activeElement, viewport());
+    assert.equal(node(), null);
+
+    historyKey(w, 'undo', viewport());
+    assert.equal(w.document.activeElement, viewport());
+    assert(node());
+
+    historyKey(w, 'redo', viewport());
+    assert.equal(w.document.activeElement, viewport());
+    assert.equal(node(), null);
+    assert.equal(calls.length, 1);
 });
-test('handler group movement is one draft edit and explicit save preserves wiring',async t=>{
-    const data=fixture(),{w,calls}=await setup(t,c=>c.method==='GET'?data:{configuration:c.body.configuration});
-    const card=id=>w.document.querySelector(`[data-node-id=${id}]`),x=id=>parseFloat(card(id).style.left);
-    const send=(element,type,clientX,clientY,keys={})=>element.dispatchEvent(new w.MouseEvent(type,{clientX,clientY,bubbles:true,cancelable:true,...keys}));
-    send(card('start'),'click',60,60,{ctrlKey:true});send(card('wait'),'click',520,60,{metaKey:true});
-    send(card('start'),'pointerdown',60,60);send(card('start'),'pointermove',110,80);send(card('start'),'pointercancel',110,80);
-    assert.deepEqual([x('start'),x('wait')],[40,500]);
-    send(card('start'),'pointerdown',60,60);send(card('start'),'pointermove',110,80);send(card('start'),'pointerup',110,80);
-    historyKey(w,'undo',card('start'));assert.deepEqual([x('start'),x('wait')],[40,500]);
-    historyKey(w,'redo',card('start'));assert(!calls.some(c=>c.method==='PUT'));
-    button(w,'Save handlers and entry points').click();await turn();
-    const saves=calls.filter(c=>c.method==='PUT');assert.equal(saves.length,1);
-    const graph=saves[0].body.configuration.handlers[0].graph;
-    assert.deepEqual(graph.nodes.map(n=>[n.id,n.x,n.y]),[['start',90,60],['wait',550,60]]);
-    assert.deepEqual(graph.wires,data.configuration.handlers[0].graph.wires);
+test('handler draft movement and cancellation only persist on explicit save and preserve wiring', async t => {
+    const data = fixture();
+    const { w, calls } = await setup(t, call => call.method === 'GET' ? data : { configuration: call.body.configuration });
+    const card = id => w.document.querySelector(`[data-node-id=${id}]`);
+    const send = (element, type, clientX, clientY, keys = {}) =>
+        element.dispatchEvent(new w.MouseEvent(type, { clientX, clientY, bubbles: true, cancelable: true, ...keys }));
+    const drag = finish => {
+        send(card('start'), 'pointerdown', 60, 60);
+        send(card('start'), 'pointermove', 110, 80);
+        send(card('start'), finish, 110, 80);
+    };
+    const saves = () => calls.filter(call => call.method === 'PUT');
+    send(card('start'), 'click', 60, 60, { ctrlKey: true });
+    send(card('wait'), 'click', 520, 60, { metaKey: true });
+    drag('pointercancel');
+    assert.equal(saves().length, 0);
+    button(w, 'Save handlers and entry points').click();
+    await turn();
+    assert.equal(saves().length, 1);
+    const original = data.configuration.handlers[0].graph;
+    assert.deepEqual(saves()[0].body.configuration.handlers[0].graph, original);
+
+    // A committed drag is one draft transaction. Undo cancels the whole payload
+    // change; Redo restores it without changing the graph's meaning or saving.
+    send(card('start'), 'click', 60, 60, { ctrlKey: true });
+    send(card('wait'), 'click', 520, 60, { metaKey: true });
+    drag('pointerup');
+    historyKey(w, 'undo', card('start'));
+    historyKey(w, 'redo', card('start'));
+    assert.equal(saves().length, 1);
+    button(w, 'Save handlers and entry points').click();
+    await turn();
+    assert.equal(saves().length, 2);
+    const updated = saves()[1].body.configuration.handlers[0].graph;
+    assert.notDeepEqual(updated.nodes, original.nodes);
+    assert.deepEqual(updated.wires, original.wires);
 });
 test('handler input-first drag adapts a free value atomically and cancelled drags retain wires',async t=>{
     const data=fixture();data.templates.push({kind:'Literal',inputs:{},outputs:{value:'Boolean'}});data.configuration.handlers[0].graph.nodes.push({id:'v',kind:'Literal',factType:'Text',text:'draft',x:40,y:300});

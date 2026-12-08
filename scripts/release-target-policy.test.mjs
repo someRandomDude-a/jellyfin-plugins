@@ -7,14 +7,49 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { declarations, checkFreshness, compare, lockChanges, validateDirectLock } from './check-dependency-freshness.mjs';
 import { assertStillLatest } from './assert-latest-targets.mjs';
-import { assertReleaseSource } from './assert-release-source.mjs';
 const read = path => readFile(new URL('../' + path, import.meta.url), 'utf8');
 
-test('immutable tags must match the selected source, not an older ancestor',()=>{
-    const selected='a'.repeat(40),old='b'.repeat(40);
-    assertReleaseSource(selected,selected);
-    assert.throws(()=>assertReleaseSource(selected,old),/Choose an unused version/);
-    assert.throws(()=>assertReleaseSource('',old),/Cannot verify/);
+test('the release workflow selector requires merged source and rejects mismatched or missing immutable tags', async t => {
+    const base = join(tmpdir(), 'opencode');
+    await mkdir(base, { recursive: true });
+    const cwd = await mkdtemp(join(base, 'release-source-policy-'));
+    t.after(() => rm(cwd, { recursive: true, force: true }));
+    const run = (program, ...args) => spawnSync(program, args, { cwd, encoding: 'utf8', timeout: 30000 });
+    const git = (...args) => {
+        const result = run('git', ...args);
+        assert.equal(result.status, 0, result.stderr);
+        return result.stdout.trim();
+    };
+    git('init', '-q');
+    git('config', 'user.name', 'Release Fixture');
+    git('config', 'user.email', 'release-fixture@example.invalid');
+    git('config', 'commit.gpgsign', 'false');
+    git('config', 'tag.gpgSign', 'false');
+    git('commit', '--allow-empty', '-qm', 'Published base');
+    const previous = git('rev-parse', 'HEAD');
+    git('tag', '-am', 'Published', 'v0.3.16');
+    git('commit', '--allow-empty', '-qm', 'Candidate');
+    const candidate = git('rev-parse', 'HEAD');
+    const selector = fileURLToPath(new URL('./resolve-release-source.ps1', import.meta.url));
+    const select = (tag, ...args) => run('pwsh', '-NoProfile', '-File', selector, '-DefaultBranch', 'main', '-ReleaseTag', tag, ...args);
+    const reject = (result, message) => {
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, message);
+    };
+
+    git('update-ref', 'refs/remotes/origin/main', previous);
+    reject(select('v1.0.0'), /must already be merged/);
+    git('update-ref', 'refs/remotes/origin/main', candidate);
+    reject(select('v0.3.16'), /immutable tag belongs to another commit/);
+    reject(select('v1.0.0', '-ExpectedCommit', previous), /differs from tested immutable source/);
+    reject(select('v1.0.0', '-RequireTag'), /Cannot resolve immutable tag/);
+    const selected = select('v1.0.0', '-ExpectedCommit', candidate);
+    assert.equal(selected.status, 0, selected.stderr);
+    assert.equal(selected.stdout.trim(), candidate);
+    git('tag', '-am', 'Candidate', 'v1.0.0');
+    const tagged = select('v1.0.0', '-ExpectedCommit', candidate, '-RequireTag');
+    assert.equal(tagged.status, 0, tagged.stderr);
+    assert.equal(tagged.stdout.trim(), candidate);
 });
 
 test('freshness covers runtime, test, action, SDK and embedded browser dependencies', () => {

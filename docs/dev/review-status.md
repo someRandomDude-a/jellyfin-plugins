@@ -7,6 +7,21 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 
 ## Current suite
 
+### 1.0 release workflow cleanup (2026-12-08)
+
+- The Windows workflow test now handles CRLF. The installed storage fixture
+  checks the consolidated rules API's `503 OperationUnavailable` response,
+  isolation from Queue History, and recovery with the original rules file.
+- The verified published anchor remains `v0.3.16` at
+  `531538f7dffb7dc16c2b21ba5f70345f72bd5e48`. These test and workflow changes
+  introduce no persisted format or migration revision.
+- The GitHub-managed Automatic Dependency Submission job restores NuGet
+  projects without the current Jellyfin target snapshot. It is separate from
+  the repository's tests and release workflow. The snapshot requirement
+  remains enforced.
+- GitHub reports no required-reviewer rule on `plugin-release`. Protected
+  publication requires configuring that environment first.
+
 ### Queue storage contention (2026-12-08)
 
 - On a disposable copy of the stopped Queue store, the original 1.0 build

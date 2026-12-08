@@ -448,7 +448,8 @@ For the Deletion Requests canvas controls:
 - Middle-drag to pan from empty space, blocks, ports and wires. Left-drag from
   empty space to box-select; Ctrl/Cmd+click toggles individual blocks. Drag a
   selected block and check the group moves together; Undo and Redo should each
-  take one step without changing the wires. Cancel a drag with Escape.
+  take one step without changing the wires. Pan and zoom before Redo; check the
+  viewport stays where you left it. Cancel a drag with Escape.
 - Delete and Undo a group in a disposable draft; the required rule result stays.
   Dragging must not select block text, but editing text still allows selection.
   Repeat the same rejected action and check the feedback restarts and clears.

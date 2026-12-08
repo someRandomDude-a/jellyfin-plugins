@@ -1476,6 +1476,7 @@ try {
         }
         if (has('automatic')) {
             const endpoint = 'DeletionQueue/admin/rules';
+            const historyEndpoint = 'DeletionQueue/admin/requests?view=closed';
             const original = (await request(endpoint)).data.configuration;
             const saved = (await request(endpoint, { method: 'PUT', body: { configuration: original, confirmAutomation: false } })).data;
             const file = join(root, 'config', 'data', 'automatic-deletion-requests', 'rules.json');
@@ -1485,9 +1486,13 @@ try {
             try {
                 docker('start', name); base = `http://127.0.0.1:${docker('port', name, '8096/tcp').split(':').at(-1)}/suite`;
                 await until(async () => { try { return (await request('System/Info/Public', { auth: null, expected: null })).status === 200; } catch { return false; } }, 'native startup with missing rule state');
-                await request(endpoint, { expected: 409 });
-                await request(endpoint, { method: 'PUT', body: { configuration: saved, confirmAutomation: false }, expected: 409 });
+                const read = await request(endpoint, { expected: 503 });
+                assert.equal(read.data.code, 'OperationUnavailable');
+                const write = await request(endpoint, { method: 'PUT', body: { configuration: saved, confirmAutomation: false }, expected: 503 });
+                assert.equal(write.data.code, 'OperationUnavailable');
+                await request(historyEndpoint);
                 assert(!await exists(file), 'Missing rule state must not silently reset configuration or receipts');
+                assert(await exists(file + '.installed'), 'Rule state must retain its installation marker while unavailable');
             } finally {
                 docker('stop', '--time=30', name);
                 if (await exists(file)) await move(file, file + '.unexpected');
@@ -1496,7 +1501,7 @@ try {
             docker('start', name); base = `http://127.0.0.1:${docker('port', name, '8096/tcp').split(':').at(-1)}/suite`;
             await until(async () => { try { return (await request(endpoint, { expected: null })).status === 200; } catch { return false; } }, 'rule state recovery after original restoration');
             assert.deepEqual((await request(endpoint)).data.configuration, saved);
-            console.log('PASS missing automatic-rule state fails closed across restart, preserves the installation marker and recovers only after original fixture restoration.');
+            console.log('PASS missing automatic-rule state rejects reads/writes without replacing storage; Queue History stays available and restoring the original fixture recovers the saved rules.');
         }
     }
     if (interactiveDiscord) {

@@ -53,6 +53,7 @@ jobs:
     with:
       ref: ${{ github.event.pull_request.head.sha }}
       targets_artifact: ${{ needs.targets.outputs.artifact }}
+      syncplay_covered_by_tests: true
   accepted:
     name: Dependency update acceptance
     if: always() && needs.scope.result != 'skipped'

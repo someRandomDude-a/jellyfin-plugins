@@ -24,6 +24,11 @@ itemized release notes. A failed test/freshness check cannot fall back to older
 software. A manual run creates its tag only after package validation and the
 protected publication approval. Existing tags are never moved.
 
+Select `validate_only` to run exact-source acceptance and validate all release
+packages without creating a tag or release or updating the public catalogs.
+Publication still requires a normal run with current dependencies and protected
+environment approval.
+
 ## Release one plugin
 
 Use the same **Release plugins** workflow on the default branch and choose the plugin and

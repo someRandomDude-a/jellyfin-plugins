@@ -60,20 +60,20 @@ script or workflow entries because the containing safety suite stays registered.
 Additional removals require a specific grouped keep/remove/replace
 inventory and owner approval. Manual appearance, themes and geometry remain user
 acceptance checks, not automated release gates.
-## Current grouped proposal
+## 1.0 release cleanup
 
 The 1.0 member UI pass updates the existing party creation and Queue refresh
 tests for the native visibility selector and the refresh control's accessible
-name. Both retain their command, loading, and retry checks. No permanent test
-group is removed.
+name. Both retain their command, loading, and retry checks.
 
-| Group | Proposed change | Contracts to retain |
+| Group | Decision | Retained coverage |
 |---|---|---|
-| `scripts/deletion-workflows-ui.test.mjs`: pan/zoom and group-drag cases | Remove viewport transform and pixel-coordinate assertions; move those checks to the manual canvas review. | Keyboard focus after removal, Undo/Redo, cancellation without a write, one explicit save, and unchanged wiring. |
-| `artifacts/` browser acceptance helpers from prior review runs | Retire superseded temporary sources after their workflow evidence is captured. Keep useful runnable checks out of the test registry until explicitly promoted. | Installed invitation navigation, playback synchronization, authorization and guest isolation. |
-| Standalone Private SyncPlay catalog/SDK run in `tests.yml` and the full run in `integration.yml` | Review sharing one reusable job for a suite release. Keep a standalone invocation for an independent Private SyncPlay release. | Native guest/playback behavior, archive validation and independently compiled consumer installed from catalog. |
-| Shared inbox drag check in `scripts/notification-studio.test.mjs` | Consider merging its DOM-level cancellation and uncertain-response checks into the focused bell coverage if the replacement exercises real event propagation. | Mouse and touch event propagation, explicit Undo, exactly one scoped mutation, and no automatic replay of uncertainty. |
-| `scripts/assert-release-source.mjs` and the matching case in `scripts/release-target-policy.test.mjs` | Retire together after the new protected-release selector has direct coverage. The reusable workflow now resolves and compares the selected SHA before downloading targets or building. | Reject an existing tag on a different commit; acceptance and publication must use the identical SHA. |
+| `scripts/deletion-workflows-ui.test.mjs`: pan/zoom and group-drag cases | Move viewport and coordinate assertions to the [manual canvas review](ui-checklist.md#deletion-requests-canvases). | Keyboard focus, Undo/Redo, cancellation without a write, explicit saves and unchanged wiring. |
+| `artifacts/` browser acceptance helpers from prior review runs | Keep outside the permanent test registry; reuse installed workflow tests for release acceptance. | Installed invitation navigation, playback synchronization, authorization and guest isolation. |
+| Private SyncPlay catalog/SDK jobs | Share one reusable job. Tests runs it for suite and independent Private SyncPlay releases. Direct integration runs still include it. | Native guest/playback behavior, archive validation and an independently compiled consumer installed from the catalog. |
+| Shared inbox drag check in `scripts/notification-studio.test.mjs` | Keep the existing test until a replacement exercises real DOM event propagation. | Mouse and touch propagation, explicit Undo, one scoped mutation, and no automatic replay of uncertainty. |
+| `scripts/assert-release-source.mjs` and its unit case | Replace the unused helper with direct tests of the release workflow's actual selector. | Require the exact source on the default branch, reject mismatched or missing immutable tags, and accept matching annotated tags. |
+| Installed missing automatic-rule state | Assert the consolidated API's `503 OperationUnavailable` for reads and writes. | Preserve the installation marker and saved rules without creating replacements. Native Jellyfin and Queue History stay available; the original rules reopen after restoration. |
 
 ## 1.0 migration coverage
 
