@@ -35,10 +35,12 @@ public sealed class QueueRuntime : IDisposable, IStateStore
 
     private readonly TimeProvider clock;
     private readonly HubAvailability hub;
+    private readonly ILogger<QueueRuntime> logger;
     public QueueRuntime(IApplicationPaths paths, ILogger<QueueRuntime> logger, TimeProvider clock, HubAvailability? hub = null)
     {
         this.clock = clock;
         this.hub = hub ?? new HubAvailability();
+        this.logger = logger;
         try
         {
             store = new AuthenticatedStore(Path.Combine(paths.DataPath, "deletion-queue"));
@@ -62,20 +64,18 @@ public sealed class QueueRuntime : IDisposable, IStateStore
                     state.Hub.NotificationMode = NotificationMode.Auto; state.Hub.Revision++; return true;
                 });
         }
-        catch (Exception)
+        catch (Exception error)
         {
-            Interlocked.Exchange(ref failed, 1);
-            // Do not include file paths, keys or decrypted authorization records in logs.
-            try { logger.LogError("Deletion queue storage unavailable or failed integrity validation. Original state preserved; no reset performed."); } catch (Exception) { }
+            Freeze("Startup", error);
         }
     }
 
-    public QueueState Read() => Guard(() => RequireStore().Read());
-    public IReadOnlyList<JournalEntry> History() => Guard(() => RequireStore().History());
+    public QueueState Read() => Guard(nameof(Read), () => RequireStore().Read());
+    public IReadOnlyList<JournalEntry> History() => Guard(nameof(History), () => RequireStore().History());
     public T Write<T>(Guid command, string actor, string kind, Func<QueueState, T> update) {
         var reevaluate = false;
         var wakeHub = false;
-        var committed=Guard(() => RequireStore().Write(command, actor, kind, state =>
+        var committed=Guard(nameof(Write), () => RequireStore().Write(command, actor, kind, state =>
         {
             var policyRevision=state.Policy.Revision;var seerrRevision=state.Seerr.Revision;var coverageHealthy=state.CoverageHealthy;
             var hubRevision = state.Hub.Revision;
@@ -119,15 +119,32 @@ public sealed class QueueRuntime : IDisposable, IStateStore
         return committed;
     }
     private AuthenticatedStore RequireStore() => Available ? store! : throw new IntegrityException("Storage unavailable; authorization frozen.");
-    private T Guard<T>(Func<T> action)
+    private T Guard<T>(string operation, Func<T> action)
     {
         try { return action(); }
         catch (QueueException e)
         {
-            if (e.Code.EndsWith("CapacityReached", StringComparison.Ordinal)) Interlocked.Exchange(ref failed, 1);
+            if (e.Code.EndsWith("CapacityReached", StringComparison.Ordinal)) Freeze(operation, e);
             throw;
         }
-        catch (Exception) { Interlocked.Exchange(ref failed, 1); throw new IntegrityException("Plugin unavailable; original state preserved."); }
+        catch (Exception error)
+        {
+            Freeze(operation, error);
+            throw new IntegrityException("Plugin unavailable; original state preserved.");
+        }
+    }
+
+    private void Freeze(string operation, Exception error)
+    {
+        if (Interlocked.Exchange(ref failed, 1) != 0) return;
+        var integrity = error as IntegrityException;
+        // Exception messages and stack traces can contain paths or protected records.
+        try
+        {
+            logger.LogError("Deletion queue storage stopped at {Operation}/{Stage}: {FailureType} (SQLite code {SqliteCode}). Original state preserved.",
+                operation, integrity?.Stage ?? "Operation", integrity?.FailureType ?? error.GetType().Name, integrity?.SqliteCode);
+        }
+        catch (Exception) { }
     }
     public void Dispose() { try { store?.Dispose(); } catch (Exception) { Interlocked.Exchange(ref failed, 1); } }
 }

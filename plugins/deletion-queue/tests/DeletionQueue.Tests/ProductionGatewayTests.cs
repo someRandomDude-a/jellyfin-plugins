@@ -677,8 +677,10 @@ public sealed class ProductionGatewayTests : IDisposable
         }
         finally { await worker.StopAsync(default); }
     }
-    [Fact]
-    public async Task BusyHeartbeatKeepsTheCollectorRunningButRequiresFreshCoverage()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BusyHeartbeatKeepsTheCollectorRunningButRequiresFreshCoverage(bool blockAuthentication)
     {
         using var worker = new ActivityWorker(runtime, targets, identity, Fake<ISessionManager>((_, _) => null),
             Fake<IUserDataManager>((_, _) => null), TimeProvider.System, NullLogger<ActivityWorker>.Instance, fence);
@@ -696,13 +698,19 @@ public sealed class ProductionGatewayTests : IDisposable
             }.ToString()))
             {
                 connection.Open();
+                if (blockAuthentication)
+                {
+                    using var exclusive = connection.CreateCommand();
+                    exclusive.CommandText = "PRAGMA locking_mode=EXCLUSIVE";
+                    exclusive.ExecuteNonQuery();
+                }
                 using var blocker = connection.BeginTransaction(deferred: false);
                 while (runtime.CollectorHealthy) await Task.Delay(25, budget.Token);
                 Assert.True(runtime.Available);
                 Assert.True(runtime.CollectorRunning);
-                Assert.Equal(lastHeartbeat, runtime.Read().LastHeartbeat);
             }
 
+            Assert.Equal(lastHeartbeat, runtime.Read().LastHeartbeat);
             while (!runtime.CollectorHealthy) await Task.Delay(25, budget.Token);
             var recovered = runtime.Read();
             Assert.NotEqual(lastHeartbeat, recovered.LastHeartbeat);

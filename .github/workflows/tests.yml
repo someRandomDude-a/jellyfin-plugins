@@ -71,7 +71,27 @@ jobs:
         env:
           PLUGIN: ${{ matrix.plugin }}
           PACKAGE_TAG: ${{ inputs.package_tag || 'v0.2.0' }}
-        run: ./scripts/package.ps1 -Tag $env:PACKAGE_TAG -Plugin $env:PLUGIN -OutputDirectory artifacts/plugin-packages
+          QUEUE_REVIEW_BUILD: ${{ github.event_name == 'pull_request' && matrix.plugin == 'deletion-queue' }}
+        run: |
+          $tag = $env:PACKAGE_TAG
+          if ($env:QUEUE_REVIEW_BUILD -eq 'true') {
+            $props = [xml](Get-Content plugins/deletion-queue/build/Plugin.props -Raw)
+            $version = [version]$props.Project.PropertyGroup.PluginVersion.'#text'
+            if ($version.Revision -ne 0) { throw 'Expected a four-part Queue version ending in .0' }
+            $tag = 'v' + $version.ToString(3)
+          }
+          ./scripts/package.ps1 -Tag $tag -Plugin $env:PLUGIN -OutputDirectory artifacts/plugin-packages
+      - name: Upload the Deletion Requests review build
+        if: github.event_name == 'pull_request' && matrix.plugin == 'deletion-queue'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: deletion-queue-review-linux-x64
+          path: |
+            artifacts/plugin-packages/*.zip
+            artifacts/plugin-packages/*.sha256
+            artifacts/plugin-packages/*.cdx.json
+            artifacts/plugin-packages/*.licenses.json
+          if-no-files-found: error
       - name: Standalone installed plugin with and without native Security
         shell: pwsh
         env:

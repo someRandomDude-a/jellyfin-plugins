@@ -7,7 +7,20 @@ using Microsoft.Data.Sqlite;
 
 namespace DeletionQueue.Infrastructure;
 
-public sealed class IntegrityException(string message) : Exception(message);
+public sealed class IntegrityException(string message) : Exception(message)
+{
+    public string? Stage { get; private init; }
+    public string? FailureType { get; private init; }
+    public int? SqliteCode { get; private init; }
+
+    internal static IntegrityException At(string stage, Exception cause) =>
+        new(cause is IntegrityException ? cause.Message : "Queue storage could not be verified; original state preserved.")
+        {
+            Stage = stage,
+            FailureType = cause.GetType().Name,
+            SqliteCode = (cause as SqliteException)?.SqliteExtendedErrorCode
+        };
+}
 
 /// <summary>
 /// Encrypted journal and authenticated checkpoints are the state, with no mutable SQL projection.
@@ -104,17 +117,18 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
 
     public QueueState Read()
     {
-        lock (sync)
-        {
-            try { using var connection = Open(readOnly: true); return Load(connection).State; }
-            catch (Exception e) when (e is not IntegrityException)
-            { throw new IntegrityException("State authentication failed; authorization is frozen."); }
-        }
+        lock (sync) { return ReadAuthenticated().State; }
     }
 
     public IReadOnlyList<JournalEntry> History()
     {
-        lock (sync) { using var connection = Open(readOnly: true); return Load(connection).History; }
+        lock (sync) { return ReadAuthenticated().History; }
+    }
+
+    private Loaded ReadAuthenticated()
+    {
+        using var connection = Open(readOnly: true, allowBusy: true);
+        return Load(connection, allowBusy: true);
     }
 
     public T Write<T>(Guid commandId, string actor, string kind, Func<QueueState, T> command)
@@ -123,10 +137,10 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
         lock (sync)
         {
             // Authenticate with a read-only connection before opening any existing database for writes.
-            using (var verification = Open(readOnly: true)) { _ = Load(verification); }
-            using var connection = Open();
-            using var transaction = BeginWrite(connection);
-            var loaded = Load(connection, transaction);
+            _ = ReadAuthenticated();
+            using var connection = Open(allowBusy: true);
+            using var transaction = BeginWrite(connection, allowBusy: true);
+            var loaded = Load(connection, transaction, allowBusy: true);
             if (loaded.Commands.Contains(commandId)) throw new QueueException("CommandReplay");
             var before = FingerprintWithoutHeartbeat(loaded.State);
             var previousSchema = loaded.State.Schema;
@@ -161,11 +175,16 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
             insert.Parameters.AddWithValue("$nonce", nonce);
             insert.Parameters.AddWithValue("$tag", tag);
             insert.Parameters.AddWithValue("$ciphertext", ciphertext);
-            insert.ExecuteNonQuery();
-            transaction.Commit();
+            try
+            {
+                insert.ExecuteNonQuery();
+                transaction.Commit();
+            }
+            catch (SqliteException error) { throw IntegrityException.At("AppendOrCommit", error); }
             fault?.Invoke("AppendCommitted");
             // Crash between the database commit and head replacement freezes the store. Never roll the head back.
-            SaveHead(next, Digest(next, commandId, loaded.Digest, nonce, tag, ciphertext));
+            try { SaveHead(next, Digest(next, commandId, loaded.Digest, nonce, tag, ciphertext)); }
+            catch (Exception error) { throw IntegrityException.At("Seal", error); }
             // Rotate only after the existing commit/seal protocol has completed. Rotation itself never changes
             // the head: both the old journal and the replacement checkpoint authenticate to the SAME head.
             if (loaded.Bytes + ciphertext.Length >= RotationBytes || loaded.Records + 1 >= RotationRecords)
@@ -174,15 +193,13 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
         }
     }
 
-    private static SqliteTransaction BeginWrite(SqliteConnection connection)
+    private static bool IsBusy(SqliteException error) => error.SqliteErrorCode is 5 or 6; // SQLITE_BUSY or SQLITE_LOCKED
+
+    private static SqliteTransaction BeginWrite(SqliteConnection connection, bool allowBusy)
     {
         try { return connection.BeginTransaction(deferred: false); }
-        catch (SqliteException error) when (error.SqliteErrorCode is 5 or 6) // SQLITE_BUSY or SQLITE_LOCKED
-        {
-            // No command has run. After acquiring the transaction, a failure
-            // around commit or seal must still follow the integrity path.
-            throw new QueueException("QueueBusy");
-        }
+        catch (SqliteException error) when (allowBusy && IsBusy(error)) { throw new QueueException("QueueBusy"); }
+        catch (SqliteException error) { throw IntegrityException.At(allowBusy ? "BeginAppend" : "BeginCheckpoint", error); }
     }
 
     private static byte[] FingerprintWithoutHeartbeat(QueueState state)
@@ -202,8 +219,9 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
         }
     }
 
-    private Loaded Load(SqliteConnection connection, SqliteTransaction? transaction = null)
+    private Loaded Load(SqliteConnection connection, SqliteTransaction? transaction = null, bool allowBusy = false)
     {
+        var stage = "Schema";
         try
         {
             using var version = connection.CreateCommand();
@@ -223,6 +241,7 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
             var commands = new HashSet<Guid>();
             long bytes = 0;
             var records = 0;
+            stage = "CheckpointRead";
             using (var exists = connection.CreateCommand())
             {
                 exists.Transaction = transaction;
@@ -256,13 +275,18 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
                     history = new Queue<JournalEntry>(checkpoint.History);
                 }
             }
+            stage = "JournalReplay";
             using var query = connection.CreateCommand();
             query.Transaction = transaction;
             query.CommandText = "SELECT seq,command,previous,nonce,tag,ciphertext,length(command),length(previous) FROM journal ORDER BY seq";
             using var reader = query.ExecuteReader();
             while (reader.Read())
             {
-                if (replay.Elapsed > TimeSpan.FromSeconds(2)) throw new IntegrityException("Journal replay budget exceeded; plugin stopped without resetting state.");
+                if (replay.Elapsed > TimeSpan.FromSeconds(2))
+                {
+                    stage = "ReplayBudget";
+                    throw new IntegrityException("Journal replay budget exceeded; plugin stopped without resetting state.");
+                }
                 if (reader.GetFieldType(0) != typeof(long) || reader.GetInt64(6) != 36 || reader.GetInt64(7) > 64)
                     throw new IntegrityException("Invalid journal metadata size/type.");
                 var next = reader.GetInt64(0);
@@ -298,15 +322,19 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
                 digest = Digest(next, id, digest, nonce, tag, ciphertext);
                 sequence = next;
             }
+            stage = "HeadVerification";
             var head = JsonSerializer.Deserialize<Head>(ReadSmallFile(SealPath), Json) ?? throw new IntegrityException("Missing head seal.");
             if (head.Sequence != sequence || head.Digest != digest ||
                 !CryptographicOperations.FixedTimeEquals(Convert.FromHexString(head.Mac), HeadMac(sequence, digest)))
                 throw new IntegrityException("Head mismatch: possible truncation, rollback or interrupted commit. No repair performed.");
+            stage = "StateValidation";
             ValidateArrSettings(state);
             return new Loaded(state, sequence, digest, history.TakeLast(200).ToArray(), commands, bytes, records);
         }
-        catch (Exception e) when (e is not IntegrityException)
-        { throw new IntegrityException("Journal authentication failed; original state preserved."); }
+        // A busy authentication attempt never grants access to unverified state.
+        // Only callers that have not appended a record may report a retryable rejection.
+        catch (SqliteException error) when (allowBusy && IsBusy(error)) { throw new QueueException("QueueBusy"); }
+        catch (Exception error) { throw IntegrityException.At(stage, error); }
     }
 
     private static void ValidateArrSettings(QueueState state)
@@ -335,7 +363,7 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
     {
         using (var verification = Open(readOnly: true)) { _ = Load(verification); }
         using var connection = Open();
-        using var transaction = connection.BeginTransaction(deferred: false);
+        using var transaction = BeginWrite(connection, allowBusy: false);
         var loaded = Load(connection, transaction);
         var clear = JsonSerializer.SerializeToUtf8Bytes(new Checkpoint(loaded.State, loaded.History.ToArray(), loaded.Commands.ToArray()), Json);
         if (clear.Length > MaximumCheckpointBytes)
@@ -362,7 +390,7 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
         // Reuse freed pages rather than VACUUM/replacing the database or discarding rollback evidence.
     }
 
-    private SqliteConnection Open(bool create = false, bool readOnly = false)
+    private SqliteConnection Open(bool create = false, bool readOnly = false, bool allowBusy = false)
     {
         RejectLink(directory);
         foreach (var file in new[] { database, database + "-wal", database + "-shm" })
@@ -386,6 +414,12 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
                 pragma.ExecuteNonQuery();
             }
             return connection;
+        }
+        catch (SqliteException error)
+        {
+            connection.Dispose();
+            if (allowBusy && IsBusy(error)) throw new QueueException("QueueBusy");
+            throw IntegrityException.At(readOnly ? "OpenReader" : "OpenWriter", error);
         }
         catch { connection.Dispose(); throw; }
     }

@@ -7,10 +7,49 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 
 ## Current suite
 
+### Queue storage contention (2026-12-08)
+
+- On a disposable copy of the stopped Queue store, the original 1.0 build
+  returned `503 IntegrityUnavailable` when an exclusive SQLite lock blocked
+  journal authentication. History still returned 503 after the lock cleared.
+  The preserved sequence-127 copy authenticated with its closed request intact
+  and crossed the 128-record checkpoint boundary on an ordinary boot. The
+  original member-review incident did not record its first exception, so the
+  injected lock does not establish what triggered that incident.
+- SQLite `BUSY` and `LOCKED` while opening or authenticating storage, before a
+  request can append a record, now return `429 QueueBusy` with `Retry-After: 2`.
+  A blocked heartbeat records a coverage gap on recovery and still requires
+  fresh native playback verification. Integrity failures and uncertain commits
+  continue to stop storage access. The first storage stop logs only the
+  operation, stage, error type and SQLite code when available.
+- No stored format changed. The contention regression verifies the journal and
+  seal are unchanged, and that the request, consent, approval and durable claim
+  remain intact. Checkpoint interruption and tampering tests continue to cover
+  the fail-closed paths. On the rebuilt Jellyfin 12.4.0 fixture, the same lock
+  returned 429, appended no records while held, and released History to HTTP
+  200 without a restart. The collector stayed running, recorded the coverage
+  gap without treating it as verified activity, and preserved the request and
+  authenticated history through a subsequent restart.
+- An invalid seal on a separate fixture copy still returned
+  `503 IntegrityUnavailable`, left the seal unchanged and kept Jellyfin
+  available. The server logged one `Startup/HeadVerification` failure.
+- `scripts/test.ps1 -Plugin deletion-queue` passed 968 .NET tests, 241
+  web/tooling checks and the three-platform package and catalog fixtures.
+  One opt-in Arr test was skipped.
+- The rebuilt Linux x64 Queue package passed archive validation and all nine
+  installed DLLs matched its checksums. The review fixture completed all 49
+  mixed API requests. Chromium passed Queue History and keyboard refresh in
+  GlassFin and native themes on desktop and emulated touch. Enhanced's optional
+  Seerr metadata endpoint returned a separate 503 in the phone menu checks.
+- Draft PR #4's previous commit failed hosted Windows workflow assertions and
+  the installed-browser missing-rule-store scenario. That browser scenario
+  deliberately removes Automatic Deletion Requests' rule file and expects
+  409; its 503 is separate from the authenticated Queue journal contention.
+
 ### 1.0 member dialogs (2026-12-08)
 
 - The updated Linux x64 packages are installed on `jellyfin-suite-test-da28fcdd`
-  at `http://127.0.0.1:62267/suite/web/index.html#/home`. Sign in with the
+  at `http://127.0.0.1:60437/suite/web/index.html#/home`. Sign in with the
   synthetic administrator `suite-admin` or member `suite-user` and the fixture
   password from the handoff. The member has **Sample inbox notice**; the
   read-only movie provider is `suite-radarr-review-54e93223`.

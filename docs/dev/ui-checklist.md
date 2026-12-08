@@ -13,7 +13,7 @@ Backend changes also need this handoff when they alter frontend behaviour.
 
 ## Installed suite 1.0 review
 
-Open the [disposable GlassFin server](http://127.0.0.1:62267/suite/web/index.html#/home)
+Open the [disposable GlassFin server](http://127.0.0.1:60437/suite/web/index.html#/home)
 (`jellyfin-suite-test-da28fcdd`). Sign in as `suite-admin` or `suite-user` with
 the fixture password from the review handoff. Use Jellyfin's display
 settings to compare Light and Dark. Compare the branded setup with native

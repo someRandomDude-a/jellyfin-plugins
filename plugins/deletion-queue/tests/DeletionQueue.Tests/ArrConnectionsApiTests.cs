@@ -98,6 +98,44 @@ public sealed class ArrConnectionsApiTests : IDisposable
     }
 
     [Fact]
+    public void ExclusiveContentionDuringAuthenticationDoesNotFreezeHistoryOrChangeClaims()
+    {
+        var requestId = runtime.Write(Guid.NewGuid(), "fixture", "SeedClaimedRequest", state =>
+        {
+            var proposal = QueueRulesTests.Propose(state);
+            proposal.AdministratorApproval = new(Guid.NewGuid(), "approved-snapshot", QueueRulesTests.Now);
+            proposal.Claim = new(Guid.NewGuid(), QueueRulesTests.Now, proposal.Target.Fingerprint, proposal.Revision);
+            return proposal.Id;
+        });
+        var retained = JsonSerializer.Serialize(QueueRules.Find(runtime.Read(), requestId));
+        var history = runtime.History();
+        var seal = Path.Combine(directory, "deletion-queue", "head.seal");
+        var sealedHead = File.ReadAllBytes(seal);
+        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = Path.Combine(directory, "deletion-queue", "queue.sqlite3"),
+            Pooling = false
+        }.ToString()))
+        {
+            connection.Open();
+            using var exclusive = connection.CreateCommand();
+            exclusive.CommandText = "PRAGMA locking_mode=EXCLUSIVE";
+            exclusive.ExecuteNonQuery();
+            using var blocker = connection.BeginTransaction(deferred: false);
+
+            Assert.Equal("QueueBusy", Assert.Throws<QueueException>(() => runtime.History()).Code);
+            Assert.Equal("QueueBusy", Assert.Throws<QueueException>(() => runtime.Read()).Code);
+            Assert.Equal("QueueBusy", Assert.Throws<QueueException>(() => runtime.Write<bool>(
+                Guid.NewGuid(), "fixture", "BlockedWrite", _ => throw new InvalidOperationException("Command ran without authentication."))).Code);
+            Assert.True(runtime.Available);
+        }
+
+        Assert.Equal(history, runtime.History());
+        Assert.Equal(sealedHead, File.ReadAllBytes(seal));
+        Assert.Equal(retained, JsonSerializer.Serialize(QueueRules.Find(runtime.Read(), requestId)));
+    }
+
+    [Fact]
     public async Task ConnectionSettingsAreEncryptedPersistedRevisionedAndNeverProjectedWithKey()
     {
         var result = Assert.IsType<OkObjectResult>(await controller.Save("radarr", SaveBody()));

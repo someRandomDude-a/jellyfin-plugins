@@ -95,11 +95,11 @@ public sealed class ActivityWorker(QueueRuntime runtime, TargetResolver resolver
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
-        catch (Exception)
+        catch (Exception error)
         {
             runtime.MarkCollectorFailed();
             // Hosted-service exceptions must not reach HostOptions.BackgroundServiceExceptionBehavior.StopHost.
-            try { logger.LogError("Deletion queue collector stopped safely; coverage is incomplete. Jellyfin remains running."); } catch (Exception) { }
+            try { logger.LogError("Deletion queue collector stopped safely ({FailureType}); coverage is incomplete. Jellyfin remains running.", error.GetType().Name); } catch (Exception) { }
         }
         finally
         {
