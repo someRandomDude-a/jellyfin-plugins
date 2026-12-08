@@ -21,9 +21,13 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
   feeds and `releases.json`. Retired entries stay in git history only.
 - Offline catalog tests cover the five-identity suite, single and suite
   publication, missing/extra/retired identities, retired-entry removal,
-  immutable versions and idempotence. Re-dispatching
-  `update-manifest` for `v1.0.0` and verifying the public feeds follow this
-  change.
+  immutable versions and idempotence.
+- Re-dispatching `update-manifest` for `v1.0.0` from `368ed49` published
+  `catalog` commit `5f4efb8bf4d2244c78ebf805ec672baf4528e22e`. All three public
+  feeds list exactly the five current identities at `1.0.0.0` with ABI
+  `12.4.0.0`, carry no Automatic Deletion Requests entry, and derive a five-key
+  `releases.json`. A spot-checked catalog asset matched its published MD5, so
+  the 1.0.0 packages are installable from the catalog again.
 
 ### 1.0 release workflow cleanup (2026-12-08)
 
