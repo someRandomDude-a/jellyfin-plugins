@@ -1,6 +1,9 @@
 param([Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')][string]$Repository,
     [Parameter(Mandatory)][string]$Directory, [switch]$AllPlugins)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'catalog-plugins.ps1')
+$suiteIdentities = @($catalogPlugins.Values | ForEach-Object { ([guid]$_).ToString() } | Sort-Object)
+$retiredIdentities = @($retiredCatalogPlugins.Values | ForEach-Object { ([guid]$_).ToString() })
 function Api([string]$Path, $Body = $null, [string]$Method = 'POST') {
     if ($null -eq $Body) { $text = gh api "repos/$Repository/$Path" }
     else { $text = ($Body | ConvertTo-Json -Depth 30 -Compress) | gh api --method $Method "repos/$Repository/$Path" --input - }
@@ -13,13 +16,17 @@ try {
     $identity = $null
     foreach ($runtime in @('linux-x64','linux-arm64','win-x64')) {
         $incoming = @(Get-Content (Join-Path $Directory "manifest-$runtime.json") -Raw | ConvertFrom-Json)
-        $expectedCount = if ($AllPlugins) { 6 } else { 1 }
-        if ($incoming.Count -ne $expectedCount) { throw "Expected $expectedCount released plugin(s) in each platform catalog" }
         foreach ($entry in $incoming) {
             if (![guid]::TryParse([string]$entry.guid, [ref]([guid]::Empty)) -or !$entry.versions.Count) { throw 'Invalid catalog identity/history' }
         }
         $identities = @($incoming | ForEach-Object { ([guid]$_.guid).ToString() } | Sort-Object -Unique)
-        if ($identities.Count -ne $expectedCount) { throw 'Duplicate catalog identity' }
+        if ($identities.Count -ne $incoming.Count) { throw 'Duplicate catalog identity' }
+        if ($AllPlugins) {
+            # Compare the exact released identity set, so a missing, retired or
+            # unexpected plugin fails before any GitHub API call.
+            if (@(Compare-Object -ReferenceObject $suiteIdentities -DifferenceObject $identities).Count) { throw "Expected exactly the current $($suiteIdentities.Count) suite plugin identities in each platform catalog" }
+        } elseif ($identities.Count -ne 1) { throw 'Expected 1 released plugin in each platform catalog' }
+        elseif ($suiteIdentities -notcontains $identities[0]) { throw 'Unexpected release target identity' }
         $platformIdentity = $identities -join ','
         if ($identity -and $identity -ne $platformIdentity) { throw 'Platform catalog identities disagree' }
         $identity = $platformIdentity
@@ -65,7 +72,9 @@ try {
                 }
             }
             $merged = Join-Path $work $path
-            & (Join-Path $PSScriptRoot 'merge-plugin-catalog.ps1') -Incoming (Join-Path $Directory $path) -Previous $previous -Output $merged
+            # Retired plugin entries stay in git history but are no longer
+            # installable or advertised by the published catalogs.
+            & (Join-Path $PSScriptRoot 'merge-plugin-catalog.ps1') -Incoming (Join-Path $Directory $path) -Previous $previous -Output $merged -ExcludeIdentity $retiredIdentities
             $blob = Api 'git/blobs' @{ content=[Convert]::ToBase64String([IO.File]::ReadAllBytes($merged)); encoding='base64' }
             $updates += @{ path=$path; mode='100644'; type='blob'; sha=$blob.sha }
         }

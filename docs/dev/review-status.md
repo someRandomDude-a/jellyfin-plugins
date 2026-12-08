@@ -7,6 +7,24 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 
 ## Current suite
 
+### 1.0.0 publication and catalog repair (2026-12-08)
+
+- `v1.0.0` at `a4f5e3d2c93ab1ffda55995607aff80a0158ad3c` published all 15
+  platform ZIPs with checksum, SBOM and license assets plus the three suite
+  manifests.
+- Catalog publication failed after asset validation because the combined
+  catalog publisher still required six identities per platform. The suite
+  publishes five; the standalone Automatic Deletion Requests is retired.
+- The publisher now compares the exact released identity set from
+  `scripts/catalog-plugins.ps1`, rejects missing, extra or retired identities
+  before any API call, and removes retired identities from newly published
+  feeds and `releases.json`. Retired entries stay in git history only.
+- Offline catalog tests cover the five-identity suite, single and suite
+  publication, missing/extra/retired identities, retired-entry removal,
+  immutable versions and idempotence. Re-dispatching
+  `update-manifest` for `v1.0.0` and verifying the public feeds follow this
+  change.
+
 ### 1.0 release workflow cleanup (2026-12-08)
 
 - The Windows workflow test now handles CRLF. The installed storage fixture

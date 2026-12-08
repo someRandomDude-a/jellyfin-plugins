@@ -1,9 +1,10 @@
 # 1.0 published upgrade path
 
-The target is **v1.0.0**. The last published release is **v0.3.16**, commit
-`531538f7dffb7dc16c2b21ba5f70345f72bd5e48`, verified against the GitHub release
-inventory and immutable source. Local builds, unreleased tags and drafts are
-never upgrade sources.
+The migration target is **v1.0.0**, published at
+`a4f5e3d2c93ab1ffda55995607aff80a0158ad3c`. The last published upgrade input is
+**v0.3.16**, commit `531538f7dffb7dc16c2b21ba5f70345f72bd5e48`, verified against
+the GitHub release inventory and immutable source. Local builds, unreleased tags
+and drafts are never upgrade sources.
 
 Each release implements one complete next step per changed persisted format
 from the preceding published format. Older published installs can upgrade
