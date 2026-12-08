@@ -19,8 +19,9 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
   projects without the current Jellyfin target snapshot. It is separate from
   the repository's tests and release workflow. The snapshot requirement
   remains enforced.
-- GitHub reports no required-reviewer rule on `plugin-release`. Protected
-  publication requires configuring that environment first.
+- `plugin-release` now requires repository-owner approval in GitHub before
+  publication. Required release jobs and catalog validation still run through
+  the release workflow.
 
 ### Queue storage contention (2026-12-08)
 

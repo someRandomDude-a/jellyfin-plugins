@@ -65,7 +65,11 @@ jobs:
             $versionTag = $env:RELEASE_TAG
             if ($env:PLUGIN -ne 'all') { $env:RELEASE_TAG = "$env:PLUGIN/$versionTag" }
           }
-          $source = ./scripts/resolve-release-source.ps1 -DefaultBranch $env:DEFAULT_BRANCH -ExpectedCommit $env:EXPECTED_COMMIT -ReleaseTag $env:RELEASE_TAG -RequireTag:($env:TAG_PUSH -eq 'true')
+          # Check an arbitrary selection using the protected branch's selector.
+          # An older published source may not contain the current selector.
+          $selector = git show "refs/remotes/origin/$($env:DEFAULT_BRANCH):scripts/resolve-release-source.ps1"
+          if ($LASTEXITCODE) { throw 'Cannot read release selector from the default branch' }
+          $source = & ([scriptblock]::Create(($selector -join "`n"))) -DefaultBranch $env:DEFAULT_BRANCH -ExpectedCommit $env:EXPECTED_COMMIT -ReleaseTag $env:RELEASE_TAG -RequireTag:($env:TAG_PUSH -eq 'true')
           $tags = @(gh api "repos/$env:GH_REPO/releases?per_page=100" --paginate --jq '.[] | select(.draft == false) | .tag_name')
           if ($LASTEXITCODE) { throw 'Cannot inspect published releases' }
           "source=$source" >> $env:GITHUB_OUTPUT

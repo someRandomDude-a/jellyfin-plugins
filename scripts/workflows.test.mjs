@@ -45,7 +45,8 @@ test('suite and independent acceptance share one native SyncPlay catalog consume
 test('one immutable release selector preserves exact source, platform, acceptance and publication boundaries', async () => {
     const release = await read('.github/workflows/release-all.yml');
     contains(release,['workflow_dispatch:',...plugins,'default: all','ref: ${{ inputs.ref || github.sha }}',
-        'scripts/resolve-release-source.ps1 -DefaultBranch $env:DEFAULT_BRANCH -ExpectedCommit $env:EXPECTED_COMMIT',
+        'git show "refs/remotes/origin/$($env:DEFAULT_BRANCH):scripts/resolve-release-source.ps1"',
+        '-DefaultBranch $env:DEFAULT_BRANCH -ExpectedCommit $env:EXPECTED_COMMIT',
         'needs: [verify-ref, targets, checks, integration]',"needs.checks.result == 'success'","needs.integration.result == 'success'",
         'uses: ./.github/workflows/tests.yml','plugin: ${{ needs.verify-ref.outputs.plugin }}',
         "external_only: ${{ needs.verify-ref.outputs.plugin != 'all' }}",'runtime: [linux-x64, linux-arm64, win-x64]',
