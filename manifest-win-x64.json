@@ -1,55 +1,5 @@
 [
   {
-    "guid": "a6429fb2-c67c-459d-b6a7-579c4a05dace",
-    "name": "Automatic Deletion Requests",
-    "description": "Opt-in administrator rules submitting consent-driven requests to Deletion Queue; never executes deletion.",
-    "overview": "Opt-in administrator rules submitting consent-driven requests to Deletion Queue; never executes deletion.",
-    "owner": "someRandomDude-a",
-    "category": "General",
-    "versions": [
-      {
-        "version": "0.3.16.0",
-        "changelog": "Preview monorepo release; see release notes and documented acceptance limits.",
-        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v0.3.16/AutomaticDeletionRequests-0.3.16.0-win-x64.zip",
-        "checksum": "163c4122cd0e9bb83379c1dafe71502a",
-        "targetAbi": "12.4.0.0",
-        "timestamp": "2026-10-31T09:20:18.6388254Z"
-      },
-      {
-        "targetAbi": "12.4.0.0",
-        "timestamp": "2026-10-30T10:41:40.6960526Z",
-        "version": "0.3.7.0",
-        "changelog": "Preview monorepo release; see release notes and documented acceptance limits.",
-        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v0.3.7/AutomaticDeletionRequests-0.3.7.0-win-x64.zip",
-        "checksum": "15f27f0db140d6bf07b8885e0d0917fa"
-      },
-      {
-        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v0.2.0/AutomaticDeletionRequests-0.2.0.0-win-x64.zip",
-        "targetAbi": "12.3.0.0",
-        "checksum": "73a85efc464f4fc21f77868b2904cae2",
-        "timestamp": "2026-10-26T13:59:01.1656327Z",
-        "version": "0.2.0.0",
-        "changelog": "Preview monorepo release; see release notes and documented acceptance limits."
-      },
-      {
-        "version": "0.1.15.0",
-        "targetAbi": "12.3.0.0",
-        "changelog": "Preview monorepo release; see release notes and documented acceptance limits.",
-        "checksum": "9f6504c9c620b79c88345ff7a606c19c",
-        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v0.1.15/AutomaticDeletionRequests-0.1.15.0-win-x64.zip",
-        "timestamp": "2026-10-26T09:28:31.1235976Z"
-      },
-      {
-        "timestamp": "2026-10-26T04:04:38.5394218Z",
-        "version": "0.1.14.0",
-        "targetAbi": "12.3.0.0",
-        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v0.1.14/AutomaticDeletionRequests-0.1.14.0-win-x64.zip",
-        "changelog": "Preview monorepo release; see release notes and documented acceptance limits.",
-        "checksum": "355bf5ed12ed3b9c6786be29d2f27cc2"
-      }
-    ]
-  },
-  {
     "guid": "c18d78ec-4b70-47cf-a0d2-936d987c37ba",
     "name": "Notifications",
     "description": "Independent shared notification inbox, library events, studio, settings and delivery with native Jellyfin authorization.",
@@ -57,6 +7,14 @@
     "owner": "someRandomDude-a",
     "category": "General",
     "versions": [
+      {
+        "timestamp": "2026-12-08T06:08:56.3789173Z",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.0.0/Notifications-1.0.0.0-win-x64.zip",
+        "changelog": "See the GitHub release notes for changes and compatibility.",
+        "checksum": "ac3c996592e344f32bfa2009fd69a838",
+        "version": "1.0.0.0"
+      },
       {
         "version": "0.3.16.0",
         "changelog": "Preview monorepo release; see release notes and documented acceptance limits.",
@@ -158,11 +116,19 @@
   {
     "guid": "bc9c3d3e-6da3-4ee5-91cd-c429d58ad901",
     "name": "Account Hub",
-    "description": "Integration preview. Unified account workspace with Security and optional Notifications integration; library events belong to Notifications.",
-    "overview": "Integration preview. Unified account workspace with Security and optional Notifications integration; library events belong to Notifications.",
+    "description": "Account management, invitations and optional Jellyfin Security, Notifications, Discord and Seerr integrations.",
+    "overview": "Account management, invitations and optional Jellyfin Security, Notifications, Discord and Seerr integrations.",
     "owner": "someRandomDude-a",
     "category": "General",
     "versions": [
+      {
+        "timestamp": "2026-12-08T06:09:08.2831415Z",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.0.0/AccountHub-1.0.0.0-win-x64.zip",
+        "changelog": "See the GitHub release notes for changes and compatibility.",
+        "checksum": "1160674f3248ea5af2eea90b2ba92e1e",
+        "version": "1.0.0.0"
+      },
       {
         "version": "0.3.16.0",
         "changelog": "Preview monorepo release; see release notes and documented acceptance limits.",
@@ -286,6 +252,14 @@
     "category": "General",
     "versions": [
       {
+        "timestamp": "2026-12-08T06:09:12.2615301Z",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.0.0/DiscordBridge-1.0.0.0-win-x64.zip",
+        "changelog": "See the GitHub release notes for changes and compatibility.",
+        "checksum": "376032c8bbefaba732e513777d64fca5",
+        "version": "1.0.0.0"
+      },
+      {
         "version": "0.3.16.0",
         "changelog": "Preview monorepo release; see release notes and documented acceptance limits.",
         "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v0.3.16/DiscordBridge-0.3.16.0-win-x64.zip",
@@ -408,6 +382,14 @@
     "category": "General",
     "versions": [
       {
+        "timestamp": "2026-12-08T06:09:16.9443249Z",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.0.0/PrivateSyncPlay-1.0.0.0-win-x64.zip",
+        "changelog": "See the GitHub release notes for changes and compatibility.",
+        "checksum": "ac3bbe30b6b810eb163c6ec76c23fec2",
+        "version": "1.0.0.0"
+      },
+      {
         "version": "0.3.16.0",
         "changelog": "Preview monorepo release; see release notes and documented acceptance limits.",
         "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v0.3.16/PrivateSyncPlay-0.3.16.0-win-x64.zip",
@@ -523,12 +505,20 @@
   },
   {
     "guid": "3de88ba1-6d5c-49f5-854b-65a72f473f21",
-    "name": "Deletion Queue",
-    "description": "Standalone consent-driven deletion workflow with authenticated evidence.",
-    "overview": "Standalone consent-driven deletion workflow with authenticated evidence.",
+    "name": "Deletion Requests",
+    "description": "Unified automatic rules, removal requests and protected workflow history.",
+    "overview": "Unified automatic rules, removal requests and protected workflow history.",
     "owner": "someRandomDude-a",
     "category": "General",
     "versions": [
+      {
+        "timestamp": "2026-12-08T06:09:28.4334373Z",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.0.0/DeletionQueue-1.0.0.0-win-x64.zip",
+        "changelog": "See the GitHub release notes for changes and compatibility.",
+        "checksum": "97fa16e9b6b8e72aa5a532905db67795",
+        "version": "1.0.0.0"
+      },
       {
         "version": "0.3.16.0",
         "changelog": "Preview monorepo release; see release notes and documented acceptance limits.",
