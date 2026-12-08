@@ -7,16 +7,11 @@ if (!$ReleaseTag) { $ReleaseTag = $Tag }
 if ($ReleaseTag -cne $Tag -and ($Plugin -eq 'all' -or $ReleaseTag -cne "$Plugin/$Tag")) { throw 'Release tag must match the selected plugin and version' }
 $downloadTag = [Uri]::EscapeDataString($ReleaseTag)
 . (Join-Path $PSScriptRoot 'test-targets.ps1')
+. (Join-Path $PSScriptRoot 'catalog-plugins.ps1')
 Initialize-TestTargets
 $targetAbi = ([xml](Get-Content -LiteralPath $env:SUITE_JELLYFIN_PROPS -Raw)).Project.PropertyGroup.JellyfinTargetAbi
 if ($Repository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw 'Invalid repository' }
-$plugins = @{
-    Notifications = 'c18d78ec-4b70-47cf-a0d2-936d987c37ba'
-    AccountHub = 'bc9c3d3e-6da3-4ee5-91cd-c429d58ad901'
-    DiscordBridge = '4b047046-a550-4415-b204-4206f1f18201'
-    PrivateSyncPlay = '09514a9e-f7a0-4c5a-91bc-3a46338298ca'
-    DeletionQueue = '3de88ba1-6d5c-49f5-854b-65a72f473f21'
-}
+$plugins = $catalogPlugins
 $assets = @{ 'account-hub'='AccountHub'; 'discord-bridge'='DiscordBridge'; 'private-syncplay'='PrivateSyncPlay'; 'deletion-queue'='DeletionQueue'; 'notifications'='Notifications' }
 if ($Plugin -ne 'all') { $asset = $assets[$Plugin]; $plugins = @{ $asset = $plugins[$asset] } }
 $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)

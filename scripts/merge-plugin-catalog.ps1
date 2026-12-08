@@ -1,8 +1,11 @@
-param([Parameter(Mandatory)][string]$Incoming, [Parameter(Mandatory)][string]$Previous, [Parameter(Mandatory)][string]$Output)
+param([Parameter(Mandatory)][string]$Incoming, [Parameter(Mandatory)][string]$Previous, [Parameter(Mandatory)][string]$Output,
+    [string[]]$ExcludeIdentity = @())
 $ErrorActionPreference = 'Stop'
 $next = @(Get-Content -LiteralPath $Incoming -Raw | ConvertFrom-Json)
 $old = @(Get-Content -LiteralPath $Previous -Raw | ConvertFrom-Json)
 if (!$next.Count) { throw 'Expected released plugins' }
+$excluded = @($ExcludeIdentity | ForEach-Object { ([guid]$_).ToString() })
+foreach ($entry in $next) { if ($excluded -contains ([guid]$entry.guid).ToString()) { throw 'Excluded identities cannot be a release target' } }
 foreach ($entry in @($old) + @($next)) {
     if (![guid]::TryParse([string]$entry.guid, [ref]([guid]::Empty)) -or !$entry.versions.Count) { throw 'Invalid catalog identity/history' }
     $seen = @{}
@@ -29,4 +32,5 @@ foreach ($entry in $next) {
     $entry.versions = @($versions.Values | Sort-Object { [version]$_.version } -Descending)
     $merged = @($merged | Where-Object guid -ne $entry.guid) + @($entry)
 }
+$merged = @($merged | Where-Object { $excluded -notcontains ([guid]$_.guid).ToString() })
 ConvertTo-Json -InputObject @($merged) -Depth 30 | Set-Content -LiteralPath $Output -Encoding utf8NoBOM

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdir, readFile, access } from 'node:fs/promises';
-import { publishedPlugins, publishedRuntimes, publishedSummary } from './published-releases.mjs';
+import { publishedPlugins, publishedRuntimes, publishedSummary, retiredPlugins } from './published-releases.mjs';
 
 test('root, current guides, module/plugin READMEs and retained contract links resolve locally', async () => {
     const root = new URL('../', import.meta.url);
@@ -38,15 +38,22 @@ const fixtureVersion=(version='0.9.0.0',tag='v'+version.split('.').slice(0,3).jo
 const fixtureCatalogs=()=>Object.fromEntries(publishedRuntimes.map(runtime=>[runtime,Object.entries(publishedPlugins).map(([name,guid])=>({name,guid,versions:[fixtureVersion()]}))]));
 test('published metadata selects each plugin independently by numeric version without rewriting catalogs',()=>{
     const catalogs=fixtureCatalogs();for(const runtime of publishedRuntimes)catalogs[runtime][0].versions.push(fixtureVersion('0.11.0.0','account-hub/v0.11.0'));
-    const summary=publishedSummary(catalogs,'owner/repository');assert.equal(Object.keys(summary).length,6);assert.equal(summary.AccountHub.version,'0.11.0.0');assert.equal(summary.Notifications.version,'0.9.0.0');assert.equal(summary.AccountHub.releaseUrl,'https://github.com/owner/repository/releases/tag/account-hub%2Fv0.11.0');assert.equal(catalogs['linux-x64'][0].versions[0].version,'0.9.0.0');
+    const summary=publishedSummary(catalogs,'owner/repository');assert.equal(Object.keys(summary).length,5);assert.equal(summary.AccountHub.version,'0.11.0.0');assert.equal(summary.Notifications.version,'0.9.0.0');assert.equal(summary.AccountHub.releaseUrl,'https://github.com/owner/repository/releases/tag/account-hub%2Fv0.11.0');assert.equal(catalogs['linux-x64'][0].versions[0].version,'0.9.0.0');
 });
 test('published metadata rejects inconsistent platforms, duplicate identities and unrelated asset origins',()=>{
-    for(const mutate of [c=>c['win-x64'][0].versions[0].version='0.8.0.0',c=>c['win-x64'][0].versions[0].targetAbi='12.3.0.0',c=>c['linux-x64'].push(c['linux-x64'][0]),c=>c['linux-x64'][0].versions[0].sourceUrl='https://example.test/plugin.zip']){const catalogs=fixtureCatalogs();mutate(catalogs);assert.throws(()=>publishedSummary(catalogs,'owner/repository'));}
+    for(const mutate of [c=>c['win-x64'][0].versions[0].version='0.8.0.0',c=>c['win-x64'][0].versions[0].targetAbi='12.3.0.0',c=>c['linux-x64'].push(c['linux-x64'][0]),c=>c['linux-x64'][0].versions[0].sourceUrl='https://example.test/plugin.zip',c=>c['linux-x64'].push({name:'AutomaticDeletionRequests',guid:retiredPlugins.AutomaticDeletionRequests,versions:[fixtureVersion()]})]){const catalogs=fixtureCatalogs();mutate(catalogs);assert.throws(()=>publishedSummary(catalogs,'owner/repository'));}
     assert.deepEqual(publishedSummary(Object.fromEntries(publishedRuntimes.map(r=>[r,[]])),'owner/repository'),{});
+});
+test('release scripts share one current plugin identity set',async()=>{
+    const text=await readFile(new URL('./catalog-plugins.ps1',import.meta.url),'utf8');
+    const declared=Object.fromEntries([...text.matchAll(/^\s*(\w+)\s*=\s*'([0-9a-f-]{36})'$/gm)].map(m=>[m[1],m[2]]));
+    assert.deepEqual(declared,{...publishedPlugins,...retiredPlugins});
+    assert.deepEqual(Object.keys(publishedPlugins).sort(),Object.keys(declared).sort().filter(name=>!(name in retiredPlugins)));
+    assert.deepEqual(Object.values(retiredPlugins),['a6429fb2-c67c-459d-b6a7-579c4a05dace']);
 });
 test('README release badges query version and ABI for the five current plugins',async()=>{
     const text=await readFile(new URL('../README.md',import.meta.url),'utf8');const badges=[...text.matchAll(/^\[[^\]]+\]: (https:\/\/img\.shields\.io\/badge\/dynamic\/json\?\S+)/gm)].map(m=>new URL(m[1]));
-    const currentPlugins = Object.keys(publishedPlugins).filter(name => name !== 'AutomaticDeletionRequests');
+    const currentPlugins = Object.keys(publishedPlugins);
     assert.equal(badges.length, currentPlugins.length * 2);
     for (const name of currentPlugins) for (const field of ['version', 'targetAbi'])
         assert(badges.some(url => url.searchParams.get('query') === '$.' + name + '.' + field));

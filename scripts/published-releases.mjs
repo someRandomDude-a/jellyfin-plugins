@@ -8,8 +8,12 @@ export const publishedPlugins = {
     Notifications: 'c18d78ec-4b70-47cf-a0d2-936d987c37ba',
     DiscordBridge: '4b047046-a550-4415-b204-4206f1f18201',
     DeletionQueue: '3de88ba1-6d5c-49f5-854b-65a72f473f21',
-    AutomaticDeletionRequests: 'a6429fb2-c67c-459d-b6a7-579c4a05dace',
     PrivateSyncPlay: '09514a9e-f7a0-4c5a-91bc-3a46338298ca'
+};
+// Retired plugins keep their git history, but must never reappear in a
+// published catalog or in the generated release metadata.
+export const retiredPlugins = {
+    AutomaticDeletionRequests: 'a6429fb2-c67c-459d-b6a7-579c4a05dace'
 };
 export const publishedRuntimes = ['linux-x64', 'linux-arm64', 'win-x64'];
 const validVersion = value => typeof value === 'string' && /^\d+\.\d+\.\d+\.\d+$/.test(value);
@@ -20,6 +24,11 @@ const compare = (a, b) => {
 };
 export function publishedSummary(catalogs, repository) {
     if(!/^[\w.-]+\/[\w.-]+$/.test(repository))throw Error('Invalid repository');
+    for(const runtime of publishedRuntimes){
+        const catalog=catalogs[runtime];if(!Array.isArray(catalog))throw Error('Missing platform catalog');
+        for(const guid of Object.values(retiredPlugins))
+            if(catalog.some(entry=>entry.guid?.toLowerCase()===guid))throw Error('Retired plugin identity must not be published');
+    }
     const result={};
     for(const [name,guid]of Object.entries(publishedPlugins)){
         const versions=publishedRuntimes.map(runtime=>{

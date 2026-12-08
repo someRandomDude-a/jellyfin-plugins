@@ -97,8 +97,9 @@ acceptance, and automated fixtures do not authorize human/live destructive tests
 **Update plugin manifests** downloads and validates an already published release,
 then merges the three combined `catalog/manifest-<runtime>.json` feeds. Suite
 mode requires five matching identities across platforms; selected mode requires one.
-The catalog merger preserves historically published automation versions; they
-are not part of the current build or release selection.
+Retired plugins, such as the standalone Automatic Deletion Requests, remain in the
+catalog branch history but are removed from newly published feeds and
+`releases.json`, so they are no longer installable or advertised.
 Existing versions and other plugins are preserved. The three feeds and derived
 `releases.json` README metadata update in one
 non-forced commit; races re-read/re-merge the latest parent up to four attempts.
