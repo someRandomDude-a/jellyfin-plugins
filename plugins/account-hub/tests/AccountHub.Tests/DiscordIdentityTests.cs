@@ -34,7 +34,7 @@ public sealed class DiscordIdentityTests
     private sealed class Native : IGroupPolicyNative
     {
         public UserPolicy Read(Guid id) => throw new NotSupportedException();
-        public Task WriteManagedAsync(Guid id, JsonElement patch, CancellationToken ct) => throw new NotSupportedException();
+        public Task WriteManagedAsync(Guid actor, Guid id, JsonElement patch, CancellationToken ct) => throw new NotSupportedException();
     }
     private sealed class Fixture : IAsyncDisposable
     {

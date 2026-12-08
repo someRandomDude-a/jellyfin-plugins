@@ -13,13 +13,16 @@
         const s = [...b].map(v => v.toString(16).padStart(2, '0')).join('');
         return s.slice(0, 8) + '-' + s.slice(8, 12) + '-' + s.slice(12, 16) + '-' + s.slice(16, 20) + '-' + s.slice(20);
     };
-    let sessionKey = '', epoch = 0, frame = 0, notices = [], noticeProblem = '', context = null, pollingEpoch = -1, lastPoll = 0;
+    let sessionKey = '', epoch = 0, frame = 0, notices = [], noticeProblem = '', context = null;
+    let noticeRead, noticeTimer, noticeRetryAt = 0, noticeFailures = 0, lastNoticeRead = 0;
     const requests = new Set();
     const safeErrors = new WeakSet();
     const capabilities = new Map();
     const itemStates = new Map();
-    let pendingRequestFocus = null, calendarData = null, calendarLoading = false, calendarReadAt = 0;
-    let twoFactorPending = false, integration = { deviceBell: true }, linkedProposal = '', enhancedDeletionSelected = false, fullQueueUntil = 0;
+    let mediaReads = 0, mediaReadAfter = 0;
+    const mediaWaiters = [];
+    let requestsNavigation, enhancedQueue, calendarView;
+    let twoFactorPending = false, authenticationBlocked = false, integration = { deviceBell: true }, linkedProposal = '';
     function session() {
         try {
             const client = window.ApiClient;
@@ -33,53 +36,68 @@
     }
     function resetPrivate() {
         epoch++; notices = []; noticeProblem = ''; context = null; capabilities.clear(); itemStates.clear();
-        pendingRequestFocus = null; calendarData = null; calendarLoading = false; calendarReadAt = 0;
-        const calendarState = window.JellyfinEnhanced?.internals?.calendarPage?.state;
-        if (Array.isArray(calendarState?.events)) calendarState.events = calendarState.events.filter(event => !String(event.id).startsWith('dq-removal:'));
-        twoFactorPending = false; integration = { deviceBell: true }; linkedProposal = '';
-        enhancedDeletionSelected = false; fullQueueUntil = 0; document.querySelectorAll('.dq-deletion-selected').forEach(element => element.classList.remove('dq-deletion-selected'));
+        clearTimeout(noticeTimer); noticeTimer = undefined; noticeRead = undefined;
+        noticeRetryAt = lastNoticeRead = noticeFailures = 0;
+        mediaReadAfter = 0;
+        finishRequestsNavigation();
+        closeEnhancedQueue();
+        closeCalendar();
+        twoFactorPending = authenticationBlocked = false; integration = { deviceBell: true }; linkedProposal = '';
         requests.forEach(c => c.abort()); requests.clear();
         document.querySelectorAll('.dq-web-owned').forEach(n => { if (n.open) n.close(); n.remove(); });
     }
-    function syncSession() {
-        const key = session()?.key || '';
+    function syncSession(current = session()) {
+        const key = current?.key || '';
         if (key !== sessionKey) {
-            resetPrivate(); sessionKey = key; lastPoll = 0;
-            if (key) queueMicrotask(loadNotices);
+            resetPrivate(); sessionKey = key;
         }
         return Boolean(key);
     }
-    async function api(path, method = 'GET', body) {
-        syncSession();
-        const s = session(), generation = epoch;
+    async function api(path, method = 'GET', body, signal) {
+        const s = session();
+        syncSession(s);
+        const requestEpoch = epoch;
         if (!s) throw new Error('Sign in to this Jellyfin server first.');
         const controller = new AbortController(); requests.add(controller);
+        const cancel = () => controller.abort();
+        if (signal?.aborted) cancel();
+        else signal?.addEventListener('abort', cancel, { once: true });
         const timeout = setTimeout(() => controller.abort(), 15000);
         try {
             const response = await fetch(new URL(path, root), { method, cache: 'no-store', credentials: 'omit', signal: controller.signal,
                 headers: { Authorization: 'MediaBrowser Token="' + encodeURIComponent(s.token) + '"', ...(body ? { 'Content-Type': 'application/json' } : {}) },
                 body: body ? JSON.stringify(body) : undefined });
-            if (generation !== epoch || session()?.key !== s.key) { syncSession(); throw new Error('Session changed. Reopen this action.'); }
+            if (requestEpoch !== epoch || session()?.key !== s.key) { syncSession(); throw new Error('Session changed. Reopen this action.'); }
             if (!response.ok) {
                 let data; try { data = await response.json(); } catch { /* Never render upstream error prose. */ }
+                if (requestEpoch !== epoch || session()?.key !== s.key || controller.signal.aborted) throw new Error('Request no longer active.');
                 if ((response.status === 401 || response.status === 403) && get(data, 'twoFactorRequired') === true) {
                     resetPrivate(); twoFactorPending = true; schedule();
                     throw new Error('Complete 2FA to see notifications.');
                 }
-                if (response.status === 401 || response.status === 403) resetPrivate();
+                if (response.status === 401) { resetPrivate(); authenticationBlocked = true; schedule(); }
                 const code = get(data, 'code');
                 const messages={authorization:'You do not have permission to perform this action.',authentication:'Your session needs attention. Sign in through Jellyfin to continue.',validation:'Some details are invalid. Check your entries and try again.',expired:'This item or link is unavailable or has expired.',changed:'This item changed. Refresh and review it before trying again.',rate_limited:'Too many attempts. Please wait before trying again.',unavailable:'This service is currently unavailable. Contact an administrator if the problem continues.',action_unavailable:'This action is unavailable for this item. Contact an administrator if you need help.',uncertain:'We could not confirm the result. Check the current state or contact an administrator before trying again.'};
                 const legacyNature=new Map([['ProposalNotPermitted','authorization'],['SeerrNotConfigured','unavailable'],['NotificationsRequired','unavailable'],['UpstreamUnavailable','unavailable'],['IntegrityUnavailable','unavailable'],['TargetUnavailable','action_unavailable'],['TargetEditionUnverified','action_unavailable'],['SeerrTargetNotManaged','action_unavailable'],['SeerrServerAssociationUnverified','action_unavailable']]);
                 const nature=get(get(data,'error'),'nature')||get(data,'nature')||legacyNature.get(code);const generic=(Object.hasOwn(messages,nature)?messages[nature]:null)||(response.status===403?messages.authorization:response.status===401?messages.authentication:response.status===409?messages.changed:response.status===429?messages.rate_limited:response.status>=500?messages.unavailable:'This action is unavailable. Contact an administrator if the problem continues.');
                 const id=get(data,'errorId')||get(get(data,'error'),'errorId')||response.headers?.get?.('X-Suite-Error-Id');
-                const failure = new Error(generic+(typeof id==='string'&&/^[a-f0-9-]{36}$/i.test(id)?' Error ID: '+id:'')); failure.code = code; safeErrors.add(failure);throw failure;
+                 const details = new Map(Object.entries({
+                     TargetUnavailable: 'This media item is missing or is not accessible to your account. Refresh the library page and select an accessible movie or series.',
+                     HistoricalTargetReviewRequired: 'An older request covers this media. The owner can withdraw it if no removal was attempted. An uncertain attempt must be reviewed, not repeated.',
+                     HistoricalKeepActive: 'A Keep decision from an older request still applies. Try again after it expires.'
+                 }));
+                 const detail = details.get(code) || generic;
+                const failure = new Error(detail+(typeof id==='string'&&/^[a-f0-9-]{36}$/i.test(id)?' Error ID: '+id:'')); failure.code = code; failure.status = response.status;
+                const retryAfter = Number(response.headers?.get?.('Retry-After'));
+                if (response.status === 429) failure.retryAfter = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 300) * 1000 : 30000;
+                safeErrors.add(failure);throw failure;
             }
             if (path === 'me/notices') noticeProblem = response.headers.get('X-DeletionQueue-Notice-Delivery') === 'incomplete'
                 ? 'Notification delivery is incomplete. Review the deletion queue as well.' : '';
             const result = response.status === 204 ? undefined : await response.json();
-            if (generation !== epoch || session()?.key !== s.key) { syncSession(); throw new Error('Session changed.'); }
+            if (requestEpoch !== epoch || session()?.key !== s.key) { syncSession(); throw new Error('Session changed.'); }
             return result;
-        } finally { clearTimeout(timeout); requests.delete(controller); }
+        } finally { clearTimeout(timeout); signal?.removeEventListener('abort', cancel); requests.delete(controller); }
     }
     function button(label, action, cls = 'emby-button raised') {
         const b = node('button', label, cls); b.type = 'button';
@@ -117,16 +135,20 @@
         if (!syncSession()) return;
         const message=error&&safeErrors.has(error)?error.message:'We could not confirm the result. Check the current state or contact an administrator before trying again.';
         if (!d?.isConnected) {
-            window.dispatchEvent(new CustomEvent('suite-notification-message', { detail: { userId: session()?.user, title: 'Removal request', body: message } }));
+            const panel = dialog('Removal request'); panel.content.append(node('p', message));
             return;
         }
         d.querySelector('.dq-error').textContent = message;
-        d.querySelector('.dq-close')?.remove();
+    }
+    function confirmModal(message) {
+        const panel = dialog('Confirm request change'); panel.content.append(node('p', message));
+        return new Promise(resolve => { let accepted = false; panel.content.append(button('Continue', () => { accepted = alive(panel); panel.d.close(); })); panel.d.addEventListener('close', () => resolve(accepted && panel.generation === epoch), { once: true }); });
     }
     const alive = panel => panel.d.isConnected && panel.generation === epoch && syncSession();
     function explanation(content) {
-        const help = node('p', 'Consent required · minimum 2-day delay', 'dq-hint');
-        help.title = 'Recent viewers must allow removal. New activity requires fresh approval. Seerr request history is retained.';
+        const help = node('details', undefined, 'dq-schedule');
+        help.append(node('summary', 'Consent required · minimum 2-day delay'),
+            node('p', 'Recent viewers must allow removal. New activity requires fresh approval. Seerr request history is retained.'));
         content.append(help);
     }
     async function propose(itemId) {
@@ -136,14 +158,20 @@
             if (!alive(panel)) return;
             panel.content.replaceChildren(node('h3', get(preview, 'title')));
             panel.content.append(node('p', (get(preview, 'kind') === 1 || get(preview, 'kind') === 'Series' ? 'Whole series' : 'Movie') + (get(preview, 'is4K') ? ' · 4K' : ' · Standard')));
-            explanation(panel.content);
-            if (get(preview, 'requestOnly')) panel.content.append(node('p', 'Declines this unfulfilled Seerr request. History is kept.', 'dq-hint'));
-            if (!get(preview, 'executionAvailable')) panel.content.append(node('p', 'Removal is paused until safety checks complete.', 'dq-warning'));
+            const handler = get(preview, 'handlerName');
+            if (handler) panel.content.append(node('p', `Handler: ${handler}`, 'dq-hint'));
+            else if (!get(preview, 'requestOnly')) explanation(panel.content);
+            if (get(preview, 'requestOnly')) panel.content.append(node('p', 'Automatic decline is unavailable. Request history is kept.', 'dq-warning'));
+            else if (!get(preview, 'executionAvailable')) panel.content.append(node('p', 'Automatic removal is currently unavailable for this item.', 'dq-warning'));
             panel.content.append(button(get(preview,'kind')===1||get(preview,'kind')==='Series'?'Request removal of entire series':'Request removal', async () => {
                 const p = await api('proposals', 'POST', { commandId: command(), selection: get(preview, 'selection'),
                     fingerprint: get(preview, 'fingerprint'), snapshot: get(preview, 'snapshot') });
-                if (alive(panel)) panel.d.close();
-                window.dispatchEvent(new CustomEvent('suite-notification-message', { detail: { userId: session()?.user, title: get(p, 'title') || 'Removal requested', body: 'Removal requested. Follow its progress in Notifications.' } }));
+                 if (alive(panel)) {
+                     const feedback = node('p', 'Removal requested.');
+                     feedback.setAttribute('role', 'status');
+                     panel.content.replaceChildren(feedback, button('View requests', () => queue('active', get(p, 'id'))));
+                     panel.d.querySelector('.dq-close').focus();
+                 }
                 window.dispatchEvent(new Event('suite-removal-changed')); await loadNotices();
             }));
         } catch (err) { if (alive(panel)) { panel.content.replaceChildren(button('Try again', () => propose(itemId))); showError(err, panel.d); } }
@@ -284,36 +312,51 @@
             observer.observe(timeline);
         }
     }
-    function renderProposal(p, content,onDecision) {
+    function renderProposal(p, content,onDecision, approvalView = false) {
         const id = get(p, 'id'), status = get(p, 'status'), revision = get(p, 'revision');
         const heading = node('div', undefined, 'dq-request-heading');
         const label = get(p, 'statusLabel') || ({ Blocked: 'Blocked', Waiting: 'Waiting', Ready: 'Ready for removal', Claimed: 'Removing', Uncertain: 'Needs review', FilesDeleted: 'Removal confirmed', Completed: 'Completed', Cancelled: 'Cancelled', Expired: 'Expired' })[status] || 'Pending checks';
         const help = get(p, 'statusHelp') || ({ ActivityCoverageIncomplete: 'Viewing-activity checks are not complete yet.', ConsentRequired: 'Required consent is missing or no longer current.', AdministratorApprovalRequired: 'Administrator approval is required.', DelayRequired: 'The safety delay must pass before removal.', RequestExpired: 'This request was not accepted within 30 days.', AdministratorDenied: 'This request was denied and closed.' })[get(p, 'reason')] || 'Removal is waiting for safety checks. No removal time is confirmed.';
         const badge = node('span', label, 'dq-status'); badge.dataset.status = status;
+        const glyph = node('span', undefined, 'dq-status-glyph');
+        glyph.setAttribute('aria-hidden', 'true');
+        glyph.dataset.symbol = ({Blocked:'!', Waiting:'◷', Ready:'✓', Claimed:'◷', Uncertain:'!', FilesDeleted:'✓', Completed:'✓', Cancelled:'×', Expired:'–'})[status] || '•';
+        badge.prepend(glyph);
         heading.append(node('h3', get(p, 'title')), badge, statusHelp(get(p,'closureExplanation') || help)); content.append(heading);
         const reasons={ConsentRequired:'Waiting for consent.',AdministratorApprovalRequired:'Waiting for approval.',ActivityCoverageIncomplete:'Waiting for verified history.',VerificationUnavailable:'Verification unavailable.',PlaybackActive:'Waiting for playback to stop.',Suspended:'Removal paused.',ClockUnverified:'Waiting for timing checks.',OwnerNotAuthorized:'Access review needed.',AutomaticRuleVerificationRequired:'Waiting for rule verification.',TargetVerificationRequired:'Waiting for media verification.',LocalCheckpointRequired:'Waiting for storage verification.',SeerrDelegationRequired:'Removal service unavailable.',DelayRequired:'Waiting for the safety delay.'};
-        content.append(node('p',reasons[get(p,'reason')]||label,'dq-check-explanation'));
-        if(get(p,'checkRefreshHelp')){
+        const reason = reasons[get(p,'reason')];
+        if (reason && !(approvalView && get(p,'reason') === 'AdministratorApprovalRequired')) content.append(node('p',reason,'dq-check-explanation'));
+        if(!approvalView && get(p,'checkRefreshHelp')){
             const checked=date(get(p,'lastCheckedAt'));
             const hint=node('p',checked?'Last checked: '+checked.toLocaleString():'Not checked yet.','dq-hint');hint.append(statusHelp(get(p,'checkRefreshHelp')));content.append(hint);
         }
         const badges=node('div',undefined,'dq-request-badges');
-        for(const [key,title]of [['requesterLabel','Requester'],['consentStatus','Consent'],['activityStatus','Activity']])if(get(p,key)){const value=get(p,key),chip=node('span',value,'dq-request-badge');chip.dataset.kind=key;chip.dataset.state=['Allowed','Not needed','Inactive'].includes(value)?'complete':['Kept','Playing'].includes(value)?'blocked':value==='Awaiting consent'?'waiting':'neutral';chip.title=title;badges.append(chip);}if(badges.children.length)content.append(badges);
-        if (get(p, 'stage') && get(p, 'stage') !== 'History') content.append(node('span', get(p, 'stage'), 'dq-stage'));
+        for (const [key, title] of [['requesterLabel','Requester'],['consentStatus','Consent'],['activityStatus','Activity']]) {
+            const value = get(p,key);
+            if (!value) continue;
+            const chip = node('span', `${title}: ${value}`, 'dq-request-badge');
+            chip.dataset.kind = key;
+            chip.dataset.state = ['Allowed','Not needed','Inactive'].includes(value) ? 'complete' : ['Kept','Playing'].includes(value) ? 'blocked' : value === 'Awaiting consent' ? 'waiting' : 'neutral';
+            badges.append(chip);
+        }
+        if (badges.children.length) content.append(badges);
+        if (!approvalView && get(p, 'stage') && get(p, 'stage') !== 'History') content.append(node('span', get(p, 'stage'), 'dq-stage'));
         const scheduled = date(get(p, 'scheduledFor'));
         if (scheduled && !['Completed','Cancelled','Expired'].includes(status)) { const days=Math.ceil((scheduled-(date(get(p,'evaluatedAt'))||new Date()))/86400000);const summary=node('p',days>0?'Earliest removal in '+days+' days':'Safety delay elapsed','dq-schedule');summary.title=scheduled.toLocaleString();content.append(summary); }
-        else if (!['Claimed', 'Uncertain', 'FilesDeleted', 'Completed', 'Cancelled', 'Expired'].includes(status)) content.append(node('p', 'Not scheduled yet', 'dq-hint'));
+        else if (!approvalView && !['Claimed', 'Uncertain', 'FilesDeleted', 'Completed', 'Cancelled', 'Expired'].includes(status)) content.append(node('p', 'Not scheduled yet', 'dq-hint'));
         const answer = get(p, 'ownAnswer');
+        const rejectionUntil = date(get(p, 'ownRejectionUntil'));
+        if (rejectionUntil) content.append(node('p', 'Your Keep blocks removal until '+rejectionUntil.toLocaleString()+' or your next activity on this media. New activity uses normal consent and safety-delay protection.'));
         if (!['Claimed', 'Uncertain', 'FilesDeleted', 'Completed', 'Cancelled', 'Expired'].includes(status)) {
             const actions = node('div', undefined, 'dq-actions');
             if(get(p,'canApprove'))for(const [label,approved]of [['Approve deletion',true],['Deny request',false]])actions.append(button(label,async()=>{
                 await api('admin/proposals/'+id+(approved?'/approval':'/deny'),'POST',{commandId:command(),revision,snapshot:get(p,'administratorApprovalSnapshot'),approved});
                 if(onDecision)await onDecision();window.dispatchEvent(new Event('suite-removal-changed'));void loadNotices();
-            }));
+            }, approved ? 'emby-button raised button-submit' : 'emby-button raised'));
             if (get(p, 'canConsent') !== false) for (const [label, value] of [['Allow', 0], ['Keep', 1]]) {
                 const control = button(label, async () => {
-                    await api('proposals/' + id + '/consent', 'POST', { commandId: command(), revision, snapshot: get(p, 'ownSnapshot'), answer: value });
-                    const updated = await api('proposals/' + id + '/status'); if (content.isConnected) { content.replaceChildren(); renderProposal(updated, content); }
+                     const updated = await api('proposals/' + id + '/consent', 'POST', { commandId: command(), revision, snapshot: get(p, 'ownSnapshot'), answer: value });
+                     if (content.isConnected) { content.replaceChildren(); renderProposal(updated, content); }
                     window.dispatchEvent(new Event('suite-removal-changed')); void loadNotices().catch(()=>{});
                 }, 'emby-button button-flat');
                 control.dataset.answer = value === 0 ? 'allow' : 'keep';
@@ -322,7 +365,7 @@
             if (get(p, 'canUndo')) actions.append(button('Undo request', async () => {
                 await api('proposals/' + id + '/undo', 'POST', { commandId: command(), revision });
                 window.dispatchEvent(new Event('suite-removal-changed')); await loadNotices();
-                const updated = await api('proposals/' + id + '/status'); if (content.isConnected) { content.replaceChildren(); renderProposal(updated, content); }
+                 const updated = await api('proposals/' + id); if (content.isConnected) { content.replaceChildren(); renderProposal(updated, content); }
             }, 'emby-button button-flat'));
             content.append(actions);
         }
@@ -334,59 +377,95 @@
     async function queue(initialView = null, focusId = null) {
         initialView??=get(integration,'isAdministrator')?'auto':'active';
         const panel = dialog('Deletion queue');
-        panel.d.classList.add('dq-queue-popover');
+        panel.d.classList.add('paperList', 'dq-queue-popover');
         const anchor = document.querySelector('[data-notifications-bell], [data-account-hub-bell], .dq-local-shortcut, .dq-bell, .headerUserButton');
         const position = () => { const bounds = anchor?.getBoundingClientRect(); panel.d.style.setProperty('--dq-anchor-top', Math.max(8, bounds?.bottom || 64) + 'px'); };
         position(); window.addEventListener('resize', position);
         panel.d.addEventListener('close', () => window.removeEventListener('resize', position), { once: true });
         const control = panel.d.querySelector('.dq-close');
-        control.replaceChildren(node('span', get(integration, 'enhancedRequestsEnabled') ? 'open_in_new' : 'close', 'material-icons'));
-        control.setAttribute('aria-label', get(integration, 'enhancedRequestsEnabled') ? 'Open Deletion Queue in Requests' : 'Close deletion queue');
+        const header = control.parentElement;
+        header.classList.add('formDialogHeader-clear');
+        control.className = 'paper-icon-button-light dq-close';
+        const closeIcon = node('span', 'close', 'material-icons');
+        closeIcon.setAttribute('aria-hidden', 'true');
+        control.replaceChildren(closeIcon);
+        control.setAttribute('aria-label', 'Close deletion queue');
         control.title = control.getAttribute('aria-label');
         if (get(integration, 'enhancedRequestsEnabled')) {
-            // Replace the close listener with a small popout action, not a second large button.
-            const popout = control.cloneNode(true); control.replaceWith(popout);
-            popout.addEventListener('click', () => { panel.d.close(); void openRequests(focusId); });
+            const popout = button('', () => { panel.d.close(); return openRequests(focusId); }, 'paper-icon-button-light dq-close');
+            popout.setAttribute('aria-label', 'Open Deletion Queue in Requests');
+            popout.title = popout.getAttribute('aria-label');
+            const icon = node('span', 'open_in_new', 'material-icons'); icon.setAttribute('aria-hidden', 'true');
+            popout.append(icon); control.before(popout);
         }
         let focused;
         if (focusId) {
             try {
-                focused = await api('proposals/' + focusId + '/status'); if (!alive(panel)) return;
+                 focused = await api('proposals/' + focusId); if (!alive(panel)) return;
                 initialView = ['Completed', 'Cancelled', 'Expired'].includes(get(focused, 'status')) ? 'history' : 'active';
             } catch (error) { if (!alive(panel)) return; showError(error, panel.d); }
         }
         await queueView(panel.content, initialView, () => alive(panel), panel.d, focused);
     }
+    function finishRequestsNavigation() {
+        clearTimeout(requestsNavigation?.timer);
+        requestsNavigation = undefined;
+    }
     async function openRequests(id = null) {
         if (!get(integration, 'enhancedRequestsEnabled')) { await queue('active', id); return; }
-        pendingRequestFocus = id; enhancedDeletionSelected = true; fullQueueUntil = Date.now() + 15000;
-        const deadline = fullQueueUntil, generation = epoch;
-        const navigation = document.querySelector('a[data-itemid="Jellyfin.Plugin.JellyfinEnhanced.DownloadsPage"]');
-        if (navigation) navigation.click();
-        else if (typeof window.JellyfinEnhanced?.downloadsPage?.showPage === 'function') window.JellyfinEnhanced.downloadsPage.showPage();
-        else location.hash = '#/downloads';
-        const route = location.pathname + location.hash;
-        setTimeout(() => {
-            if (generation === epoch && fullQueueUntil === deadline && route === location.pathname + location.hash && syncSession()) {
-                fullQueueUntil = 0; pendingRequestFocus = null; void queue('active', id);
-            }
-        }, 5000);
+        finishRequestsNavigation();
+        const enhanced = window.JellyfinEnhanced;
+        const pluginPage = document.querySelector('a[data-itemid="Jellyfin.Plugin.JellyfinEnhanced.DownloadsPage"]');
+        const sidebar = document.querySelector('.je-nav-downloads-item');
+        const nativeTab = document.getElementById('je-native-tab-btn-requests');
+        const origin = location.hash;
+        let openPage;
+        if (!enhancedQueue || !activeSurface(enhancedQueue.owner)) {
+            if (enhanced?.pluginConfig?.DownloadsUsePluginPages && pluginPage) openPage = () => pluginPage.click();
+            else if (enhanced?.pluginConfig?.DownloadsUseNativeTab && activeSurface(nativeTab)) openPage = () => nativeTab.click();
+            // Open the standalone page without synthesizing a click inside a
+            // hidden mobile drawer, which can put the app behind a modal.
+            else if (typeof enhanced?.downloadsPage?.showPage === 'function') openPage = () => enhanced.downloadsPage.showPage();
+            else if (enhanced?.pluginConfig?.DownloadsPageEnabled && typeof enhanced.loader?.openPage === 'function')
+                openPage = () => enhanced.loader.openPage('requests-page', () =>
+                    requestsNavigation === attempt && syncSession() ? enhanced.downloadsPage?.showPage : undefined);
+            else if (activeSurface(sidebar)) openPage = () => sidebar.click();
+            else { await queue('active', id); return; }
+        }
+        const attempt = { id };
+        requestsNavigation = attempt;
+        const fallback = () => {
+            if (requestsNavigation !== attempt) return;
+            finishRequestsNavigation();
+            if (syncSession() && (location.hash === origin || onRequestsRoute())) void queue('active', id);
+        };
+        // One deadline for asynchronous page mounting; no navigation polling.
+        attempt.timer = setTimeout(fallback, 5000);
+        try { await openPage?.(); }
+        catch { fallback(); }
         schedule();
     }
-    async function queueView(host, initialView = 'active', valid = () => host.isConnected && syncSession(), scrollRoot = host, focused = null) {
+    function onRequestsRoute() {
+        return /^#\/downloads(?:$|[?#])/.test(location.hash)
+            || /(?:[?&])(?:name=Jellyfin\.Plugin\.JellyfinEnhanced\.DownloadsPage|jeTab=requests)(?:&|$)/i.test(location.hash);
+    }
+    async function queueView(host, initialView = 'active', valid = () => host.isConnected && syncSession(), scrollRoot = host, focused = null, showRefresh = true) {
         const generation=(host.dqQueueViewGeneration||0)+1,originalValid=valid;
         host.dqQueueViewGeneration=generation;
         valid=()=>host.dqQueueViewGeneration===generation&&originalValid();
         host.querySelector(':scope > .dq-loading')?.remove();
         host.dqQueueViewCleanup?.();
         const events=new AbortController();host.dqQueueViewCleanup=()=>events.abort();
+        host.closest('dialog')?.addEventListener('close', host.dqQueueViewCleanup, { once: true });
         const tabs = node('div', undefined, 'dq-tabs'); tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', 'Deletion requests');
-        const rows = node('div', undefined, 'dq-queue-rows'); rows.setAttribute('role', 'tabpanel'); host.append(tabs, rows);
+        const toolbar = showRefresh ? node('div', undefined, 'dq-queue-tools') : tabs;
+        if (showRefresh) toolbar.append(tabs);
+        const rows = node('div', undefined, 'dq-queue-rows'); rows.setAttribute('role', 'tabpanel'); host.append(toolbar, rows);
         let loading = false, refreshed = 0, offset = 0, more = true, view = initialView==='auto'?'approvals':initialView, revision = 0, first = true, lastSnapshot = '',chooseDefault=initialView==='auto';
         rows.append(node('p','Loading removal requests…','dq-loading'));rows.setAttribute('aria-busy','true');
         const seen = new Set(), sameId = (a, b) => String(a).replaceAll('-', '').toLowerCase() === String(b).replaceAll('-', '').toLowerCase();
         const historyGroups=new Map();let allUsers=false,allToggle;
-        if(get(integration,'isAdministrator')){const all=button('All requesters',async()=>{allUsers=!allUsers;all.setAttribute('aria-pressed',String(allUsers));revision++;await refresh();},'emby-button button-flat');allToggle=all;all.setAttribute('aria-pressed','false');host.insertBefore(all,tabs);}
+        if(get(integration,'isAdministrator')){const all=button('All requesters',async()=>{allUsers=!allUsers;all.setAttribute('aria-pressed',String(allUsers));revision++;await refresh();},'emby-button button-flat');allToggle=all;all.setAttribute('aria-pressed','false');host.insertBefore(all,toolbar);}
         for (const [key, label] of [...(get(integration,'isAdministrator')?[['approvals','Needs approval']]:[]),['active', 'Active'], ['history', 'History']]) {
             const tab = button(label, async () => { if(view===key)return;chooseDefault=false;view = key; revision++; await refresh(); }, 'emby-button button-flat');
             tab.dataset.view = key; tab.setAttribute('role', 'tab'); tabs.append(tab);
@@ -398,9 +477,10 @@
             rows.setAttribute('aria-label',view==='approvals'?'Removal approvals':'Removal requests');
             try {
                 const start = append ? offset : 0;
-                if (focused && !append && !first) focused = await api('proposals/' + get(focused, 'id'));
-                let proposals = await api(view==='approvals'?'admin/approvals?skip='+start+'&take=50':'proposals?skip=' + start + '&take=50&view=' + view+(allUsers?'&scope=all-users':'')); if (!valid() || revision !== started) return;
-                if(chooseDefault){chooseDefault=false;if(!proposals.length){view='active';if(allToggle)allToggle.hidden=false;rows.setAttribute('aria-label','Removal requests');proposals=await api('proposals?skip=0&take=50&view=active');if(!valid()||revision!==started)return;}}
+                if (focused && !append && !first) focused = await api('proposals/' + get(focused, 'id'), 'GET', undefined, events.signal);
+                if (!valid() || revision !== started) return;
+                let proposals = await api(view==='approvals'?'admin/approvals?skip='+start+'&take=50':'proposals?skip=' + start + '&take=50&view=' + view+(allUsers?'&scope=all-users':''), 'GET', undefined, events.signal); if (!valid() || revision !== started) return;
+                if(chooseDefault){chooseDefault=false;if(!proposals.length){view='active';if(allToggle)allToggle.hidden=false;rows.setAttribute('aria-label','Removal requests');proposals=await api('proposals?skip=0&take=50&view=active', 'GET', undefined, events.signal);if(!valid()||revision!==started)return;}}
                 const snapshot = JSON.stringify([view,allUsers,Number(get(integration,'recentHistoryDays'))||7,Math.floor(Date.now()/86400000), proposals, focused], (key, value) => key.toLowerCase() === 'evaluatedat' ? undefined : value);
                 if (!append && snapshot === lastSnapshot) { refreshed = Date.now(); return; }
                 lastSnapshot = append ? '' : snapshot;
@@ -411,7 +491,7 @@
                 let selected;
                 for (const p of records) {
                     const key = String(get(p, 'id')).replaceAll('-', '').toLowerCase(); if (seen.has(key)) continue; seen.add(key);
-                    const row = node('article', undefined, 'dq-queue-row'); renderProposal(p, row,async()=>{lastSnapshot='';});
+                     const row = node('article', undefined, 'dq-queue-row'); renderProposal(p, row,async()=>{lastSnapshot='';},view==='approvals');
                     row.dataset.requestId = get(p, 'id');
                     if (focused && sameId(get(p, 'id'), get(focused, 'id'))) { row.classList.add('dq-highlight'); row.tabIndex = -1; row.setAttribute('aria-label', 'Selected removal request'); selected = row; }
                     if(view==='history'){
@@ -428,8 +508,16 @@
             finally { loading = false;rows.setAttribute('aria-busy','false'); if (valid() && revision !== started) void refresh(); }
         }
         tabs.addEventListener('keydown', event => { if (['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) { event.preventDefault(); const controls = [...tabs.querySelectorAll('button')]; const current = controls.indexOf(document.activeElement); const index = event.key === 'Home' ? 0 : event.key === 'End' ? controls.length - 1 : (current + (event.key === 'ArrowRight' ? 1 : controls.length - 1)) % controls.length; controls[index].focus(); controls[index].click(); } });
-        const refreshButton=button('Refresh requests',()=>refresh(),'emby-button button-flat');host.insertBefore(refreshButton,rows);
-        const refreshVisible=()=>{if(!valid()){if(!host.isConnected)events.abort();return;}if(!host.closest('[hidden]')&&!document.hidden){if(loading)revision++;else void refresh();}};
+        if (showRefresh) {
+            const reload = button('', () => refresh(), 'paper-icon-button-light dq-queue-refresh');
+            reload.setAttribute('aria-label', 'Refresh requests');
+            reload.title = 'Refresh requests';
+            const icon = node('span', 'refresh', 'material-icons');
+            icon.setAttribute('aria-hidden', 'true');
+            reload.append(icon);
+            toolbar.append(reload);
+        }
+        const refreshVisible=()=>{if(!valid()){if(!host.isConnected)events.abort();return;}if(activeSurface(host)&&!document.hidden){if(loading)revision++;else void refresh();}};
         window.addEventListener('suite-removal-changed',refreshVisible,{signal:events.signal});
         host.addEventListener('dq-refresh',refreshVisible,{signal:events.signal});
         scrollRoot.addEventListener('scroll', () => { if (more && scrollRoot.scrollTop + scrollRoot.clientHeight >= scrollRoot.scrollHeight - 120) void refresh(true); },{signal:events.signal});
@@ -443,9 +531,9 @@
             const notifications = node('input', undefined, 'emby-checkbox'); notifications.type = 'checkbox'; notifications.checked = get(pref, 'notifications'); notifications.id = 'dq-notifications-' + command(); label.htmlFor = notifications.id;
             notifications.setAttribute('is', 'emby-checkbox'); notifications.setAttribute('data-embycheckbox', 'true');
             const outline = node('span', undefined, 'checkboxOutline'); outline.setAttribute('aria-hidden', 'true'); outline.append(node('span', undefined, 'material-icons checkboxIcon checkboxIcon-checked check'), node('span', undefined, 'material-icons checkboxIcon checkboxIcon-unchecked'));
-            label.append(notifications, node('span', 'Notify me about removal requests and approvals', 'checkboxLabel'), outline); row.append(label);
+            label.append(notifications, node('span', 'Show request status notices', 'checkboxLabel'), outline); row.append(label);
             const hoursRow = node('div', undefined, 'inputContainer'), hoursLabel = node('label', 'Minimum removal delay (hours)', 'inputLabel');
-            const hours = node('input', undefined, 'emby-input'); hours.type = 'number'; hours.min = '48'; hours.max = '8760'; hours.value = get(pref, 'delayHours');
+            const hours = node('input', undefined, 'emby-input'); hours.type = 'number'; hours.min = '48'; hours.max = '8760'; hours.value = get(pref, 'delayHours'); hours.required = true;
             hours.id = 'dq-delay-' + command(); hoursLabel.htmlFor = hours.id; hours.setAttribute('is', 'emby-input'); hours.labelElement = hoursLabel;
             hours.addEventListener('focus', () => hoursLabel.classList.add('inputLabelFocused')); hours.addEventListener('blur', () => hoursLabel.classList.remove('inputLabelFocused')); hoursRow.append(hoursLabel, hours);
             const personalRows = [], personalInputs = {};
@@ -453,7 +541,11 @@
                 const container = node('div', undefined, 'inputContainer'), caption = node('label', text, 'inputLabel'), input = node('input', undefined, 'emby-input');
                 input.type = 'number'; input.min = '0'; input.max = '365'; input.step = '1'; input.value = get(pref, key) || 0; input.id = 'dq-personal-' + command(); caption.htmlFor = input.id; input.setAttribute('is', 'emby-input'); container.append(caption, input); personalRows.push(container); personalInputs[key] = input;
             }
-            panel.content.append(row, hoursRow, ...personalRows, node('p', 'Administrator minimums always apply. Reducing preferences never shortens an existing removal deadline.'), button('Save preferences', async () => {
+            const olderRequests = node('details');
+            olderRequests.append(node('summary', 'Timing for older requests'), hoursRow, personalRows[1],
+                node('p', 'Requests with a handler use its delay and approval rules. Reducing these settings never shortens an existing removal deadline.'));
+            panel.content.append(row, personalRows[0], personalRows[2], olderRequests, button('Save preferences', async () => {
+                if (!hours.checkValidity() || !personalInputs.administratorApprovalDays.checkValidity()) olderRequests.open = true;
                 if (!hours.reportValidity()) return;
                 if (!Object.values(personalInputs).every(input => input.reportValidity())) return;
                 await api('me/preferences', 'PATCH', { commandId: command(), revision: get(pref, 'revision'), delayHours: Number(hours.value), notifications: notifications.checked, activityDays: Number(personalInputs.activityDays.value), administratorApprovalDays: Number(personalInputs.administratorApprovalDays.value),recentHistoryDays:Number(personalInputs.recentHistoryDays.value) });
@@ -471,24 +563,57 @@
             badge.hidden = !noticeProblem && count === 0;
         });
     }
-    async function loadNotices() {
-        if (!syncSession() || twoFactorPending || pollingEpoch === epoch) return;
-        const generation = epoch; pollingEpoch = generation;
-        try {
-            const result = await api('me/notices');
-            const mode = await api('me/integration');
-            if (generation === epoch) { notices = result; integration = mode; updateBadges(); schedule(); }
+    function hostedNotifications() {
+        return !!document.querySelector('[data-notifications-bootstrap]')
+            || [...document.querySelectorAll('[data-account-hub-bell]')].some(b => b.getClientRects().length > 0);
+    }
+    function scheduleLocalNotices() {
+        if (document.hidden || twoFactorPending || !document.querySelector('.dq-bell')) {
+            clearTimeout(noticeTimer); noticeTimer = undefined; return;
         }
-        catch { if (generation === epoch) { notices = []; noticeProblem = 'Notifications unavailable. Refresh or check with your administrator.'; updateBadges(); } }
-        finally { if (pollingEpoch === generation) pollingEpoch = -1; }
+        if (noticeTimer || noticeRead) return;
+        // Only a visible local bell needs fallback reads. The shared inbox has its
+        // own live updates, and authentication/navigation are handled by events.
+        noticeTimer = setTimeout(() => {
+            noticeTimer = undefined;
+            if (document.querySelector('.dq-bell')) void loadNotices();
+        }, Math.max(0, lastNoticeRead + 30000 - Date.now(), noticeRetryAt - Date.now()));
+    }
+    function loadNotices() {
+        if (!syncSession() || document.hidden || twoFactorPending || authenticationBlocked || Date.now() < noticeRetryAt) return;
+        if (noticeRead) return noticeRead;
+        clearTimeout(noticeTimer); noticeTimer = undefined;
+        lastNoticeRead = Date.now();
+        const generation = epoch;
+        noticeRead = (async () => {
+            try {
+                const mode = await api('me/integration');
+                if (generation !== epoch) return;
+                integration = mode;
+                schedule();
+                const result = !hostedNotifications() && get(mode, 'deviceBell') !== false ? await api('me/notices') : [];
+                if (generation !== epoch) return;
+                notices = result; noticeRetryAt = noticeFailures = 0;
+                updateBadges();
+            } catch (error) {
+                if (generation !== epoch) return;
+                notices = []; noticeProblem = 'Could not load notifications. Try Refresh.';
+                noticeFailures = Math.min(noticeFailures + 1, 4);
+                noticeRetryAt = Date.now() + Math.max(error.retryAfter || 0, 30000 * 2 ** (noticeFailures - 1) * (1 + Math.random() / 4));
+                updateBadges();
+            } finally {
+                if (generation === epoch) { noticeRead = undefined; scheduleLocalNotices(); }
+            }
+        })();
+        return noticeRead;
     }
     async function center() {
         const panel = dialog('Notifications');
         await loadNotices(); if (!alive(panel)) return;
-        panel.content.append(node('p', noticeProblem || 'Opening notifications does not mark them read or approve removal.'));
+        if (noticeProblem) panel.content.append(node('p', noticeProblem));
         const actions = node('div', undefined, 'dq-actions');
         actions.append(button('Deletion queue', queue), button('Preferences', preferences), button('Refresh', center)); panel.content.append(actions);
-        if (!notices.length) panel.content.append(node('p', noticeProblem ? 'Unable to load notifications.' : 'You are all caught up.'));
+        if (!notices.length && !noticeProblem) panel.content.append(node('p', 'No notifications.'));
         for (const n of notices) {
             const row = node('article', undefined, 'listItem dq-notice');
             row.append(node('p', (get(n, 'isRead') ? '' : 'Unseen · ') + get(n, 'text')),
@@ -509,7 +634,8 @@
             const queued = get(itemStates.get(id)?.data, 'proposals')?.[0];
             return queued ? proposal(get(queued, 'id')) : propose(guid(get(itemStates.get(id)?.data,'targetItemId')) || id);
         }, cls + ' dq-media-action dq-web-owned');
-        b.dataset.dqItem = id; b.disabled=true;b.setAttribute('aria-busy','true'); b.setAttribute('aria-label', 'Checking removal status'); b.title = 'Checking removal status';
+        b.dataset.dqItem = id; b.disabled=true; b.hidden = b.classList.contains('detailButton');
+        b.setAttribute('aria-busy','true'); b.setAttribute('aria-label', 'Checking removal status'); b.title = 'Checking removal status';
         b.replaceChildren(node('span', 'hourglass_top', 'material-icons'),node('span','Checking removal status…','dq-action-label')); b.firstChild.setAttribute('aria-hidden', 'true');
         void updateMediaState(b, id);
         return b;
@@ -523,7 +649,8 @@
     function unavailableReason(code) {
         return ({ NotYourRequest: 'Not your request', ProposalNotPermitted: 'Permission required', TargetUnavailable: 'Item unavailable',
             SeerrNotConfigured: 'Service not configured', NotificationsRequired: 'Notifications required', UpstreamUnavailable: 'Service unavailable',
-            TargetEditionUnverified: 'Edition not verified', SeerrTargetNotManaged: 'Item not managed', IntegrityUnavailable: 'Storage unavailable' })[code] || 'Verification unavailable';
+            TargetEditionUnverified: 'Edition not verified', SeerrTargetNotManaged: 'Item not managed', IntegrityUnavailable: 'Storage unavailable',
+            HistoricalTargetReviewRequired: 'Review the older request', HistoricalKeepActive: 'Earlier Keep decision still applies' })[code] || 'Verification unavailable';
     }
     function paintStage(control, p) {
         const stage = stageAppearance(p); control.dataset.removalStatus = stage.status;
@@ -533,14 +660,41 @@
         let text = control.querySelector('.dq-action-label'); if (!text) { text = node('span', undefined, 'dq-action-label'); control.append(text); }
         text.textContent = label;
     }
+    async function readMedia(path, generation) {
+        if (mediaReads >= 2) await new Promise(resolve => mediaWaiters.push(resolve));
+        else mediaReads++;
+        try {
+            if (generation !== epoch) throw new Error('Session changed. Reopen this action.');
+            if (Date.now() < mediaReadAfter) {
+                const error = new Error('Too many attempts. Please wait before trying again.');
+                error.status = 429;
+                error.retryAfter = mediaReadAfter - Date.now();
+                safeErrors.add(error);
+                throw error;
+            }
+            return await api(path);
+        } catch (error) {
+            if (error.status === 429 && generation === epoch) mediaReadAfter = Math.max(mediaReadAfter, Date.now() + (error.retryAfter || 30000));
+            throw error;
+        } finally {
+            const next = mediaWaiters.shift();
+            if (next) next();
+            else mediaReads--;
+        }
+    }
     async function mediaState(id){
         const generation=epoch;
         let cached=itemStates.get(id);
-        if(!cached||!cached.pending&&Date.now()-cached.at>30000){
-            if(itemStates.size>=200)itemStates.clear();
+        if(!cached||!cached.pending&&Date.now()-cached.at>Math.max(30000,cached.error?.retryAfter||0)){
+            if(itemStates.size>=200){for(const [key,entry]of itemStates)if(!entry.pending&&Date.now()-entry.at>30000)itemStates.delete(key);}
+            if(itemStates.size>=200&&!cached)throw new Error('Too many media lookups. Reopen this action after the current lookups finish.');
             cached={at:Date.now(),pending:true};itemStates.set(id,cached);
-            cached.promise=api('targets/items/'+id+'/removal').then(data=>{cached.data=data;cached.at=Date.now();return data;}).catch(error=>{if(itemStates.get(id)===cached)itemStates.delete(id);throw error;}).finally(()=>{cached.pending=false;});
+            cached.promise=readMedia('targets/items/'+id+'/removal', generation).then(data=>{cached.data=data;cached.at=Date.now();return data;}).catch(error=>{
+                cached.error=error;cached.at=Date.now();
+                throw error;
+            }).finally(()=>{cached.pending=false;});
         }
+        if(cached.error)throw cached.error;
         const data=cached.data||await cached.promise;
         return generation===epoch&&itemStates.get(id)!==cached?mediaState(id):data;
     }
@@ -563,23 +717,30 @@
             if (host) {
                 host.querySelector(':scope > .dq-item-progress')?.remove();
             }
-        } catch (error) { if (control.isConnected&&epoch===capturedEpoch) { control.removeAttribute('aria-busy');control.hidden = error.code === 'TargetUnavailable'; control.disabled = true; const reason = unavailableReason(error.code); control.title = reason; control.setAttribute('aria-label', reason); control.replaceChildren(node('span', 'info_outline', 'material-icons'), node('span', reason, 'dq-action-label')); } }
+        } catch (error) { if (control.isConnected&&epoch===capturedEpoch) { control.removeAttribute('aria-busy');control.hidden = error.code === 'TargetUnavailable'; control.disabled = true;
+            const reason = error.status===429?'Too many requests. Wait before reopening this action.':unavailableReason(error.code),signature='error:'+String(error.status||'')+':'+String(error.code||'');
+            if(control.dataset.removalSignature===signature)return;
+            control.dataset.removalSignature=signature;control.title = reason; control.setAttribute('aria-label', reason); control.replaceChildren(node('span', 'info_outline', 'material-icons'), node('span', reason, 'dq-action-label')); } }
     }
     function routeId() {
         const route = location.hash.slice(1) || location.pathname + location.search;
         if (!/\bdetails\b/i.test(route)) return null;
         return guid(new URLSearchParams(route.split('?')[1] || '').get('id'));
     }
-    async function requestRemoval(card) {
+    async function requestRemoval(card, requestKey) {
         const native = guid(card.querySelector('[data-media-id]')?.dataset.mediaId);
-        if (native) return propose(native);
         const metadata = card.querySelector('[data-tmdb-id][data-media-type]');
         const tmdb = Number(metadata?.dataset.tmdbId), type = metadata?.dataset.mediaType;
-        if (!Number.isSafeInteger(tmdb) || tmdb <= 0 || !['movie','tv'].includes(type)) throw new Error('This request has no verified media identifier.');
+        if (native || type + ':' + metadata?.dataset.tmdbId !== requestKey || !activeSurface(card)
+            || !Number.isSafeInteger(tmdb) || tmdb <= 0 || !['movie','tv'].includes(type)) {
+            throw new Error('This request changed. Reopen its removal action.');
+        }
         const captured = epoch;
         for (let skip = 0; skip < 1000; skip += 100) {
             const page = await api('requests?skip=' + skip + '&tmdbId=' + tmdb + '&mediaType=' + type);
-            if (!card.isConnected || !syncSession() || captured !== epoch) return;
+            if (!activeSurface(card) || !syncSession() || captured !== epoch
+                || card.querySelector('[data-tmdb-id][data-media-type]') !== metadata
+                || type + ':' + metadata.dataset.tmdbId !== requestKey) return;
             const candidates = get(page, 'requests') || [];
             if (candidates.length === 1) return propose({ requestId: get(candidates[0], 'requestId'), is4K: get(candidates[0], 'is4K') });
             if (candidates.length > 1) {
@@ -591,103 +752,266 @@
         }
         throw new Error('No matching unfulfilled request owned by your account was found.');
     }
-    function mountEnhanced() {
-        for (const tabs of document.querySelectorAll('.je-requests-tabs')) {
-            const section = tabs.closest('.je-requests-section'); if (!section) continue;
-            const existingTab = tabs.querySelector('.dq-deletion-tab');
-            if (existingTab) {
-                if (pendingRequestFocus || Date.now() < fullQueueUntil || enhancedDeletionSelected && !section.classList.contains('dq-deletion-selected')) { fullQueueUntil = 0; existingTab.click(); }
-                continue;
-            }
-            const view = node('div', undefined, 'dq-enhanced-view dq-web-owned'); view.hidden = true;
-            const tab = button('Deletion queue', async () => {
-                enhancedDeletionSelected = true; section.classList.add('dq-deletion-selected'); view.hidden = false;
-                for (const sibling of tabs.querySelectorAll('button')) sibling.classList.toggle('active', sibling === tab);
-                if (!view.children.length || pendingRequestFocus) {
-                    const opening=(view.dqOpening||0)+1,capturedEpoch=epoch;view.dqOpening=opening;
-                    view.dqQueueViewCleanup?.();view.dqQueueViewGeneration=(view.dqQueueViewGeneration||0)+1;
-                    const id = pendingRequestFocus; pendingRequestFocus = null; let focused;
-                    view.replaceChildren(node('p','Loading removal requests…','dq-loading'));
-                    if (id) focused = await api('proposals/' + id);
-                    if(!view.isConnected||view.dqOpening!==opening||epoch!==capturedEpoch)return;
-                    view.replaceChildren(node('p','Loading removal requests…','dq-loading')); await queueView(view, focused && ['Completed', 'Cancelled', 'Expired'].includes(get(focused, 'status')) ? 'history' : !focused&&get(integration,'isAdministrator')?'auto':'active', undefined, view, focused);
-                }
-                else view.dispatchEvent(new Event('dq-refresh'));
-            }, 'je-requests-tab emby-button dq-deletion-tab dq-web-owned');
-            tabs.addEventListener('click', event => {
-                if (event.target.closest('button') && !event.target.closest('.dq-deletion-tab')) { enhancedDeletionSelected = false; section.classList.remove('dq-deletion-selected'); view.hidden = true; }
-            }, true);
-            tabs.append(tab); section.append(view);
-            if (enhancedDeletionSelected || Date.now() < fullQueueUntil) { fullQueueUntil = 0; tab.click(); }
+    function activeSurface(element) {
+        // Jellyfin's mobile menus can put aria-hidden on the entire app
+        // while the current page is mounting. Use the page/tab lifecycle.
+        return element?.isConnected && !element.closest('[hidden], .hide, .tabContent:not(.is-active)');
+    }
+    const requestsHost = '#je-downloads-container, #je-downloads-container-tab';
+    function closeEnhancedQueue() {
+        if (!enhancedQueue) return;
+        const { view, section, tab, nativeTab, controller } = enhancedQueue;
+        controller?.abort();
+        view.dqQueueViewCleanup?.();
+        section?.classList.remove('dq-deletion-selected');
+        nativeTab?.classList.add('active');
+        tab?.remove();
+        view.remove();
+        enhancedQueue = undefined;
+    }
+    async function selectEnhancedQueue(queuePage, id) {
+        const { view, section, tab } = queuePage;
+        view.hidden = false;
+        section.classList.add('dq-deletion-selected');
+        tab.classList.add('active');
+        tab.setAttribute('aria-pressed', 'true');
+        queuePage.nativeTab = section.querySelector('.je-requests-tab.active:not(.dq-deletion-tab)') || queuePage.nativeTab;
+        queuePage.nativeTab?.classList.remove('active');
+        if (!id && view.children.length) {
+            view.dispatchEvent(new Event('dq-refresh'));
+            return;
         }
-        mountCalendar();
+        queuePage.controller?.abort();
+        view.dqQueueViewCleanup?.();
+        const controller = new AbortController();
+        queuePage.controller = controller;
+        const valid = () => syncSession() && enhancedQueue === queuePage && !controller.signal.aborted && activeSurface(queuePage.owner);
+        view.replaceChildren(node('p', 'Loading removal requests…', 'dq-loading'));
+        let focused, unavailable = false;
+        if (id) {
+            try { focused = await api('proposals/' + id, 'GET', undefined, controller.signal); }
+            catch { unavailable = true; }
+        }
+        if (!valid()) return;
+        if (unavailable) view.append(node('p', 'This removal request is no longer available.'));
+        await queueView(view, focused && ['Completed', 'Cancelled', 'Expired'].includes(get(focused, 'status')) ? 'history'
+            : !id && get(integration, 'isAdministrator') ? 'auto' : 'active', valid, view, focused, false);
+    }
+    function mountEnhancedRequests() {
+        const enabled = get(integration, 'enhancedRequestsEnabled');
+        const tabs = enabled ? [...document.querySelectorAll('.je-requests-section > .je-requests-tabs')].find(activeSurface) : undefined;
+        let section = tabs?.closest('.je-requests-section');
+        const owner = section?.closest(requestsHost) || section?.parentElement
+            || (enabled && [...document.querySelectorAll(requestsHost)].find(activeSurface));
+        if (!owner || enhancedQueue?.owner !== owner) closeEnhancedQueue();
+        if (!owner) return;
+        if (!enhancedQueue) {
+            const view = node('div', undefined, 'dq-enhanced-view dq-web-owned');
+            view.hidden = true; view.id = 'dq-enhanced-queue';
+            enhancedQueue = { owner, view };
+        }
+        const page = enhancedQueue;
+        if (!section) {
+            // Enhanced omits its Seerr request section when Seerr is disabled.
+            section = owner.querySelector(':scope > .dq-requests-fallback');
+            if (!section) {
+                section = node('section', undefined, 'dq-requests-fallback dq-web-owned');
+                owner.append(section);
+            }
+        } else owner.querySelector(':scope > .dq-requests-fallback')?.remove();
+        if (page.section !== section) {
+            page.section = section;
+            page.nativeTab = undefined;
+            page.tab = button('Deletion queue', () => {
+                if (tabs || page.view.hidden) return selectEnhancedQueue(page);
+                hide();
+            }, 'je-requests-tab emby-button dq-deletion-tab dq-web-owned');
+            const icon = node('span', 'auto_delete', 'material-icons dq-removal-glyph');
+            icon.setAttribute('aria-hidden', 'true');
+            page.tab.replaceChildren(icon, node('span', 'Deletion queue'));
+            page.tab.setAttribute('aria-controls', page.view.id);
+            page.tab.setAttribute('aria-pressed', String(!page.view.hidden));
+            const hide = () => {
+                page.controller?.abort();
+                page.refreshPending = false;
+                page.view.dqQueueViewCleanup?.();
+                page.view.replaceChildren();
+                page.view.hidden = true;
+                section.classList.remove('dq-deletion-selected');
+                page.tab.classList.remove('active');
+                page.tab.setAttribute('aria-pressed', 'false');
+                page.nativeTab?.classList.add('active');
+            };
+            tabs?.addEventListener('click', event => {
+                const control = event.target.closest('button');
+                if (control && control !== page.tab && !page.view.hidden) hide();
+            }, true);
+            (tabs || section).append(page.tab);
+            section.append(page.view);
+            // Enhanced replaces the section on refresh. Reattach the existing
+            // view without reopening it or replaying its list reads.
+            if (!page.view.hidden) {
+                page.nativeTab = tabs?.querySelector('.je-requests-tab.active:not(.dq-deletion-tab)');
+                page.nativeTab?.classList.remove('active');
+                page.tab.classList.add('active');
+                section.classList.add('dq-deletion-selected');
+            }
+        }
+        // A full Enhanced refresh changes its loading state; a filter redraw does not.
+        const loading = window.JellyfinEnhanced?.downloadsPage?._state?.isLoading;
+        if (loading && !page.view.hidden) page.refreshPending = true;
+        if (loading === false && page.refreshPending && !document.hidden) {
+            page.refreshPending = false;
+            page.view.dispatchEvent(new Event('dq-refresh'));
+        }
+        if (requestsNavigation) {
+            const { id } = requestsNavigation;
+            finishRequestsNavigation();
+            page.tab.focus();
+            void selectEnhancedQueue(page, id);
+        }
+    }
+    const removalCalendarPrefix = 'dq-removal:';
+    const isRemovalEvent = event => String(event.id).startsWith(removalCalendarPrefix);
+    function closeCalendar() {
+        if (!calendarView) return;
+        const { state, owner, controller } = calendarView;
+        controller?.abort();
+        if (Array.isArray(state.events)) state.events = state.events.filter(event => !isRemovalEvent(event));
+        owner.querySelectorAll('[data-event-id^="dq-removal:"], .dq-calendar-filter, .dq-calendar-status').forEach(element => element.remove());
+        calendarView = undefined;
+    }
+    async function loadCalendar(view) {
+        if (view.controller || !view.dirty || document.hidden || Date.now() < view.retryAt) return;
+        view.dirty = false;
+        view.error = false;
+        const controller = new AbortController();
+        view.controller = controller;
+        const active = () => syncSession() && calendarView === view && activeSurface(view.owner) && !controller.signal.aborted;
+        const events = [];
+        try {
+            for (let skip = 0; ; skip += 100) {
+                if (skip >= 10000) throw new Error('Calendar capacity');
+                const page = await api('proposals?view=active&skip=' + skip + '&take=100', 'GET', undefined, controller.signal);
+                if (!active()) return;
+                for (const proposal of page) {
+                    const id = guid(get(proposal, 'id')), scheduled = date(get(proposal, 'scheduledFor'));
+                    if (!id || !scheduled) continue;
+                    events.push({ id: removalCalendarPrefix + id, title: get(proposal, 'title'), releaseDate: scheduled.toISOString(),
+                        releaseType: 'DeletionDate', type: 'Movie', source: 'Deletion Queue', monitored: true, hasFile: false });
+                }
+                if (page.length < 100) break;
+            }
+            if (!view.dirty) view.events = events;
+        } catch (error) {
+            if (active()) {
+                view.events = [];
+                view.error = true;
+                view.retryAt = Date.now() + (error.retryAfter || 0);
+            }
+        } finally {
+            if (calendarView === view) {
+                view.controller = undefined;
+                schedule();
+            }
+        }
     }
     function mountCalendar() {
-        document.querySelectorAll('.dq-calendar-removals').forEach(element => element.remove());
-        const calendars = [...document.querySelectorAll('.je-calendar-layout')]; if (!calendars.length) return;
-        const JE = window.JellyfinEnhanced, adapter = JE?.internals?.calendarPage, state = adapter?.state;
-        // Reviewed Enhanced 12.13 contract. Do not infer dates from day numbers or
-        // mutate unknown renderers; native rendering supplies all views and OR/AND/NOT.
-        if (!Array.isArray(state?.events) || !(state.activeFilters instanceof Set) || typeof JE.calendarPage?.renderPage !== 'function') return;
-        if (!calendarLoading && (!calendarData || Date.now() - calendarReadAt > 30000)) {
-            calendarLoading = true; const generation = epoch;
-            void (async () => {
-                const all = [];
-                try {
-                    for (let skip = 0; ; skip += 100) {
-                        if (skip >= 10000) throw new Error('Calendar capacity');
-                        const page = await api('proposals?view=active&skip=' + skip + '&take=100'); all.push(...page);
-                        if (page.length < 100) break;
-                    }
-                    if (generation === epoch) { calendarData = all; calendarReadAt = Date.now(); }
-                } catch { if (generation === epoch) { calendarData = []; calendarReadAt = Date.now(); } }
-                finally { if (generation === epoch) { calendarLoading = false; schedule(); } }
-            })();
+        const calendar = [...document.querySelectorAll('.je-calendar-layout')].find(activeSurface);
+        const owner = calendar?.closest('#je-calendar-container, #je-calendar-container-tab') || calendar?.parentElement;
+        const enhanced = window.JellyfinEnhanced;
+        const state = enhanced?.internals?.calendarPage?.state, renderer = enhanced?.calendarPage;
+        // Enhanced owns the renderer, local date grouping and filter composition.
+        if (!owner || !Array.isArray(state?.events) || !(state.activeFilters instanceof Set)
+            || typeof renderer?.renderPage !== 'function' || typeof renderer.toggleFilter !== 'function') {
+            closeCalendar();
+            return;
         }
-        if (!calendarData) return;
-        const events = calendarData.filter(p => date(get(p, 'scheduledFor'))).map(p => ({
-            id: 'dq-removal:' + get(p, 'id'), title: get(p, 'title'), releaseDate: get(p, 'scheduledFor'),
-            releaseType: 'DeletionDate', type: 'Movie', source: 'Deletion Queue', monitored: true, hasFile: false
-        }));
-        const existing = state.events.filter(event => String(event.id).startsWith('dq-removal:'));
-        if (JSON.stringify(existing) !== JSON.stringify(events)) {
-            state.events = state.events.filter(event => !String(event.id).startsWith('dq-removal:')).concat(events);
-            JE.calendarPage.renderPage(); schedule(); return;
+        if (calendarView?.owner !== owner || calendarView?.state !== state) {
+            closeCalendar();
+            calendarView = { owner, state, dirty: true, retryAt: 0, events: [] };
         }
-        for (const calendar of calendars) {
-            const legend = calendar.querySelector('.je-calendar-legend');
-            if (legend && !legend.querySelector('.dq-calendar-filter')) {
-                const filter = button('', async () => { JE.calendarPage.toggleFilter('DeletionDate'); schedule(); }, 'je-calendar-legend-item emby-button button-flat dq-calendar-filter dq-web-owned');
-                const icon = node('span', 'event_busy', 'material-icons'); icon.setAttribute('aria-hidden', 'true');
-                filter.append(icon, node('span', 'Deletion Date')); filter.setAttribute('aria-pressed', String(state.activeFilters.has('DeletionDate'))); legend.append(filter);
+        const view = calendarView;
+        if (!state.isLoading && state.rangeStart && view.rangeStart !== state.rangeStart) {
+            // The native loader stamps a new range even when refreshing the same
+            // period. Browsing another period can reuse the same removal dates.
+            const period = [state.viewMode, +state.rangeStart, +state.rangeEnd].join(':');
+            if (view.period === period) view.dirty = true;
+            view.period = period;
+            view.rangeStart = state.rangeStart;
+        }
+        void loadCalendar(view);
+        const existing = state.events.filter(isRemovalEvent);
+        if (!state.isLoading && (existing.length !== view.events.length || existing.some((event, index) => event !== view.events[index]))) {
+            state.events = state.events.filter(event => !isRemovalEvent(event)).concat(view.events);
+            renderer.renderPage();
+            schedule();
+            return;
+        }
+        const legend = calendar.querySelector('.je-calendar-legend');
+        if (legend) {
+            let filter = legend.querySelector('.dq-calendar-filter');
+            if (!filter) {
+                filter = button('Removal dates', () => {
+                    renderer.toggleFilter('DeletionDate');
+                    schedule();
+                    requestAnimationFrame(() => {
+                        if (calendarView === view) owner.querySelector('.dq-calendar-filter')?.focus({ preventScroll: true });
+                    });
+                }, 'je-calendar-legend-item dq-calendar-filter dq-web-owned');
+                const icon = node('span', 'event_busy', 'je-msym-rounded dq-removal-glyph');
+                icon.setAttribute('aria-hidden', 'true');
+                filter.replaceChildren(icon, node('span', 'Removal dates'));
+                legend.insertBefore(filter, legend.querySelector(':scope > .je-calendar-unmonitored-toggle'));
             }
-            for (const event of calendar.querySelectorAll('[data-event-id^="dq-removal:"]')) {
-                if (event.dataset.dqDecorated) continue;
-                const id = event.dataset.eventId.slice('dq-removal:'.length), p = calendarData.find(p => String(get(p, 'id')) === id); if (!p) continue;
-                event.dataset.dqDecorated = 'true'; event.classList.add('dq-calendar-event', 'dq-web-owned'); event.tabIndex = 0; event.setAttribute('role', 'button');
-                event.setAttribute('aria-label', get(p, 'title') + ' · Deletion Date (earliest)');
-                event.replaceChildren(node('span', 'event_busy', 'material-icons'), node('span', get(p, 'title'), 'je-calendar-event-title'), node('span', 'Deletion Date · no earlier than ' + date(get(p, 'scheduledFor')).toLocaleDateString(), 'dq-calendar-date'));
-                event.title = 'Earliest possible removal. Fresh safety checks still apply.';
-                const open = e => { e.preventDefault(); e.stopImmediatePropagation(); void openRequests(id); };
-                event.addEventListener('click', open, true);
-                event.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') open(e); });
+            const pressed = state.activeFilters.has('DeletionDate');
+            filter.setAttribute('aria-pressed', String(pressed));
+            filter.classList.toggle('active', pressed);
+            filter.classList.toggle('inactive', !pressed && state.activeFilters.size > 0);
+            let status = legend.parentElement.querySelector(':scope > .dq-calendar-status');
+            if (!status) {
+                status = node('p', undefined, 'dq-calendar-status dq-web-owned');
+                status.setAttribute('role', 'status');
+                legend.after(status);
             }
+            const text = view.controller ? 'Loading removal dates…' : view.error ? 'Removal dates unavailable. Refresh the page to try again.' : '';
+            if (status.textContent !== text) status.textContent = text;
+        }
+        const events = new Map(view.events.map(event => [event.id, event]));
+        for (const element of calendar.querySelectorAll('[data-event-id^="dq-removal:"]:not(.dq-calendar-event)')) {
+            const event = events.get(element.dataset.eventId);
+            if (!event) { element.remove(); continue; }
+            const control = button(event.title, () => openRequests(event.id.slice(removalCalendarPrefix.length)), 'dq-calendar-event dq-web-owned');
+            control.dataset.eventId = event.id;
+            const icon = node('span', 'event_busy', 'material-icons dq-removal-glyph'); icon.setAttribute('aria-hidden', 'true');
+            control.prepend(icon);
+            control.append(node('span', 'Earliest removal: ' + new Date(event.releaseDate).toLocaleDateString(), 'dq-calendar-date'));
+            element.replaceWith(control);
         }
     }
     function mount() {
         frame = 0;
         if (!syncSession()) return;
-        if (/login|selectserver|twofactor|two-factor|invite|reset|setup|link-token/i.test(location.hash)) {
+        if (authenticationBlocked || /login|selectserver|twofactor|two-factor|invite|reset|setup|link-token/i.test(location.hash)) {
+            closeCalendar(); closeEnhancedQueue();
             document.querySelectorAll('.dq-bell, .dq-local-shortcut, .dq-two-factor').forEach(n => n.remove()); return;
         }
         // Never use the Enhanced tray: it intentionally collapses its children into a More menu.
-        const userAnchor = [...document.querySelectorAll('.headerUserButton, [aria-controls="app-user-menu"]')].find(n => n.getClientRects().length);
-        const preferredHeader = userAnchor?.parentElement || [...document.querySelectorAll('.headerRight, .MuiToolbar-root')].find(n => n.getClientRects().length);
+        const anchors = [...document.querySelectorAll('.headerUserButton, [aria-controls="app-user-menu"]')]
+            .filter(n => n.getClientRects().length && !n.closest('.videoOsdBottom'));
+        const userAnchor = anchors.find(n => [...n.getClientRects()].some(rect => !(rect.right <= 0 || rect.left >= window.innerWidth)));
+        // A compact Enhanced header can leave the account controls off-screen.
+        // Put our only shortcut at the reachable edge of the toolbar in that case.
+        const compactHeader = !userAnchor && anchors.length > 0;
+        const preferredHeader = userAnchor?.parentElement || [...document.querySelectorAll('.headerRight, .MuiToolbar-root')]
+            .find(n => n.getClientRects().length && !n.closest('.videoOsdBottom'));
         const headers = preferredHeader ? [preferredHeader] : [];
         document.querySelectorAll('.dq-bell, .dq-local-shortcut').forEach(n => { if (n.parentElement !== preferredHeader) n.remove(); });
         for (const header of headers.filter(h => !h.closest('.videoOsdBottom') && !h.querySelector('.headerRight'))) {
             const place = item => {
-                const before = userAnchor?.parentElement === header ? userAnchor : null;
+                const first = header.firstElementChild;
+                const before = userAnchor?.parentElement === header ? userAnchor
+                    : compactHeader ? (first === item ? item.nextElementSibling : first) : null;
                 if (item.parentElement !== header || item.nextSibling !== before) header.insertBefore(item, before);
             };
             if (twoFactorPending) {
@@ -698,7 +1022,7 @@
                 continue;
             }
             header.querySelectorAll('.dq-two-factor').forEach(n => n.remove());
-            const hosted = !!document.querySelector('[data-notifications-bootstrap]') || [...document.querySelectorAll('[data-account-hub-bell]')].some(b => b.getClientRects().length > 0);
+            const hosted = hostedNotifications();
             if (hosted || get(integration, 'deviceBell') === false) {
                 header.querySelectorAll('.dq-bell').forEach(n => n.remove());
                 if (!header.querySelector('.dq-local-shortcut')) {
@@ -720,7 +1044,10 @@
         }
         updateBadges();
         if (twoFactorPending) return;
-        mountEnhanced();
+        if (!lastNoticeRead) void loadNotices();
+        scheduleLocalNotices();
+        mountEnhancedRequests();
+        mountCalendar();
         const deepLink = guid(new URLSearchParams(location.hash.split('?')[1] || '').get('deletionQueueProposal'));
         const approvalLink=new URLSearchParams(location.hash.split('?')[1]||'').get('deletionQueueApprovals')==='1';
         if(approvalLink&&get(integration,'isAdministrator')&&linkedProposal!=='approvals'){linkedProposal='approvals';void queue('approvals');}
@@ -730,18 +1057,19 @@
         const id = routeId();
         for (const group of [...document.querySelectorAll('.mainDetailButtons')].slice(0, 5)) {
             const existing = group.querySelector('.dq-media-action');
-            if (existing?.dataset.dqItem === id) { void updateMediaState(existing, id); continue; }
+            if (existing?.dataset.dqItem === id) { if (!existing.dataset.removalSignature) void updateMediaState(existing, id); continue; }
             existing?.remove(); if (id) group.append(mediaButton(id, 'emby-button button-flat detailButton'));
         }
         // Enhanced's available-request title/watch elements contain the authoritative native media ID.
         // No dependence on private renderer functions, card titles, usernames or third-party request IDs.
         for (const card of [...document.querySelectorAll('.je-request-card')].slice(0, 500)) {
+            if (!activeSurface(card) || card.closest('.dq-deletion-selected')) continue;
             const id = guid(card.querySelector('[data-media-id]')?.dataset.mediaId);
             const metadata = card.querySelector('[data-tmdb-id][data-media-type]');
             const requestKey = id || (metadata ? metadata.dataset.mediaType + ':' + metadata.dataset.tmdbId : '');
             const existing = card.querySelector('.dq-request-action');
             if (existing?.dataset.dqItem === requestKey) {
-                if (id) void updateMediaState(existing, id);
+                if (id && !existing.dataset.removalSignature) void updateMediaState(existing, id);
                 else if(capabilities.get(requestKey)===false)existing.remove();
                 else if(capabilities.get(requestKey)===true){existing.disabled=false;existing.removeAttribute('aria-busy');existing.querySelector('.material-icons').textContent='delete_outline';existing.querySelector('.dq-action-label').textContent='Request removal';}
                 continue;
@@ -753,13 +1081,13 @@
                 if (!Number.isSafeInteger(tmdb) || tmdb <= 0 || !['movie', 'tv'].includes(type)) continue;
                 if (!capabilities.has(requestKey)) {
                     capabilities.set(requestKey, null); const generation = epoch;
-                    api('requests?skip=0&tmdbId=' + tmdb + '&mediaType=' + type).then(result => {
+                    readMedia('requests?skip=0&tmdbId=' + tmdb + '&mediaType=' + type, generation).then(result => {
                         if (generation === epoch) { capabilities.set(requestKey, (get(result, 'requests') || []).some(request => Number.isSafeInteger(get(request, 'requestId')) && get(request, 'requestId') > 0)); schedule(); }
                     }).catch(() => {if(generation===epoch){capabilities.set(requestKey,false);schedule();}});
                 }
                 if (capabilities.get(requestKey)===false) continue;
             }
-            const b = id ? mediaButton(id, 'emby-button button-flat dq-request-action') : button('Request removal', () => requestRemoval(card), 'emby-button button-flat dq-request-action dq-web-owned');
+            const b = id ? mediaButton(id, 'emby-button button-flat dq-request-action') : button('Request removal', () => requestRemoval(card, requestKey), 'emby-button button-flat dq-request-action dq-web-owned');
             b.dataset.dqItem = requestKey;
             if (!id) { const icon = node('span', 'delete_outline', 'material-icons'); icon.setAttribute('aria-hidden', 'true'); b.replaceChildren(icon, node('span', 'Request removal', 'dq-action-label')); }
             if(!id&&capabilities.get(requestKey)===null){b.disabled=true;b.setAttribute('aria-busy','true');b.querySelector('.material-icons').textContent='hourglass_top';b.querySelector('.dq-action-label').textContent='Checking removal status…';}
@@ -776,11 +1104,10 @@
     }
     async function mountContextSection(menu, scroller, captured) {
         const section = node('section', undefined, 'dq-context-section dq-web-owned');
-        section.hidden = false;
+        section.hidden = true;
         section.setAttribute('aria-label', 'Deletion Queue');
-        const heading = node('div', 'Deletion Queue', 'dq-context-heading');
-        const content = node('div'); content.setAttribute('aria-busy','true');content.append(node('div', 'Checking removal status…', 'dq-context-message'));
-        section.append(heading, content); scroller.append(section);
+        const content = node('div'); content.setAttribute('aria-busy','true');
+        section.append(content); scroller.append(section);
         const valid = () => section.isConnected && (menu.tagName !== 'DIALOG' || menu.open) && syncSession() && epoch === captured.epoch;
         function action(label, icon, run, selected) {
             const b = node('button', undefined, 'listItem listItem-button actionSheetMenuItem dq-context-action'); b.type = 'button'; b.setAttribute('is', 'emby-button'); b.setAttribute('aria-label', label);
@@ -792,7 +1119,7 @@
                 if (b.disabled || !valid()) return; section.querySelectorAll('button').forEach(control => { control.disabled = true; });
                 // Cancel the native sheet; never invoke its destructive Delete command.
                 let done = false;
-                const watch = new MutationObserver(() => { if (!menu.isConnected) open(); });
+                const watch = new MutationObserver(() => { if (!menu.isConnected || !menu.getClientRects().length) open(); });
                 const cleanup = () => { watch.disconnect(); clearTimeout(timeout); };
                 const open = () => { if (done) return; done = true; cleanup(); if (syncSession() && epoch === captured.epoch) Promise.resolve().then(run).catch(err => showError(err)); };
                 const timeout = setTimeout(() => { done = true; cleanup(); }, 15000);
@@ -800,6 +1127,11 @@
                 watch.observe(document.body, { childList: true, subtree: true });
                 const nativeDialog = menu.closest('dialog');
                 if (nativeDialog?.open) { nativeDialog.addEventListener('close', open, { once: true }); nativeDialog.close(); }
+                else {
+                    const dismiss = menu.querySelector('.btnCancel, .actionSheetClose, [data-action="cancel"]');
+                    if (dismiss) dismiss.click();
+                    else menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                }
                 if (!menu.isConnected) open();
             });
             content.append(b);
@@ -818,7 +1150,7 @@
                 const id = get(p, 'id'), status = get(p, 'status'), answer = get(p, 'ownAnswer');
                 const stage = stageAppearance(p);
                 action('Removal · ' + stage.label, stage.icon, () => proposal(id));
-                const stateAction = content.lastElementChild; stateAction.dataset.removalStatus = stage.status;
+            const stateAction = content.lastElementChild; stateAction.dataset.removalStatus = stage.status;
                 if (get(p, 'canConsent') !== false && !['Claimed', 'Uncertain', 'FilesDeleted'].includes(status)) {
                     for (const [label, value, icon] of [['Allow removal', 0, 'check_circle_outline'], ['Keep item (reject removal)', 1, 'block']]) {
                         action(label, icon, async () => {
@@ -828,14 +1160,21 @@
                     }
                 }
                 if (get(p, 'canUndo')) action('Undo removal request', 'undo', async () => {
-                    if (!confirm('Cancel this removal request?')) return;
+                    if (!await confirmModal('Cancel this removal request?')) return;
                     await api('proposals/' + id + '/undo', 'POST', { commandId: command(), revision: get(p, 'revision') });
                     window.dispatchEvent(new Event('suite-removal-changed')); await loadNotices();
                 });
             }
             if (!content.querySelector('button')) section.remove();
             else section.hidden = false;
-        } catch { if(valid()){content.replaceChildren(node('div','Removal status unavailable','dq-context-message'));} }
+        } catch (error) {
+            if (!valid()) return;
+            if (error.status === 404 || error.code === 'TargetUnavailable') section.remove();
+            else if (captured.knownMedia) {
+                content.replaceChildren(node('div', 'Removal status unavailable. Reopen this menu to try again.', 'dq-context-message'));
+                section.hidden = false;
+            } else section.remove();
+        }
         finally{content.setAttribute('aria-busy','false');}
     }
     function schedule() { if (!frame) frame = requestAnimationFrame(() => { try { mount(); } catch { /* Isolate unsupported Web markup. */ } }); }
@@ -845,11 +1184,14 @@
         const more = e.target.closest('.cardMenuButton, .btnMoreCommands, .btnMore, [data-action="menu"]');
         context = null;
         if (e.type !== 'contextmenu' && !more) return;
-        // Modern cards do not necessarily expose data-type. The server preview
-        // remains authoritative for item kind, access and proposal permission.
+        const type = card?.dataset?.type || card?.dataset?.itemtype;
+        const knownMedia = /^(movie|series|season|episode)$/i.test(type || '');
+        // Skip known non-media cards without probing the server. The lookup
+        // remains authoritative when a skin does not expose an item type.
         const id = card ? guid(card.dataset.id || card.dataset.itemid) : more || e.type === 'contextmenu' ? routeId() : null;
         document.querySelectorAll('.dq-context-section').forEach(section => section.remove());
-        if (id) { context = { id, at: Date.now(), epoch, before: new Set([...document.querySelectorAll('.actionSheet')].filter(menu => menu.getClientRects().length && (menu.tagName !== 'DIALOG' || menu.open))) }; schedule(); }
+        if (type && /^[a-z]+$/i.test(type) && !knownMedia) return;
+        if (id) { context = { id, knownMedia, at: Date.now(), epoch, before: new Set([...document.querySelectorAll('.actionSheet')].filter(menu => menu.getClientRects().length && (menu.tagName !== 'DIALOG' || menu.open))) }; schedule(); }
     }
     document.addEventListener('contextmenu', captureContext, true);
     document.addEventListener('click', event => {
@@ -864,21 +1206,56 @@
         event.preventDefault(); event.stopPropagation(); void proposal(id).catch(error => showError(error));
     }, true);
     document.addEventListener('click', captureContext, true);
-    new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true,
-        attributes: true, attributeFilter: ['data-id', 'data-media-id', 'data-type'] });
-    window.addEventListener('hashchange', () => { context = null; if (Date.now() >= fullQueueUntil && !/downloads/.test(location.hash)) enhancedDeletionSelected = false; schedule(); });
-    window.addEventListener('popstate', () => { context = null; schedule(); });
-    window.addEventListener('storage', () => { syncSession(); schedule(); });
+    // Observe the places Jellyfin/Enhanced mount or replace. Ignore changes
+    // produced by our own controls and unrelated updates elsewhere in Web.
+    const mountPoints = '.headerRight, .MuiToolbar-root, .headerUserButton, [aria-controls="app-user-menu"], .mainDetailButtons, .je-requests-tabs, .je-request-card, .je-calendar-layout, ' + requestsHost;
+    new MutationObserver(records => {
+        for (const record of records) {
+            const target = record.target;
+            if (target.closest?.('.dq-web-owned')) continue;
+            if (record.type === 'attributes') {
+                if (target.matches('.mainAnimatedPage, .tabContent, .je-request-card, .je-request-card [data-media-id], .je-request-external-links')
+                    && (record.attributeName !== 'class' || target.matches('.mainAnimatedPage, .tabContent'))) { schedule(); return; }
+                continue;
+            }
+            const selector = context ? mountPoints + ', .actionSheet, .actionSheetScroller' : mountPoints;
+            const changes = [...record.addedNodes, ...record.removedNodes].filter(element => element.nodeType === 1 && !element.matches('.dq-web-owned'));
+            if (changes.length && target.matches(requestsHost)) {
+                // Capture fast native loads that may finish before the next paint.
+                if (enhancedQueue?.owner === target && !enhancedQueue.view.hidden && window.JellyfinEnhanced?.downloadsPage?._state?.isLoading)
+                    enhancedQueue.refreshPending = true;
+                schedule();
+                return;
+            }
+            if (changes.some(element => element.matches(selector) || element.querySelector(selector))) { schedule(); return; }
+        }
+    }).observe(document.body, { childList: true, subtree: true, attributes: true,
+        attributeFilter: ['class', 'hidden', 'data-media-id', 'data-tmdb-id', 'data-media-type'] });
+    function refreshVisible() {
+        if (!document.hidden && syncSession() && document.querySelector('.dq-bell')
+            && Date.now() - lastNoticeRead >= 30000) void loadNotices();
+        schedule();
+    }
+    function navigate() {
+        context = null;
+        if (requestsNavigation && !onRequestsRoute()) finishRequestsNavigation();
+        refreshVisible();
+    }
+    window.addEventListener('hashchange', navigate);
+    window.addEventListener('popstate', navigate);
+    window.addEventListener('storage', refreshVisible);
+    window.addEventListener('resize', schedule);
     document.addEventListener('viewshow', schedule);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) { twoFactorPending = false; schedule(); loadNotices(); } });
-    window.addEventListener('focus', () => { twoFactorPending = false; schedule(); loadNotices(); });
-    window.addEventListener('pagehide', () => { resetPrivate(); sessionKey = ''; });
-    window.addEventListener('suite-removal-changed', () => { itemStates.clear(); calendarReadAt = 0; schedule(); });
-    setInterval(() => {
-        const changed = session()?.key !== sessionKey;
-        if (!syncSession()) return;
-        if (changed) schedule();
-        if (!document.hidden && Date.now() - lastPoll >= 30000) { lastPoll = Date.now(); loadNotices(); }
-    }, 1000);
-    schedule(); loadNotices();
+    document.addEventListener('viewhide', schedule);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) scheduleLocalNotices(); else refreshVisible(); });
+    window.addEventListener('focus', refreshVisible);
+    window.addEventListener('pagehide', event => { if (event instanceof PageTransitionEvent) { resetPrivate(); sessionKey = ''; } });
+    window.addEventListener('pageshow', refreshVisible);
+    window.addEventListener('suite-removal-changed', () => {
+        itemStates.clear();
+        document.querySelectorAll('.dq-media-action').forEach(control => delete control.dataset.removalSignature);
+        if (calendarView) calendarView.dirty = true;
+        schedule();
+    });
+    schedule();
 }());

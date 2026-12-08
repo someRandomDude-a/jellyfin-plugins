@@ -16,7 +16,7 @@ namespace AccountHub.Api;
 [ApiController, Authorize(Policy = Policies.RequiresElevation), Route("AccountHub/api/v1"), TypeFilter(typeof(HubBodyFilter)), RequestSizeLimit(65536)]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class WorkspaceController(HubStore store, HubHost host, JellyfinUserService users, PluginStore lifecycle,
-    PluginSettingsService settings, ExternalCommandGate commands, IntegrationSecretService secrets, DiscordBridgeClient discord, HubSettingsService hubSettings, AccountHub.Groups.IGroupPolicyNative nativePolicies, NativeUserWrites writes) : ControllerBase
+    PluginSettingsService settings, ExternalCommandGate commands, IntegrationSecretService secrets, DiscordBridgeClient discord, HubSettingsService hubSettings, AccountHub.Groups.IGroupPolicyNative nativePolicies, NativeUserWrites writes, InvitationOwnerService owners) : ControllerBase
 {
     [HttpGet("workspace")]
     public Task<IActionResult> Workspace(CancellationToken ct) => Run(async () =>
@@ -28,7 +28,8 @@ public sealed class WorkspaceController(HubStore store, HubHost host, JellyfinUs
         return new { revision = state.Revision, auditRetentionDays = state.AuditRetentionDays, notificationRetentionDays = state.NotificationRetentionDays,
             stepUpLevelMirror = state.StepUpLevelMirror, securityAlertMode = state.SecurityAlertMode, passwordLoginPolicy = state.PasswordLoginPolicy,
             publicBaseUrl = config.PublicBaseUrl, seerrConfigured = config.SeerrConfigured, discord = bridge, securityCompatible = host.SecurityCompatible,
-            securityWebhookConfigured = await store.ReadSecretAsync("security.webhookSecret", ct) is not null };
+             invitationOwnerId = await owners.ReadAsync(ct),
+             securityWebhookConfigured = await store.ReadSecretAsync("security.webhookSecret", ct) is not null };
     });
     [HttpGet("users")]
     public Task<IActionResult> People([FromQuery] string? search = null, [FromQuery] int skip = 0, [FromQuery] int limit = 50, CancellationToken ct = default) => Run(async () =>
@@ -36,8 +37,10 @@ public sealed class WorkspaceController(HubStore store, HubHost host, JellyfinUs
         await host.RequireAdministratorAsync(HttpContext, ct);
         if (skip < 0 || limit is < 1 or > 100 || search?.Length > 128) throw new HubException("invalid_request", "Invalid pagination");
         var all = users.GetUsers().Where(u => string.IsNullOrEmpty(search) || u.Username.Contains(search, StringComparison.OrdinalIgnoreCase)).ToArray();
-        var linked = (await lifecycle.GetLinksAsync(ct)).Select(link => Guid.TryParse(link.JellyfinUserId,out var id)?id:Guid.Empty).ToHashSet();
-        return new { total = all.Length, items = all.Skip(skip).Take(limit).Select(u => new { id = u.Id, username = u.Username, administrator = users.IsAdministrator(u.Id), disabled = users.IsDisabled(u.Id), discordLinked = linked.Contains(u.Id), policy = ManagedPolicy.Project(users.GetPolicy(u.Id)) }) };
+        var identities = (await lifecycle.GetLinksAsync(ct)).Where(link => Guid.TryParse(link.JellyfinUserId, out _)).ToDictionary(link => Guid.Parse(link.JellyfinUserId));
+        return new { total = all.Length, items = all.Skip(skip).Take(limit).Select(u => new { id = u.Id, username = u.Username, administrator = users.IsAdministrator(u.Id), disabled = users.IsDisabled(u.Id), discordLinked = identities.ContainsKey(u.Id),
+            discordId = identities.GetValueOrDefault(u.Id)?.DiscordUserId, discordUsername = DiscordIdentityLabel.Username(identities.GetValueOrDefault(u.Id)?.DiscordUsername),
+            policy = ManagedPolicy.Project(users.GetPolicy(u.Id)) }) };
     });
     [HttpGet("groups")]
     public Task<IActionResult> Groups(CancellationToken ct) => Run(async () => { await host.RequireAdministratorAsync(HttpContext, ct); return new { items = await lifecycle.GetPresetsAsync(ct) }; });
@@ -104,13 +107,14 @@ public sealed class WorkspaceController(HubStore store, HubHost host, JellyfinUs
                             var json = await store.ReadAsync((db, cancellation) => db.Audit.AsNoTracking().Where(a => a.Id == snapshotId).Select(a => a.EventJson).SingleAsync(cancellation), token);
                             var previous = JsonSerializer.Deserialize<Contracts.AuditEvent>(json, Contracts.Wire.Options)!;
                             if (previous.EventType != "user.policy.snapshot" || previous.SubjectId != id.ToString("D")) throw new HubException("rejected", "Snapshot target mismatch");
+                            if (previous.Metadata.TryGetProperty("policyFormatVersion", out var format) && (format.ValueKind != JsonValueKind.Number || !format.TryGetInt32(out var version) || version != 2)) throw new HubException("policy_format_unsupported", "Snapshot policy format requires a compatible plugin; preserve the original data");
                             patch = previous.Metadata.GetProperty("before");
                         }
                         var current = users.GetPolicy(id); var next = ManagedPolicy.Apply(current, patch);
-                        var snapshot = await store.AppendAuditAsync(new Contracts.AuditEvent { EventId = Guid.NewGuid(), Source = "account-hub", EventType = "user.policy.snapshot", ActorUserId = caller.UserId, SubjectType = "user", SubjectId = id.ToString("D"), OccurredAt = DateTimeOffset.UtcNow, Metadata = JsonSerializer.SerializeToElement(new { before = ManagedPolicy.Project(current), after = ManagedPolicy.Project(next) }) }, token);
+                        var snapshot = await store.AppendAuditAsync(new Contracts.AuditEvent { EventId = Guid.NewGuid(), Source = "account-hub", EventType = "user.policy.snapshot", ActorUserId = caller.UserId, SubjectType = "user", SubjectId = id.ToString("D"), OccurredAt = DateTimeOffset.UtcNow, Metadata = JsonSerializer.SerializeToElement(new { policyFormatVersion = 2, before = ManagedPolicy.Project(current), after = ManagedPolicy.Project(next) }) }, token);
                         // Re-read current policy/admin status at the effect boundary. Never apply
                         // the pre-audit full-policy snapshot through the legacy preset copier.
-                        try { await nativePolicies.WriteManagedAsync(id, patch, token); outcomes.Add(new { userId = id, status = "applied", snapshotId = snapshot.AuditId }); }
+                        try { await nativePolicies.WriteManagedAsync(caller.UserId, id, patch, token); outcomes.Add(new { userId = id, status = "applied", snapshotId = snapshot.AuditId }); }
                         catch { outcomes.Add(new { userId = id, status = "remediation_pending", snapshotId = snapshot.AuditId }); }
                     }
                     result = new { status = "completed", outcomes };
@@ -120,8 +124,10 @@ public sealed class WorkspaceController(HubStore store, HubHost host, JellyfinUs
                     var name = payload.GetProperty("name").GetString()!.Trim();
                     if (name.Length is < 1 or > 100) throw new HubException("invalid_request", "Invalid group name");
                     _ = ManagedPolicy.Apply(new MediaBrowser.Model.Users.UserPolicy(), payload.GetProperty("managedFields"));
+                    if (payload.GetProperty("managedFields").EnumerateObject().Any(field => field.Name != ManagedPolicy.VersionField && !ManagedPolicy.TemplateFields.Contains(field.Name, StringComparer.Ordinal)))
+                        throw new HubException("rejected", "Per-person settings are not invitation template fields");
                     var id = payload.TryGetProperty("id", out var existing) && existing.ValueKind == JsonValueKind.String ? existing.GetString()! : Guid.NewGuid().ToString("N");
-                    await lifecycle.UpsertPresetAsync(new PresetRecord { Id = id, Name = name, JellyfinPolicyJson = payload.GetProperty("managedFields").GetRawText(), CreatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }, token);
+                    await lifecycle.UpsertPresetAsync(new PresetRecord { Id = id, Name = name, JellyfinPolicyJson = ManagedPolicy.Persist(payload.GetProperty("managedFields")).GetRawText(), CreatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }, token);
                     result = new { status = "saved", id };
                 }
                 else if (operation == "group.delete")
@@ -132,10 +138,28 @@ public sealed class WorkspaceController(HubStore store, HubHost host, JellyfinUs
                 }
                 else if (operation == "settings.seerr")
                 {
-                    var value = payload.GetProperty("baseUrl").GetString()!;
                     var http = payload.GetProperty("allowHttp").GetBoolean(); var local = payload.GetProperty("allowPrivateNetwork").GetBoolean();
-                    _ = SeerrDestination.ApiUri(value, "/user", http);
-                    await settings.ApplyAsync(new SettingsUpdate { SeerrUrl = value.TrimEnd('/'), SeerrAllowHttp = http, SeerrAllowPrivateNetwork = local }, token);
+                    var previous=await settings.GetAsync(token);
+                    var value = payload.TryGetProperty("baseUrl", out var address) && address.ValueKind != JsonValueKind.Null
+                        ? address.GetString()?.Trim() : null;
+                    var endpoint = string.IsNullOrEmpty(value) ? previous.SeerrUrl : value;
+                    if (!string.IsNullOrEmpty(endpoint)) _ = SeerrDestination.ApiUri(endpoint, "/user", http);
+                    if(!string.IsNullOrWhiteSpace(previous.SeerrUrl)&&SeerrCredentialBinding.Canonical(previous.SeerrUrl)!=SeerrCredentialBinding.Canonical(endpoint!)&&
+                        await store.ReadSecretAsync("seerr.apiKey",token) is not null)
+                        throw new HubException("seerr_endpoint_credentials_required","Clear the Seerr API key first, save the new endpoint, then explicitly enter its API key. The previous settings were not changed");
+                    string? publicUrl = null;
+                    if (payload.TryGetProperty("publicUrl", out var publicAddress))
+                    {
+                        publicUrl = publicAddress.GetString()?.Trim() ?? "";
+                        if (publicUrl.Length > 2048 || publicUrl.Length != 0 &&
+                            (!Uri.TryCreate(publicUrl, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps ||
+                             uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
+                             uri.HostNameType != UriHostNameType.Dns || !uri.Host.Contains('.') ||
+                             uri.Host.TrimEnd('.').EndsWith(".local", StringComparison.OrdinalIgnoreCase)))
+                            throw new HubException("invalid_request", "Use a public HTTPS Seerr URL without credentials, query or fragment");
+                    }
+                    await settings.ApplyAsync(new SettingsUpdate { SeerrUrl = endpoint?.TrimEnd('/'), SeerrPublicUrl = publicUrl,
+                        SeerrAllowHttp = http, SeerrAllowPrivateNetwork = local }, token);
                     result = new { status = "saved" };
                 }
                 else
@@ -152,8 +176,13 @@ public sealed class WorkspaceController(HubStore store, HubHost host, JellyfinUs
     {
         var caller = await host.RequireAdministratorAsync(HttpContext, ct);
         if (name is not ("security.webhookSecret" or "seerr.apiKey" or "webhook.secret")) throw new HubException("invalid_request", "Unsupported secret");
+        var endpoint = name == "seerr.apiKey" ? (await settings.GetAsync(ct)).SeerrUrl : null;
+        if (name == "seerr.apiKey" && body.TryGetProperty("expectedEndpoint", out var reviewed) &&
+            (string.IsNullOrWhiteSpace(endpoint) || reviewed.ValueKind != JsonValueKind.String || SeerrCredentialBinding.Canonical(reviewed.GetString()!) != SeerrCredentialBinding.Canonical(endpoint)))
+            throw new HubException("revision_changed", "Seerr endpoint changed; review it before storing its key");
         var result = await secrets.ReplaceAsync(caller.UserId, body.GetProperty("commandId").GetGuid(), body.GetProperty("revision").GetInt64(), name,
-            body.GetProperty("secret").ValueKind == JsonValueKind.Null ? null : body.GetProperty("secret").GetString(), token => host.AuthorizeAsync(HttpContext, CommandRisk.Configuration, token), ct);
+            body.GetProperty("secret").ValueKind == JsonValueKind.Null ? null : body.GetProperty("secret").GetString(), token => host.AuthorizeAsync(HttpContext, CommandRisk.Configuration, token), ct,
+            endpoint: endpoint);
         if (name == "seerr.apiKey") await settings.ReloadAsync(ct);
         return result;
     });
@@ -190,12 +219,10 @@ public sealed class WorkspaceController(HubStore store, HubHost host, JellyfinUs
     public Task<IActionResult> Export(JsonElement body, CancellationToken ct) => Run(async () =>
     {
         var caller = await host.RequireAdministratorAsync(HttpContext, ct); await host.AuthorizeAsync(HttpContext, CommandRisk.Audit, ct);
-        await store.AppendAuditAsync(new Contracts.AuditEvent { EventId = Guid.NewGuid(), Source = "account-hub", EventType = "audit.exported", ActorUserId = caller.UserId, OccurredAt = DateTimeOffset.UtcNow }, ct);
-        var rows = await store.ReadAsync((db, token) => db.Audit.AsNoTracking().OrderByDescending(a => a.Sequence).Take(10000).ToArrayAsync(token), ct);
         var format = body.GetProperty("format").GetString();
-        if (format == "json") return new { format, content = "[" + string.Join(',', rows.Select(a => a.EventJson)) + "]" };
-        if (format != "csv") throw new HubException("invalid_request", "Use csv or json");
-        return new { format, content = "sequence,event,hash\r\n" + string.Join("\r\n", rows.Select(a => a.Sequence + "," + AuditCsv.Cell(a.EventJson) + "," + AuditCsv.Cell(a.EntryHash))) };
+        var before = body.TryGetProperty("before", out var cursor) && cursor.ValueKind != JsonValueKind.Null ? cursor.GetInt64() : (long?)null;
+        HubStore.ValidateExport(format, before);
+        return await store.ExportAuditAsync(format!, before, caller.UserId, ct);
     });
     private async Task<IActionResult> Run<T>(Func<Task<T>> operation)
     {

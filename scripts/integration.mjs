@@ -10,6 +10,7 @@ import { interactionsCompleted, accountInteractionsCompleted, accountResetComple
 import { startDiscordTunnel, probeDiscordTunnel, probeTrustedProxyAuth } from './discord-tunnel.mjs';
 import { requireFixturePowerShell } from './fixture-tools.mjs';
 import { moveFixtureState } from './fixture-state-files.mjs';
+import { verifyFixturePackage } from './fixture-package-integrity.mjs';
 import { verifyDiscordTransportSettings } from './discord-settings-acceptance.mjs';
 import { testResults } from './test-results.mjs';
 
@@ -66,12 +67,12 @@ const packages = resolve(option('packages') || 'artifacts/runtime-review/package
 const platform = option('platform') || 'linux/amd64';
 assert(['linux/amd64', 'linux/arm64'].includes(platform), 'Only Linux amd64/arm64 disposable Docker fixtures are supported');
 requireFixturePowerShell();
-const targets = await ensureTargets(['jellyfin', ...(option('security') ? ['security'] : []), ...(process.argv.includes('--theme-check') ? ['enhanced'] : [])], { platform, pull: ['jellyfin'] });
+const targets = await ensureTargets(['jellyfin', ...(option('security') ? ['security'] : [])], { platform, pull: ['jellyfin'] });
 const target = jellyfinTarget(targets.jellyfin);
-const pluginNames = { hub: 'Account Hub', discord: 'Discord Bridge', deletion: 'Deletion Queue', syncplay: 'Private SyncPlay', notifications: 'Notifications', automatic: 'Automatic Deletion Requests' };
-const selected = option('plugins') === 'none' ? [] : (option('plugins') || 'hub,discord,deletion,syncplay,notifications,automatic').split(',');
+const pluginNames = { hub: 'Account Hub', discord: 'Discord Bridge', deletion: 'Deletion Requests', syncplay: 'Private SyncPlay', notifications: 'Notifications' };
+const selected = option('plugins') === 'none' ? [] : [...new Set((option('plugins') || 'hub,discord,deletion,syncplay,notifications').split(','))];
 assert(selected.every(key => key in pluginNames), 'Unknown plugin selection');
-const has = key => selected.includes(key);
+const has = key => selected.includes(key === 'automatic' ? 'deletion' : key);
 const name = 'jellyfin-suite-test-' + randomUUID().slice(0, 8), keep = process.argv.includes('--keep');
 const run = (exe, args) => { const result = spawnSync(exe, args, { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }); if (result.status !== 0) throw Error(`${exe} ${args[0]} failed: ${result.error?.code || result.stderr || result.stdout || 'no process result'}`); return result.stdout.trim(); };
 const docker = (...args) => run('docker', freshDockerArguments(args));
@@ -80,6 +81,8 @@ const normal = x => Array.isArray(x) ? x.map(normal) : x && typeof x === 'object
 const guid = value => value.replaceAll('-', '').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
 const libraryFixture = process.argv.includes('--library');
 const extendedSecurity = process.argv.includes('--extended-security');
+const invitationProfiles = process.argv.includes('--invitation-profiles');
+assert(!invitationProfiles || has('hub') && !liveDiscord && !option('security') && !process.argv.includes('--database-safety') && !process.argv.includes('--storage-recovery'), 'Invitation profile checks require a disposable Hub without live providers, Security enrollment or stopped-storage checks');
 const v1Flows = process.argv.includes('--v1-flows');
 const databaseSafety = process.argv.includes('--database-safety');
 const storageRecovery = process.argv.includes('--storage-recovery');
@@ -90,20 +93,17 @@ assert(!wiringCheck || !liveDiscord, 'Wiring checks require a disposable server 
 const resetSession = process.argv.includes('--reset-session');
 assert(!process.argv.includes('--reset-proof'), 'The fresh-code reset scenario is superseded; use --reset-session');
 assert(!resetSession || !liveDiscord && has('hub') && option('security') && process.argv.includes('--proof'), 'Reset session checks require disposable Hub and pinned native Security');
-const themeCheck = process.argv.includes('--theme-check');
-const notificationStudio = process.argv.includes('--notification-studio');
+const browserWorkflows = process.argv.includes('--browser-workflows');
+assert(!process.argv.some(arg => ['--theme-check', '--notification-studio', '--account-responsive'].includes(arg)), 'Visual gates were retired; use --browser-workflows for scoped commands and the manual UI checklist');
 const diagnosticsUi = process.argv.includes('--diagnostics-ui');
 assert(!diagnosticsUi||selected.length&&!liveDiscord&&!option('security'),'Diagnostics UI checks require a disposable installed plugin without live credentials or native factor enrollment');
 const publicOnboardingUi=process.argv.includes('--public-onboarding-ui');
-assert(!publicOnboardingUi||has('hub')&&!liveDiscord&&!option('security'),'Public onboarding UI checks require disposable Hub without live credentials or native factor enrollment');
+assert(!publicOnboardingUi||has('hub')&&has('notifications')&&!liveDiscord&&!option('security'),'Public onboarding UI checks require disposable Hub and Notifications without live credentials or native factor enrollment');
 const publicLinkUi=process.argv.includes('--public-link-ui');
 assert(!publicLinkUi||has('hub')&&!liveDiscord,'Public link UI checks require disposable Hub without live credentials');
 const publicLinkFactor=process.argv.includes('--public-link-factor');
 assert(!publicLinkFactor||publicLinkUi&&option('security'),'Factor-enrolled link acceptance requires native Security and --public-link-ui');
-assert(!notificationStudio || has('notifications') && !liveDiscord, 'Studio checks require disposable Notifications without live credentials');
-const accountResponsive=process.argv.includes('--account-responsive');
-assert(!accountResponsive||has('hub')&&has('discord')&&!liveDiscord,'Account responsive checks require disposable Hub and Bridge without live credentials');
-assert(!themeCheck || !liveDiscord && ['hub', 'discord', 'deletion', 'syncplay'].every(has), 'Installed browser checks require all four disposable plugins without live credentials');
+assert(!browserWorkflows || !liveDiscord && has('deletion') && has('notifications'), 'Browser workflows require disposable Queue and Notifications without live credentials');
 assert(!storageRecovery || has('hub') && !liveDiscord, 'Storage-loss checks require disposable Hub without live credentials');
 assert(!databaseSafety || !liveDiscord, 'Abrupt-restart checks must not run with live credentials or external sends');
 if (v1Flows) assert(has('hub'), 'V1 onboarding/group checks require Hub');
@@ -156,26 +156,182 @@ async function until(check, label, seconds = 120) {
     assert.fail('Timed out: ' + label);
 }
 async function nativeFixtureUser(body) {
-    if (!has('hub')) return await request('Users/New', { method: 'POST', body });
-    const override = async enabled => await request('AccountHub/api/v1/user-creation/native-override', { method: 'POST', body: {
-        commandId: randomUUID(), revision: (await request('AccountHub/api/v1/workspace')).data.data.revision,
-        confirmation: 'CONFIRM ACCOUNT HUB CHANGE', enabled
-    } });
-    await request('Users/New', { method: 'POST', body, expected: 409 });
-    await override(true);
+    return await request('Users/New', { method: 'POST', body });
+}
+async function testConsolidatedWorkflowContracts(member) {
+    // A fixture-owned administrator isolates this group's API resource budget.
+    // This is installed API/packaging evidence, not browser or destructive acceptance.
+    const user = (await nativeFixtureUser({ Name: 'consolidated-workflow-admin' })).data;
     try {
-        const paused = await request('AccountHub/public/v1/invites/redeem', { method: 'POST', auth: null,
-            body: { token: 'a'.repeat(43), claimId: randomUUID(), username: 'must-not-create-during-override', password: 'Disposable-Only-9714!' }, expected: 503 });
-        assert.equal(paused.data.error.code, 'hub_onboarding_paused');
-        return await request('Users/New', { method: 'POST', body });
+    await request('Users/' + user.id + '/Policy', { method: 'POST', expected: 204,
+        body: { ...(await request('Users/' + user.id)).data.policy, isAdministrator: true } });
+    const login = (await request('Users/AuthenticateByName', { method: 'POST', auth: { device: 'workflow-contracts' }, body: { Username: user.name, Pw: '' } })).data;
+    const auth = { token: login.accessToken }, endpoint = 'DeletionQueue/admin/workflows';
+    const call = (suffix = '', options = {}) => request(endpoint + suffix, { auth, ...options });
+    const initial = (await call()).data;
+    assert.equal(initial.requestStateIntegrated, true); assert.equal(initial.executionIntegrated, true);
+    const policy = (await request('DeletionQueue/admin/status', { auth })).data.policy;
+    const handler = initial.configuration.handlers[0], graph = handler.graph;
+    const cases = testResults();
+    await cases.run('Arr save requires a same-origin native administrator and leaves unreachable settings unchanged', async () => {
+        const adminStatus = async () => (await request('DeletionQueue/admin/status', { auth })).data;
+        const beforeStatus = await adminStatus();
+        assert.equal(beforeStatus.executionAvailable, true);
+        assert.equal(beforeStatus.arrRemovalConfigured, false);
+        for (const source of ['radarr', 'sonarr']) {
+            const path = 'DeletionQueue/admin/arr/' + source;
+            const before = (await request(path, { auth })).data;
+            assert.deepEqual(before.pathMappings, []); assert.equal(before.effectsEnabled, false);
+            const body = { commandId: randomUUID(), connection: { revision: before.revision,
+                baseUrl: 'https://synthetic-arr.invalid', apiKey: 'synthetic-not-a-live-key', effectsEnabled: true,
+                pathMappings: [{ version: 1, arrPath: '/arr', jellyfinPath: '/native' }] } };
+            for (const unauthorized of [null, member]) {
+                await request(path, { auth: unauthorized, expected: [401,403] });
+                await request(path, { method: 'PUT', auth: unauthorized, body, expected: [401,403] });
+            }
+            await request(path, { method: 'PUT', auth, body, headers: { Origin: 'https://attacker.invalid' }, expected: 403 });
+            assert.deepEqual((await request(path, { auth })).data, before);
+            const denied = (await request(path, { method: 'PUT', auth, body, headers: { Origin: new URL(base).origin }, expected: 409 })).data;
+            assert.equal(denied.code, 'ConnectionVerificationFailed');
+            assert.deepEqual((await request(path, { auth })).data, before);
+        }
+        const afterStatus = await adminStatus();
+        assert.equal(afterStatus.arrRemovalConfigured, false);
+        assert.equal(afterStatus.radarrRemovalConfigured, false);
+        assert.equal(afterStatus.sonarrRemovalConfigured, false);
+        assert.deepEqual(afterStatus.policy, beforeStatus.policy);
+        assert.deepEqual(afterStatus.seerr, beforeStatus.seerr);
+    });
+    await cases.run('workflow native authorization and same-origin boundaries', async () => {
+        const operations = [
+            ['', {}],
+            ['', { method: 'PUT', body: { commandId: randomUUID(), configuration: initial.configuration, confirmChanges: true } }],
+            ['/preview', { method: 'POST', body: { graph, proposalId: null } }],
+            ['/import', { method: 'POST', body: { document: '{}' } }],
+            ['/export', { method: 'POST', body: { handler, external: false } }]
+        ];
+        for (const [suffix, options] of operations) {
+            await call(suffix, { ...options, auth: null, expected: [401,403] });
+            await call(suffix, { ...options, auth: member, expected: [401,403] });
+            if (options.method) await call(suffix, { ...options, headers: { Origin: 'https://attacker.invalid' }, expected: 403 });
+        }
+    });
+    await cases.run('workflow pure preview and disabled lossless exchange', async () => {
+        const preview = (await call('/preview', { method: 'POST', body: { graph, proposalId: null } })).data;
+        assert.equal(preview.report.previewOnly, true); assert.equal(preview.report.noEffects, true);
+        assert.equal(preview.report.simulation, true); assert.equal(preview.report.outcome, 'Pending');
+        assert.equal(typeof preview.yaml, 'string'); assert(Array.isArray(preview.report.trace));
+        const exported = (await call('/export', { method: 'POST', body: { handler, external: false } })).data;
+        assert.equal(exported.format, 'deletion-requests');
+        const imported = (await call('/import', { method: 'POST', body: { document: JSON.stringify(exported) } })).data;
+        assert.equal(imported.persisted, false); assert.equal(imported.handler.enabled, false);
+        assert.deepEqual(imported.handler.graph, graph);
+        const unsupported = (await call('/import', { method: 'POST', body: { document: '{"unreviewedCondition":{"exact":true}}' } })).data;
+        assert.equal(unsupported.handler.enabled, false); assert.equal(unsupported.handler.graph.nodes[0].kind, 'Unsupported');
+        assert.match(unsupported.handler.graph.nodes[0].unsupportedPayload, /unreviewedCondition/);
+        const external = (await call('/export', { method: 'POST', body: { handler, external: true }, expected: 409 })).data;
+        assert.equal(external.code, 'UnsupportedWorkflowDocumentVersion');
+        await call('/import', { method: 'POST', body: { document: JSON.stringify({ ...exported, format: 'maintainerr-exchange-draft' }) }, expected: 409 });
+        const after = (await call()).data.configuration;
+        assert.deepEqual(after, initial.configuration, 'Preview/import/export cannot commit graphs, requests or inbox intents');
+        assert.deepEqual((await request('DeletionQueue/admin/status', { auth })).data.policy, policy);
+    });
+    await cases.run('workflow persisted revision and confirmation contract', async () => {
+        const current = (await call()).data.configuration;
+        const save = (configuration, confirmChanges, expected = 200) => call('', { method: 'PUT', expected,
+            body: { commandId: randomUUID(), configuration, confirmChanges } });
+        await save(current, false, 409);
+        const saved = (await save(current, true)).data;
+        assert.equal(saved.configuration.revision, current.revision + 1);
+        await save(current, true, 409);
+        assert.deepEqual((await call()).data.configuration, saved.configuration);
+        assert.deepEqual((await request('DeletionQueue/admin/status', { auth })).data.policy, policy, 'Saving a handler cannot silently rewrite the legacy policy');
+    });
+    await cases.run('handler priority defaults and bounded administrator configuration round-trip', async () => {
+        const before = (await call()).data.configuration;
+        assert.equal(before.handlers[0].manualPriority, 100); assert.equal(before.handlers[0].automaticPriority, 0);
+        const edited = structuredClone(before);
+        edited.handlers[0].manualPriority = 50; edited.handlers[0].automaticPriority = 200;
+        const save = configuration => call('', { method: 'PUT', body: { commandId: randomUUID(), configuration, confirmChanges: true } });
+        const saved = (await save(edited)).data.configuration;
+        assert.equal(saved.handlers[0].manualPriority, 50); assert.equal(saved.handlers[0].automaticPriority, 200);
+        assert.deepEqual((await call()).data.configuration, saved);
+        const invalid = structuredClone(saved); invalid.handlers[0].manualPriority = 1000001;
+        const denied = await call('', { method: 'PUT', body: { commandId: randomUUID(), configuration: invalid, confirmChanges: true }, expected: 409 });
+        assert.equal(denied.data.code, 'InvalidWorkflowConfiguration');
+        assert.deepEqual((await call()).data.configuration, saved);
+        await save({ ...before, revision: saved.revision });
+    });
+    await cases.run('typed values round-trip and preview without effects, and incompatible values reject atomically', async () => {
+        const typedGraph = { version: 1, nodes: [
+            { id: 'left', kind: 'Literal', factType: 'Number', number: 42 },
+            { id: 'right', kind: 'Literal', factType: 'Number', number: 42 },
+            { id: 'compare', kind: 'Condition', inputType: 'Number', compareWithInput: true, operator: 'equals' }
+        ], wires: [{ from: 'left', output: 'value', to: 'compare', input: 'values' }, { from: 'right', output: 'value', to: 'compare', input: 'reference' }] };
+        const preview = (await call('/preview', { method: 'POST', body: { graph: typedGraph, proposalId: null } })).data;
+        assert.equal(preview.report.noEffects, true); assert.equal(preview.report.trace.find(t => t.nodeId === 'compare').outputs.out.boolean, true);
+        const invalid = structuredClone(typedGraph); invalid.nodes[1].factType = 'Text';
+        const refusal = await call('/preview', { method: 'POST', body: { graph: invalid, proposalId: null }, expected: 409 }); assert.equal(refusal.data.code, 'InvalidWorkflowWire');
+        const path = 'DeletionQueue/admin/rules', before = (await request(path, { auth })).data.configuration;
+        const condition = { field: 'year', operator: 'less', value: 2000 }, rule = { id: 'typed-values', name: 'Synthetic typed values', enabled: false, match: 'all', conditions: [condition], circuit: { version: 3, nodes: [
+            { id: 'metadata', kind: 'metadata', source: 'jellyfin', x: 0, y: 0, inputs: [] },
+            { id: 'value', kind: 'value', valueType: 'number', value: 2000, x: 0, y: 100, inputs: [] },
+            { id: 'compare', kind: 'condition', condition, valueInput: true, x: 300, y: 0, inputs: ['metadata','value'] },
+            { id: 'output', kind: 'delete', x: 600, y: 0, inputs: ['compare'] }
+        ] } };
+        const saved = (await request(path, { auth, method: 'PUT', body: { confirmAutomation: false, configuration: { ...before, enabled: false, filters: [], rules: [rule] } } })).data;
+        assert.equal(saved.rules[0].circuit.version, 3); assert.equal(saved.rules[0].circuit.nodes.find(n => n.id === 'value').value, 2000);
+        const wrong = structuredClone(saved); wrong.rules[0].circuit.nodes.find(n => n.id === 'value').valueUnit = 'hours';
+        const rejected = await request(path, { auth, method: 'PUT', body: { confirmAutomation: false, configuration: wrong }, expected: 409 }); assert.equal(rejected.data.code, 'InvalidRuleConfiguration');
+        assert.deepEqual((await request(path, { auth })).data.configuration, saved);
+        await request(path, { auth, method: 'PUT', body: { confirmAutomation: false, configuration: { ...before, revision: saved.revision } } });
+    });
+    await cases.run('workflow unsupported input rejects atomically', async () => {
+        const before = (await call()).data.configuration;
+        for (const document of ['{"apiKey":"synthetic-not-a-live-key"}', '{"format":"deletion-requests","version":999}', '{"condition":true,"Condition":false}'])
+            await call('/import', { method: 'POST', body: { document }, expected: 409 });
+        assert.deepEqual((await call()).data.configuration, before);
+    });
+    await cases.run('automatic rules persist selected handlers and reject unavailable enabled bindings', async () => {
+        const endpoint = 'DeletionQueue/admin/rules';
+        const initial = (await request(endpoint, { auth })).data;
+        assert(initial.handlers.some(h => h.id === handler.id && h.enabled));
+        const rule = { id: 'handler-contract', name: 'Synthetic handler binding', enabled: true, handlerId: handler.id, match: 'all', conditions: [{ field: 'year', operator: 'less', value: 2000 }] };
+        const configuration = { ...initial.configuration, enabled: false, filters: [], rules: [rule] };
+        const save = (configuration, expected = 200) => request(endpoint, { auth, method: 'PUT', expected, body: { configuration, confirmAutomation: false } });
+        const saved = (await save(configuration)).data;
+        assert.equal(saved.rules[0].handlerId, handler.id);
+        const refused = await save({ ...saved, rules: [{ ...rule, handlerId: 'missing-handler' }] }, 409);
+        assert.equal(refused.data.code, 'WorkflowHandlerUnavailable');
+        assert.deepEqual((await request(endpoint, { auth })).data.configuration, saved);
+        await save({ ...initial.configuration, revision: saved.revision });
+    });
+    await cases.run('submission review requires native administrator, same origin and an explicit decision', async () => {
+        const path = 'DeletionQueue/admin/rule-reviews', id = randomUUID();
+        assert.deepEqual((await request(path, { auth })).data, []);
+        const body = { commandId: randomUUID(), revision: 1, snapshot: 'A'.repeat(64), submit: true };
+        for (const unauthorized of [null, member]) await request(path + '/' + id, { method: 'POST', auth: unauthorized, body, expected: [401,403] });
+        await request(path + '/' + id, { method: 'POST', auth, headers: { Origin: 'https://attacker.invalid' }, body, expected: 403 });
+        const missing = { ...body }; delete missing.submit;
+        const rejected = await request(path + '/' + id, { method: 'POST', auth, body: missing, expected: 409 });
+        assert.equal(rejected.data.code, 'SubmissionReviewDecisionRequired');
+        assert.deepEqual((await request(path, { auth })).data, []);
+    });
+    cases.finish();
+    console.log('PASS installed consolidated workflow API: native/origin denial, pure preview, lossless disabled exchange, retained unsupported blocks, confirmation/revision persistence and unchanged live policy');
+    } finally {
+        await request('Users/' + user.id, { method: 'DELETE', expected: 204 });
+        await request('Users/' + user.id, { expected: 404 });
     }
-    finally { await override(false); }
 }
 async function testPermissionSurfaces() {
     const endpoints = [
         ['hub', 'AccountHub/api/v1/workspace'], ['discord', 'DiscordBridge/admin/v1/settings'],
+        ['hub', 'AccountHub/api/v1/seerr/connection'],
         ['deletion', 'DeletionQueue/admin/status'], ['syncplay', 'PrivateSyncPlay/admin/account-hub/v1/settings'],
-        ['notifications', 'Notifications/api/v1/settings/notifications'], ['automatic', 'AutomaticDeletionRequests/admin']
+        ['deletion', 'DeletionQueue/admin/arr/radarr'], ['deletion', 'DeletionQueue/admin/arr/sonarr'],
+        ['deletion', 'DeletionQueue/admin/account-hub/v1/settings'],
+        ['notifications', 'Notifications/api/v1/settings/notifications'], ['notifications', 'Notifications/api/v1/audit'], ['deletion', 'DeletionQueue/admin/rules'], ['deletion', 'DeletionQueue/admin/workflows'], ['deletion', 'DeletionQueue/admin/rule-reviews']
     ].filter(([plugin]) => has(plugin));
     if(selected.length)endpoints.push(['diagnostics','SuiteDiagnostics/api/v1/errors']);
     const ordinary = (await nativeFixtureUser({ Name: 'permission-member' })).data;
@@ -190,28 +346,47 @@ async function testPermissionSurfaces() {
         assert(snapshot.permissionActions.some(action => action.id === 'party.guests'));
         assert.equal(snapshot.permissionActions.length, 9);
         assert(snapshot.permissionUsers.some(user => user.id.replaceAll('-', '') === ordinary.id.replaceAll('-', '')));
+        const previewPath = 'DiscordBridge/admin/v1/library-embed/preview';
+        const template = JSON.stringify({ title: 'Latest {{kind}}', description: '{{title}}', thumbnail: { url: '{{artwork}}' } });
+        const previewBody = { kind: 'episode', template, artwork: false };
+        for (const auth of [null, { token: member.accessToken }])
+            await request(previewPath, { method: 'POST', auth, body: previewBody, expected: [401, 403] });
+        await request(previewPath, { method: 'POST', body: previewBody, headers: { Origin: 'https://foreign.invalid' }, expected: 403 });
+        const example = (await request(previewPath, { method: 'POST', body: previewBody })).data.data;
+        assert.equal(example.title, 'Latest Episode');
+        assert.equal(example.thumbnail, false);
+        const invalid = await request(previewPath, { method: 'POST', body: { ...previewBody, template: '{"title":"{{unknown}}"}' }, expected: 400 });
+        assert.equal(invalid.data.error.code, 'invalid_embed_variable');
+        assert.equal((await request(path)).data.data.revision, snapshot.revision, 'Preview must not save the template');
         const permissions = { defaults: { ...snapshot.settings.permissions.defaults, 'party.share.channel': false }, users: { ...snapshot.settings.permissions.users, [guid(ordinary.id)]: { reset: false, link: false } } };
-        const body = { revision: snapshot.revision, settings: { ...snapshot.settings, permissions, inviteDefaultUses: 2, inviteMaxUses: 4, inviteDefaultExpiryMinutes: 90, inviteMaxExpiryMinutes: 120, watchPartyUses: 3 }, confirmation: 'CONFIRM ACCOUNT HUB CHANGE' };
+        const body = { revision: snapshot.revision, settings: { ...snapshot.settings, permissions, inviteDefaultUses: 2, inviteMaxUses: 4, inviteDefaultExpiryMinutes: 90, inviteMaxExpiryMinutes: 120, watchPartyUses: 3, libraryEmbedTemplateV1: template }, confirmation: 'CONFIRM ACCOUNT HUB CHANGE' };
         await request(path, { method: 'PUT', body });
         const saved = (await request(path)).data.data;
         assert.equal(saved.settings.permissions.users[guid(ordinary.id)].reset, false);
-        const { permissions: omitted, inviteDefaultUses, inviteMaxUses, inviteDefaultExpiryMinutes, inviteMaxExpiryMinutes, watchPartyUses, watchPartyExpiryMinutes, watchPartyGuests, ...legacySettings } = saved.settings;
+        const { permissions: omitted, inviteDefaultUses, inviteMaxUses, inviteDefaultExpiryMinutes, inviteMaxExpiryMinutes, watchPartyUses, watchPartyExpiryMinutes, watchPartyGuests, libraryEmbedTemplateV1, ...legacySettings } = saved.settings;
         await request(path, { method: 'PUT', body: { revision: saved.revision, settings: legacySettings } });
         const retained = (await request(path)).data.data;
         assert.equal(retained.settings.permissions.users[guid(ordinary.id)].link, false, 'Legacy settings omission must preserve permission denials');
         assert.equal(retained.settings.inviteMaxUses, 4); assert.equal(retained.settings.inviteDefaultUses, 2);
         assert.equal(retained.settings.watchPartyUses, 3, 'Legacy settings writes retain invitation limits');
+        assert.equal(retained.settings.libraryEmbedTemplateV1, template, 'Legacy settings writes retain the announcement embed');
         await request(path, { method: 'PUT', body, expected: 409 });
         for (const auth of [null, { token: member.accessToken }]) await request(path, { method: 'PUT', auth, body: { ...body, revision: retained.revision }, expected: [401, 403] });
         if (has('hub')) await request('AccountHub/api/v1/discord/link/confirm', { method: 'POST', auth: { token: member.accessToken }, body: { confirmation: 'LINK MY DISCORD ACCOUNT', userId: guid(ordinary.id), token: 'a'.repeat(43) }, expected: 403 });
         await request(path, { method: 'PUT', body: { revision: retained.revision, settings: snapshot.settings } });
         console.log('PASS installed Discord action policy/user editor data, durable defaults/overrides, legacy-client preservation, stale/anonymous/ordinary-write denial and native link-confirmation ceiling.');
+        console.log('PASS installed Discord embed validation, synthetic preview, native administrator/origin checks, and legacy settings preservation.');
     }
     await request('Auth/Keys?app=SuitePermissionChecks', { method: 'POST', expected: 204 });
     const key = (await request('Auth/Keys')).data.items.find(item => item.appName === 'SuitePermissionChecks'); assert(key?.accessToken);
     for (const [, path] of endpoints) {
         await request(path, { auth: { token: elevated.accessToken } });
         for (const auth of [null, { token: member.accessToken }, { token: key.accessToken }]) await request(path, { auth, expected: [401,403] });
+    }
+    if (has('notifications')) {
+        const path = 'Notifications/api/v1/audit/export', body = { before: 0, limit: 25, format: 'csv' };
+        for (const auth of [null, { token: member.accessToken }, { token: key.accessToken }]) await request(path, { method: 'POST', auth, body, expected: [401,403] });
+        await request(path, { method: 'POST', body, headers: { Origin: 'https://foreign.invalid' }, expected: 403 });
     }
     await policy(temporaryAdmin, { isAdministrator: false });
     for (const [, path] of endpoints) await request(path, { auth: { token: elevated.accessToken }, expected: [401,403] });
@@ -228,10 +403,10 @@ async function testPermissionSurfaces() {
 }
 async function testSharedDiagnostics(){
     if(!selected.length)return;
-    const endpoint='SuiteDiagnostics/api/v1/',sources={hub:'account-hub',discord:'discord-bridge',deletion:'deletion-queue',syncplay:'private-syncplay',notifications:'notifications',automatic:'automatic-deletion-requests'};
+    const endpoint='SuiteDiagnostics/api/v1/',sources={hub:'account-hub',discord:'discord-bridge',deletion:'deletion-queue',syncplay:'private-syncplay',notifications:'notifications'};
     const before=(await request(endpoint+'errors')).data.data;
     assert.deepEqual(before.plugins.map(plugin=>plugin.source).sort(),selected.map(plugin=>sources[plugin]).sort(),'One combination-independent diagnostics owner must discover every installed plugin');
-    const protectedPath={hub:'AccountHub/api/v1/workspace',discord:'DiscordBridge/admin/v1/settings',deletion:'DeletionQueue/admin/status',syncplay:'PrivateSyncPlay/admin/account-hub/v1/settings',notifications:'Notifications/api/v1/settings/notifications',automatic:'AutomaticDeletionRequests/admin'}[selected[0]];
+    const protectedPath={hub:'AccountHub/api/v1/workspace',discord:'DiscordBridge/admin/v1/settings',deletion:'DeletionQueue/admin/status',syncplay:'PrivateSyncPlay/admin/account-hub/v1/settings',notifications:'Notifications/api/v1/settings/notifications'}[selected[0]];
     const failure=await request(protectedPath,{auth:null,expected:[401,403]});const id=failure.headers.get('X-Suite-Error-Id');assert.match(id||'',/^[a-f0-9-]{36}$/i);
     const found=(await request(endpoint+'errors?id='+id)).data.data.items;assert.equal(found.length,1);assert.equal(found[0].source,sources[selected[0]]);assert.equal(found[0].id,id);assert.equal(found[0].isFailure,true);
     assert(!JSON.stringify(found).includes(admin.token),'Diagnostics must never capture native authentication material');
@@ -350,14 +525,13 @@ async function testLibraryAdditions() {
     // Other enabled acceptance flows may already own a separate library fixture.
     const libraries = nativeFolders.filter(folder => ['DisposableMovies', 'DisposableTV'].includes(folder.name)).map(folder => guid(folder.itemId)); assert.equal(libraries.length, 2);
     const password = 'Disposable-Library-Only-9714!';
-    const createUser = async (username, blocked = false) => {
+    const createUser = async username => {
         const user = (await nativeFixtureUser({ Name: username })).data;
         await request(`Users/${user.id}/Password`, { method: 'POST', body: { CurrentPw: '', NewPw: password, ResetPassword: false }, expected: 204 });
-        if (blocked) await request(`Users/${user.id}/Policy`, { method: 'POST', body: { ...user.policy, EnableAllFolders: false, EnabledFolders: [] }, expected: 204 });
         const login = (await request('Users/AuthenticateByName', { method: 'POST', auth: {}, body: { Username: username, Pw: password } })).data;
         return { id: user.id, token: login.accessToken, policy: user.policy };
     };
-    const ordinary = await createUser('library-ordinary'), blocked = await createUser('library-blocked', true);
+    const ordinary = await createUser('library-ordinary'), blocked = await createUser('library-blocked');
     let watchlisted, favourited;
     {
         // Seed native interest flags while capture is disabled, not in a race
@@ -369,17 +543,18 @@ async function testLibraryAdditions() {
         assert.equal(liked.data.likes, true); assert.equal(liked.data.isFavorite, false, 'Watchlist must not modify Favorites');
         const favorite = await request(`UserFavoriteItems/${series.id}`, { method: 'POST', auth: favourited });
         assert.equal(favorite.data.isFavorite, true); assert.notEqual(favorite.data.likes, true, 'Favorites must not modify the watchlist');
-        for (const [auth, category, importance] of [[watchlisted, 'watchlisted', 'high'], [favourited, 'favourite', 'silent']])
-            await request(notificationApi+'notifications/preferences', { method:'PUT', auth, body:[
-                { source:'notifications', type:'category.library.all', channel:'in-app', enabled:false },
+        for (const auth of [admin, ordinary, blocked]) await request(`UserFavoriteItems/${series.id}`, { method: 'POST', auth });
+        for (const [auth, category, importance] of [[watchlisted, 'watchlisted', 'low'], [favourited, 'favourite', 'silent'], [admin, 'favourite', 'low'], [ordinary, 'favourite', 'low'], [blocked, 'favourite', 'low']])
+            await request(notificationApi+'notifications/preferences/rule', { method:'PUT', auth, body:
                 { source:'notifications', type:'category.library.'+category, channel:'in-app', enabled:true, importance }
-            ] });
+            });
+        await request(`Users/${blocked.id}/Policy`, { method: 'POST', body: { ...blocked.policy, EnableAllFolders: false, EnabledFolders: [] }, expected: 204 });
         const ownerSettings = (await request(notificationApi+'settings/notifications/library')).data.data;
         assert.deepEqual(ownerSettings.libraries.map(folder=>folder.id).sort(),nativeFolders.map(folder=>guid(folder.itemId)).sort(),'Library selector IDs must use the same canonical format as saved scope');
         const current=ownerSettings.settings;
         await request(notificationApi+'settings/notifications/library', { method: 'PUT', body: { ...current, enabled: true, libraryIds:libraries } });
         assert.deepEqual((await request(notificationApi+'settings/notifications/library')).data.data.settings.libraryIds.sort(),libraries.slice().sort());
-        await request(notificationApi+'notifications/preferences', { method: 'PUT', auth: ordinary, body: [{ source: 'notifications', type: 'library.episode.added', channel: 'in-app', enabled: false }] });
+        await request(notificationApi+'notifications/preferences/rule', { method: 'PUT', auth: ordinary, body: { source: 'notifications', type: 'library.episode.added', channel: 'in-app', enabled: false } });
     }
     if (has('discord')) {
         const config = (await request('DiscordBridge/admin/v1/settings')).data.data;
@@ -399,17 +574,19 @@ async function testLibraryAdditions() {
     await wait(1100);
     liveStage = 'new-media-scan';
     video('movies/Future/Future (2026).mp4'); video('tv/Disposable Series/Season 01/Disposable Series S01E01.mp4');
-    if(notificationStudio)docker('exec',name,'/usr/lib/jellyfin-ffmpeg/ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=0x25496b:s=200x300:d=1','-vf','drawbox=x=20:y=30:w=160:h=180:color=0x80cbc4:t=fill,drawbox=x=20:y=230:w=110:h=12:color=white:t=fill','-frames:v','1','-threads','1','-y','/media/movies/Future/poster.png');
     await request('Library/Refresh', { method: 'POST', expected: 204 });
     await until(async () => (await mediaItems()).length === 4, 'new episode and movie scan');
-    if(notificationStudio)await until(async()=>(await mediaItems()).some(item=>item.name.includes('Future')&&item.imageTags?.primary),'native synthetic poster discovery');
+    const movie = (await mediaItems()).find(item => item.name === 'Future');
+    assert(movie, 'Synthetic new movie must be available');
+    // ItemAdded waits for the native scan to settle before freezing interests.
+    for (const auth of [admin, ordinary]) await request(`UserFavoriteItems/${movie.id}`, { method: 'POST', auth });
     {
         liveStage = 'inbox-permissions';
         await until(async () => (await inbox(admin)).length === 2, 'permission-aware episode/movie inbox notifications');
         assert.deepEqual((await inbox(admin)).map(row => row.event.type).sort(), ['library.episode.added', 'library.movie.added']);
         assert.equal((await inbox(ordinary)).length, 1, 'Episode-specific personal mute must not mute movies');
         assert.equal((await inbox(blocked)).length, 0, 'Inaccessible library metadata must not enter another user inbox');
-        for (const [auth, category, importance] of [[watchlisted, 'watchlisted', 'high'], [favourited, 'favourite', 'silent']]) {
+        for (const [auth, category, importance] of [[watchlisted, 'watchlisted', 'low'], [favourited, 'favourite', 'silent']]) {
             const rows = await inbox(auth); assert.equal(rows.length, 1, 'Interest-only preferences must exclude unrelated new movies');
             assert.equal(rows[0].event.type, 'library.episode.added'); assert.equal(rows[0].event.importance, importance);
             assert.equal(rows[0].event.metadata.libraryCategories, 'all,' + category, 'Only the recipient\'s own native interest belongs in the notice');
@@ -437,6 +614,10 @@ async function testLibraryAdditions() {
     liveStage = 'discord-queue-completion';
     if (has('discord')) await until(async () => { const health = (await request('DiscordBridge/admin/v1/settings')).data.data.libraryHealth; return health.retained === 2 && health.pending === (liveDiscord ? 0 : 2) && health.uncertainDiscord === 0; }, 'exactly one durable Discord announcement per new item');
     let liveAfter;
+    const announcementTitles = ['New episode available', 'New movie available'];
+    const matchesAnnouncement = (message, botId, title) =>
+        message.author.id === botId && message.embeds?.[0]?.title === title &&
+        /Disposable Series|Future/.test(message.embeds[0].description || '');
     if (liveDiscord) {
         liveStage = 'discord-message-verification';
         // Only inspect messages created during this test by this bot. Never print channel history.
@@ -448,20 +629,21 @@ async function testLibraryAdditions() {
         liveStage = 'card-history-visibility';
         await until(async () => {
             messages = await discordApi(`channels/${channelId}/messages?after=${liveAfter}&limit=100`);
-            return ['New episode available', 'New movie available'].every(title => messages.some(message => message.author.id === bot.id && message.content === title && message.embeds?.[0]?.title === title));
+            return announcementTitles.every(title => messages.some(message => matchesAnnouncement(message, bot.id, title)));
         }, 'Discord card history visibility', 20);
-        for (const title of ['New episode available', 'New movie available']) {
-            const matches = messages.filter(message => message.author.id === bot.id && message.content === title && message.embeds?.[0]?.title === title);
+        for (const title of announcementTitles) {
+            const matches = messages.filter(message => matchesAnnouncement(message, bot.id, title));
             liveStage = 'card-match-count';
             console.log('Sanitized card match count:', matches.length);
             assert.equal(matches.length, 1, 'Expected one real synthetic-media announcement per kind');
-            liveMessages.push(matches[0].id); assert.equal(matches[0].mention_everyone, false);
+            liveMessages.push(matches[0].id);
+            assert.equal(matches[0].content, '', 'The embed supplies the complete announcement');
+            assert.equal(matches[0].mention_everyone, false);
             const card = matches[0].embeds[0];
-            liveStage = 'card-media-description';
-            assert(/Disposable Series|Future/.test(card.description), 'Card must contain synthetic media metadata');
-            for (const key of ['author', 'footer', 'url', 'image', 'thumbnail']) { liveStage = 'card-prohibited-' + key; assert(!card[key], 'Shared card must not disclose identity, links or images'); }
-            liveStage = 'card-field-allowlist';
-            assert.deepEqual(card.fields.map(field => field.name), ['Content', 'Status']);
+            for (const key of ['author', 'footer', 'url', 'image', 'thumbnail']) { liveStage = 'card-prohibited-' + key; assert(!card[key], 'Text-only announcements must not disclose identity, links or images'); }
+            assert.equal(matches[0].attachments.length, 0, 'Artwork requires separate opt-in');
+            assert.equal(card.color, title.includes('episode') ? 0x5865F2 : 0x248046);
+            assert.equal(card.fields?.length || 0, 0);
             liveStage = 'card-user-mentions';
             assert.equal(matches[0].mentions.length, 0, 'No user mentions are allowed');
             liveStage = 'card-identity-exclusion';
@@ -488,16 +670,33 @@ async function testLibraryAdditions() {
         }
     }
     await request('Library/Refresh', { method: 'POST', expected: 204 }); await wait(10000);
-    if (has('hub')) assert.equal((await inbox(admin)).length, 2, 'Rescanning must not duplicate inbox notices');
+    assert.equal((await inbox(admin)).length, 2, 'Rescanning must not duplicate inbox notices');
     if (has('discord')) assert.equal((await request('DiscordBridge/admin/v1/settings')).data.data.libraryHealth.retained, 2, 'Hub plus Bridge must not duplicate announcement intake');
     if (liveDiscord) {
         const bot = await discordApi('users/@me');
         const messages = await discordApi(`channels/${channelId}/messages?after=${liveAfter}&limit=100`);
-        assert.equal(messages.filter(message => message.author.id === bot.id && /^(New episode available|New movie available)$/.test(message.content) && /Disposable Series|Future/.test(message.embeds?.[0]?.description || '')).length, 2, 'Rescan must not duplicate real Discord messages');
+        assert.equal(messages.filter(message => announcementTitles.some(title => matchesAnnouncement(message, bot.id, title))).length, 2, 'Rescan must not duplicate real Discord messages');
     }
-    console.log('PASS synthetic physical episode/movie additions, opt-in without backfill, native-library discovery, durable single Discord intake' + (has('hub') ? ', personal kind preferences, current library access, revocation and rescan deduplication.' : ' and standalone observer without Hub.'));
-    if (!liveDiscord) console.log('NOTE Discord external delivery not tested: no disposable bot credentials configured.');
+    console.log('PASS synthetic episode/movie additions: explicit interests, no backfill, native-library discovery, current access, permission revocation and rescan deduplication.' +
+        (has('discord') ? ' One durable Bridge intake per item.' : ' No Bridge installed.') +
+        (has('hub') ? '' : ' Standalone observer without Hub.'));
+    if (has('discord') && !liveDiscord) console.log('NOTE Discord external delivery not tested: no disposable bot credentials configured.');
 }
+async function invitationLinkNotice(inviteId, auth = admin, previousNotice = null) {
+    let notice;
+    await until(async () => {
+        const inbox = (await request('Notifications/api/v1/notifications', { auth })).data.data.notifications;
+        notice = inbox.find(row => row.event?.type === 'account.invite.link' && row.event.correlationId === inviteId &&
+            row.event.eventId !== previousNotice && row.event.commands?.some(command => command.id === 'reveal'));
+        return notice;
+    }, 'requester signup link notification', 90);
+    assert.equal(notice.event.link ?? null, null, 'A stored notice must not contain a signup link');
+    assert(!JSON.stringify(notice).includes('#token='));
+    return notice;
+}
+const viewInvitationLink = (notice, auth = admin, expected = 200, notificationId = notice.id) =>
+    request(`AccountHub/api/v1/self/invites/inbox/${notice.event.eventId}/view`, { method: 'POST', auth, expected, body: { notificationId } });
+
 async function testV1Flows(person) {
     const send = async (route, payload, stable) => {
         const revision = (await request('AccountHub/api/v1/workspace')).data.data.revision;
@@ -509,7 +708,14 @@ async function testV1Flows(person) {
     assert.equal(people.find(user=>guid(user.id)===guid(person.id)).discordLinked,false);
     await request('AccountHub/api/v1/commands/user.discord.unlink',{method:'POST',body:{commandId:randomUUID(),revision:(await request('AccountHub/api/v1/workspace')).data.data.revision,confirmation:'CONFIRM ACCOUNT HUB CHANGE',payload:{userId:person.id}}});
     const copiedGroupId=randomUUID();
-    await send('group.copy-user',{id:copiedGroupId,sourceUserId:person.id,name:'Copied native access'});
+    const copyPayload = { id: copiedGroupId, sourceUserId: guid(person.id).replaceAll('-', ''), name: 'Copied native access' };
+    const copyRevision = (await request('AccountHub/api/v1/workspace')).data.data.revision;
+    await request('AccountHub/api/v1/group-policy/commands/group.copy-user', { method: 'POST', expected: 400, body: {
+        commandId: randomUUID(), revision: copyRevision, confirmation: 'CONFIRM ACCOUNT HUB CHANGE',
+        payload: { ...copyPayload, sourceUserId: 'invalid-native-id' }
+    } });
+    assert.equal((await request('AccountHub/api/v1/workspace')).data.data.revision, copyRevision, 'Invalid copy input must not claim a command');
+    await send('group.copy-user', copyPayload);
     await request('AccountHub/api/v1/invite-defaults',{auth:null,expected:[401,403]});
     let defaultsRevision=(await request('AccountHub/api/v1/workspace')).data.data.revision;
     await request('AccountHub/api/v1/invite-defaults',{method:'POST',body:{commandId:randomUUID(),revision:defaultsRevision,confirmation:'CONFIRM ACCOUNT HUB CHANGE',settings:{defaultGroupId:copiedGroupId,discordCreationEnabled:false,allowedCreators:[person.id],discordExpiryMinutes:60,dailyLimit:5}}});
@@ -523,7 +729,8 @@ async function testV1Flows(person) {
     const defaultDetail=(await request('AccountHub/api/v1/invites/'+defaultInvite.id)).data.data;
     assert.equal(guid(defaultDetail.groupId),guid(copiedGroupId));assert.equal(defaultDetail.status,'pending_approval','Selecting a default template must not bypass approval');
     console.log('PASS native permission-template copying, persisted default invite template and administrator-only Discord invitation delegation settings.');
-    const saved = await send('group.save', { id: groupId, groupRevision: 0, name: 'V1 disposable group', description: 'Generated fixture only', managedFields: { EnableMediaPlayback: true, EnableContentDownloading: false, MaxActiveSessions: 3 } });
+    const ratingBeforeGroup = (await request(`Users/${person.id}`)).data.policy;
+    const saved = await send('group.save', { id: groupId, groupRevision: 0, name: 'V1 disposable group', description: 'Generated fixture only', managedFields: { EnableMediaPlayback: true, EnableContentDownloading: false, MaxActiveSessions: 3, MaxParentalRating: 17, MaxParentalSubRating: 2 } });
     const groupRevision = saved.reply.data.data.revision;
     await send('assign', { userId: guid(person.id), assignmentRevision: 0, groupId, groupRevision, overrides: {} });
     let preview = (await request('AccountHub/api/v1/group-policy/preview', { method: 'POST', body: { targets: [{ userId: guid(person.id), revision: 0 }], mode: 'apply' } })).data.data;
@@ -531,6 +738,8 @@ async function testV1Flows(person) {
     const applied = await send('apply', { targets });
     await send('apply', null, applied.body);
     assert.equal((await request(`Users/${person.id}`)).data.policy.maxActiveSessions, 3);
+    const groupAppliedPolicy = (await request(`Users/${person.id}`)).data.policy;
+    assert.equal(groupAppliedPolicy.maxParentalRating, 17); assert.equal(groupAppliedPolicy.maxParentalSubRating, 2);
     let native = (await request(`Users/${person.id}`)).data;
     await request(`Users/${person.id}/Policy`, { method: 'POST', body: { ...native.policy, maxActiveSessions: 7 }, expected: 204 });
     const drift = (await request(`AccountHub/api/v1/group-policy/users/${guid(person.id)}/drift`)).data.data;
@@ -539,14 +748,25 @@ async function testV1Flows(person) {
     preview = (await request('AccountHub/api/v1/group-policy/preview', { method: 'POST', body: { targets, mode: 'reset' } })).data.data;
     await send('reset', { targets: preview.map(view => ({ userId: view.userId, revision: view.revision, groupRevision: view.groupRevision })) });
     assert.equal((await request(`AccountHub/api/v1/group-policy/users/${guid(person.id)}/drift`)).data.data.groupId, null);
+    const groupResetPolicy = (await request(`Users/${person.id}`)).data.policy;
+    assert.equal(groupResetPolicy.maxParentalRating, ratingBeforeGroup.maxParentalRating);
+    assert.equal(groupResetPolicy.maxParentalSubRating, ratingBeforeGroup.maxParentalSubRating);
     const revision = (await request('AccountHub/api/v1/workspace')).data.data.revision;
     const created = (await request('AccountHub/api/v1/invites', { method: 'POST', body: { commandId: randomUUID(), revision, confirmation: 'CONFIRM ACCOUNT HUB CHANGE', expiresInMinutes: 30, maxUses: 1, groupId, note: 'Disposable v1 onboarding' } })).data.data;
     const approval = { commandId: randomUUID(), revision: (await request('AccountHub/api/v1/workspace')).data.data.revision, confirmation: 'CONFIRM ACCOUNT HUB CHANGE' };
     const issued = (await request(`AccountHub/api/v1/invites/${created.id}/approve`, { method: 'POST', body: approval })).data.data;
-    const token = new URL(issued.oneTimeLink, base).hash.slice('#token='.length);
-    assert(/^[A-Za-z0-9_-]{43}$/.test(token), 'Approval must disclose one valid credential once');
+    assert.equal(issued.oneTimeLink, null, 'Approval must never disclose the credential');
+    assert.equal(issued.result.linkInNotifications, true);
     const repeated = (await request(`AccountHub/api/v1/invites/${created.id}/approve`, { method: 'POST', body: approval })).data.data;
     assert(!repeated.oneTimeLink, 'Completed approval retries must never disclose credentials again');
+    if (!has('notifications')) {
+        console.log('BLOCKED installed v1 invitation redemption and mixed native/Hub races: requester link delivery requires Notifications.');
+        return;
+    }
+    const notice = await invitationLinkNotice(created.id);
+    const token = new URL((await viewInvitationLink(notice)).data.data.oneTimeLink, base).hash.slice('#token='.length);
+    assert(/^[A-Za-z0-9_-]{43}$/.test(token), 'The requester can view one valid link from Notifications');
+    await viewInvitationLink(notice, admin, 404);
     const claimId = randomUUID(), username = 'v1-invited-' + randomUUID().slice(0, 8), password = 'Disposable-V1-Only-9714!';
     const redeemed = await request('AccountHub/public/v1/invites/redeem', { method: 'POST', auth: null, body: { token, claimId, username, password } });
     assert.equal(redeemed.data.data.status, 'completed', 'Native invite saga must finish, not return fake success');
@@ -556,6 +776,7 @@ async function testV1Flows(person) {
     assert(login.accessToken, 'Redeeming user must be able to sign in with only their chosen password');
     assert(!login.user.policy.isAdministrator && !login.user.policy.isDisabled && login.user.policy.isHidden, 'New accounts must be enabled non-admins hidden from public login tiles');
     assert.equal(login.user.policy.maxActiveSessions, 3);
+    assert.equal(login.user.policy.maxParentalRating, 17); assert.equal(login.user.policy.maxParentalSubRating, 2);
     assert(!(await request('Users/Public', { auth: null })).data.some(user => user.name === username), 'Invite onboarding must not publish the new username');
     assert.equal((await request(`AccountHub/api/v1/group-policy/users/${guid(login.user.id)}/drift`)).data.data.groupId, groupId);
     const detail = await request(`AccountHub/api/v1/invites/${created.id}`);
@@ -570,15 +791,40 @@ async function testV1Flows(person) {
         const createBody = { commandId: randomUUID(), revision: (await request('AccountHub/api/v1/workspace')).data.data.revision, confirmation: 'CONFIRM ACCOUNT HUB CHANGE', expiresInMinutes: 30, maxUses: 3, groupId };
         const concurrentInvite = (await request('AccountHub/api/v1/invites', { method: 'POST', body: createBody })).data.data;
         const approved = (await request(`AccountHub/api/v1/invites/${concurrentInvite.id}/approve`, { method: 'POST', body: { commandId: randomUUID(), revision: (await request('AccountHub/api/v1/workspace')).data.data.revision, confirmation: 'CONFIRM ACCOUNT HUB CHANGE' } })).data.data;
-        const concurrentToken = new URL(approved.oneTimeLink, base).hash.slice('#token='.length);
-        for (let i = 0; i < 3; i++) {
-            const suffix = randomUUID().slice(0, 8);
-            await Promise.all([
-                request('Users/New', { method: 'POST', body: { Name: 'native-race-' + suffix }, expected: 409 }),
-                request('AccountHub/public/v1/invites/redeem', { method: 'POST', auth: null, body: { token: concurrentToken, claimId: randomUUID(), username: 'invite-race-' + suffix, password } })
-            ]);
+        assert.equal(approved.oneTimeLink, null);
+        const concurrentNotice = await invitationLinkNotice(concurrentInvite.id);
+        const concurrentToken = new URL((await viewInvitationLink(concurrentNotice)).data.data.oneTimeLink, base).hash.slice('#token='.length);
+        const suffix = randomUUID().slice(0, 8);
+        const native = (username, options = {}) => request('Users/New', { method: 'POST', body: { Name: username, Password: password }, ...options });
+        const invite = (username, expected = 200) => request('AccountHub/public/v1/invites/redeem', { method: 'POST', auth: null, body: { token: concurrentToken, claimId: randomUUID(), username, password }, expected });
+        const races = testResults();
+        await races.run('native route retains authorization and the old override is gone', async () => {
+            await native('unadmitted-' + suffix, { auth: null, expected: [401, 403] });
+            await request('AccountHub/api/v1/user-creation/native-override', { method: 'POST', body: {}, expected: 404 });
+            await request('UserManager/api/admin/users', { method: 'POST', body: {}, expected: 404 });
+        });
+        await races.run('different names through both admission paths', async () => {
+            const names = ['native-one-', 'native-two-', 'invite-one-', 'invite-two-'].map(p => p + suffix);
+            const results = await Promise.all([native(names[0]), native(names[1]), invite(names[2]), invite(names[3])]);
+            assert.equal(results[0].data.name, names[0]); assert.equal(results[1].data.name, names[1]);
+            const users = (await request('Users')).data.filter(u => names.includes(u.name));
+            assert.equal(new Set(users.map(u => u.id)).size, names.length);
+            assert(users.filter(u => u.name.startsWith('invite-')).every(u => u.policy.isHidden && !u.policy.isAdministrator));
+        });
+        for (const withInvite of [false, true]) {
+            await races.run(withInvite ? 'same name across native and Hub' : 'same name across native requests', async () => {
+                const username = (withInvite ? 'mixed-same-' : 'native-same-') + suffix;
+                const replies = await Promise.all([
+                    native(username, { expected: null }),
+                    withInvite ? invite(username.toUpperCase(), null) : native(username.toUpperCase(), { expected: null })
+                ]);
+                assert.equal(replies.filter(r => r.status === 200).length, 1, 'Exactly one same-name create must succeed');
+                assert(replies.some(r => [400, 409].includes(r.status)), 'Duplicate must return a conflict or validation error');
+                assert.equal((await request('Users')).data.filter(u => u.name.toLowerCase() === username).length, 1);
+            });
         }
-        console.log('PASS native HTTP creation is blocked during concurrent Hub onboarding; native ID uniqueness is checked offline after restart.');
+        races.finish();
+        console.log('PASS concurrent distinct and same-name native/native and native/Hub creation; internal ID uniqueness is checked after restart.');
     }
     console.log('PASS installed v1 groups/assignment, explicit apply/retry, native drift/reset, approval-only invite issuance, one-time readback, native password saga, hidden non-admin creation, primary group and slot deduplication.');
 }
@@ -592,7 +838,7 @@ try {
     await writeFile(join(root, 'targets.json'), await readFile(process.env.SUITE_TEST_TARGETS));
     await mkdir(join(root, 'config', 'config'), { recursive: true }); await mkdir(join(root, 'cache')); if (libraryFixture) await mkdir(join(root, 'media'));
     const manifest = JSON.parse(await readFile(join(packages, 'manifest.json'), 'utf8'));
-    assert(Array.isArray(manifest) && manifest.length >= 1 && manifest.length <= 6, 'Expected selected-plugin or aggregate package catalog');
+    assert(Array.isArray(manifest) && manifest.length >= 1 && manifest.length <= Object.keys(pluginNames).length, 'Expected selected-plugin or aggregate package catalog');
     assert.equal(new Set(manifest.map(plugin=>plugin.name)).size,manifest.length,'Duplicate plugin package');
     assert(manifest.every(plugin=>Object.values(pluginNames).includes(plugin.name)),'Unknown plugin package');
     for(const key of selected)assert(manifest.some(plugin=>plugin.name===pluginNames[key]),'Selected plugin package missing: '+key);
@@ -601,6 +847,7 @@ try {
     for (const plugin of manifest.filter(item => selected.some(key => pluginNames[key] === item.name))) {
         assert.equal(plugin.versions[0].targetAbi, target.abi, 'Package must be built against this run\'s latest Jellyfin SDK');
         const zip = join(packages, new URL(plugin.versions[0].sourceUrl).pathname.split('/').at(-1));
+        await verifyFixturePackage(zip,plugin.versions[0].checksum);
         const destination = join(root, 'config', 'plugins', plugin.name + '_' + plugin.versions[0].version);
         run(process.env.PWSH || 'pwsh', ['-NoProfile', '-CommandWithArgs', '[IO.Compression.ZipFile]::ExtractToDirectory($args[0],$args[1])', zip, destination]);
     }
@@ -645,7 +892,10 @@ try {
         assert.equal(active, wanted, `${plugin.name} installed state must match selection`);
     }
     const scheduled = (await request('ScheduledTasks')).data;
-    for (const [plugin, key] of [['automatic', 'AutomaticDeletionRequests.RuleMaintenance'], ['deletion', 'DeletionQueue.RemovalMaintenance'], ['deletion', 'DeletionQueue.OverlayGeneration']]) {
+    assert(!installed.some(p => p.id.replaceAll('-', '').toLowerCase() === 'a6429fb2c67c459db6a7579c4a05dace'), 'Consolidated fixtures must not install the retired automation runtime');
+    assert(!scheduled.some(t => t.key === 'AutomaticDeletionRequests.RuleMaintenance'), 'The retired automation task must not run beside consolidated request maintenance');
+    for (const [plugin, key] of [['deletion', 'DeletionQueue.RemovalMaintenance'], ['deletion', 'DeletionQueue.OverlayGeneration']]) {
+        assert.equal(scheduled.filter(t => t.key === key).length, has(plugin) ? 1 : 0, 'Exactly one runtime owner for ' + key);
         const task = scheduled.find(t => t.key === key);
         assert.equal(!!task, has(plugin), 'Native scheduled task discovery: ' + key);
         if (!task) continue;
@@ -674,9 +924,12 @@ try {
         const worker=(await request(endpoint+'notifications/push/sw.js',{auth:null})).text;assert(worker.includes('showNotification'),'Narrow push worker must be public without exposing any session');
         await request(endpoint+'notifications/push',{auth:null,expected:[401,403]});
         let push=(await request(endpoint+'settings/notifications/push')).data.data;assert.equal(push.enabled,false,'Web Push must default off');assert(!('privateKey'in push));
-        await request(endpoint+'settings/notifications/push',{method:'PUT',body:{revision:push.revision,enabled:true}});
-        const enabledPush=(await request(endpoint+'notifications/push')).data.data;assert(enabledPush.enabled&&enabledPush.publicKey.length===87);assert(!('privateKey'in enabledPush));
-        push=(await request(endpoint+'settings/notifications/push')).data.data;await request(endpoint+'settings/notifications/push',{method:'PUT',body:{revision:push.revision,enabled:false}});
+        const defaultConsent='Would you like to allow us to send you push notifications? You can turn this off at any time';assert.equal(push.consentMessage,defaultConsent);
+        for(const consentMessage of ['', 'x'.repeat(1001),'line\nbreak'])await request(endpoint+'settings/notifications/push',{method:'PUT',body:{revision:push.revision,enabled:true,consentMessage},expected:400});
+        assert.equal((await request(endpoint+'settings/notifications/push')).data.data.revision,push.revision,'Invalid consent must not advance the configuration');
+        await request(endpoint+'settings/notifications/push',{method:'PUT',body:{revision:push.revision,enabled:true,consentMessage:'Disposable custom consent?'}});
+        const enabledPush=(await request(endpoint+'notifications/push')).data.data;assert(enabledPush.enabled&&enabledPush.publicKey.length===87);assert.equal(enabledPush.consentMessage,'Disposable custom consent?');assert(!('privateKey'in enabledPush));
+        push=(await request(endpoint+'settings/notifications/push')).data.data;await request(endpoint+'settings/notifications/push',{method:'PUT',body:{revision:push.revision,enabled:false,consentMessage:defaultConsent}});
         const ticket=(await request(endpoint+'notifications/live-ticket',{method:'POST'})).data.data.ticket;assert(/^[A-F0-9]{64}$/.test(ticket));
         const handshake=()=>new Promise((resolve,reject)=>{
             const address=new URL(endpoint+'notifications/live',base+'/');
@@ -686,7 +939,7 @@ try {
             req.on('response',response=>{response.resume();resolve(response.statusCode);});req.end();
         });
         assert.equal(await handshake(),101,'Native installed socket must accept a valid grant without a URL token');assert.equal(await handshake(),401,'Native socket grant must not be replayable');
-        console.log('PASS installed Web Push defaults/contact/enable/disable/authentication, anonymous scoped worker and native single-use live handshake');
+        console.log('PASS installed Web Push defaults/custom consent validation/contact/enable/disable/authentication, anonymous scoped worker and native single-use live handshake');
         const before=(await request(endpoint+'notifications/unread-count')).data.data.count;
         await request(endpoint+'settings/notifications/test',{method:'POST'});
         const inbox=(await request(endpoint+'notifications')).data.data.notifications;
@@ -727,20 +980,44 @@ try {
         const personalUser = (await nativeFixtureUser({ Name: 'notification-preferences-user' })).data;
         const personalLogin = (await request('Users/AuthenticateByName', { method:'POST', auth:{}, body:{ Username:personalUser.name, Pw:'' } })).data;
         const personal = { token: personalLogin.accessToken };
+        await request(endpoint+'audit', { auth:personal, expected:[401,403] });
+        const audit = (await request(endpoint+'audit?limit=1')).data.data;
+        assert.equal(audit.page.scope, 'notifications-local'); assert.equal(audit.hubForwardingConfigured, has('hub'));
+        assert.equal(audit.page.items.length, 1, 'Settings operations must remain available in local audit history');
+        for (const format of ['json','csv']) {
+            const exported = (await request(endpoint+'audit/export', { method:'POST', body:{before:0,limit:1,format} })).data.data;
+            assert.equal(exported.scope, 'notifications-local'); assert.equal(exported.format, format); assert(exported.content.length > 0);
+        }
+        await request(endpoint+'audit/export', { method:'POST', body:{limit:101,format:'json'}, expected:400 });
+        const auditAsset = (await request('Notifications/assets/audit.js', { auth:null })).text; assert(auditAsset.includes('NotificationsAudit'));
+        console.log('PASS installed local-only Notifications audit paging, JSON/CSV export, bounded input and ordinary-user denial');
         const adminPreferences = (await request(endpoint+'notifications/preferences')).data.data.preferences;
         const personalCatalog = (await request(endpoint+'notifications/categories', { auth: personal })).data.data;
         assert.equal(personalCatalog.isAdministrator, false);
+        const notificationCategories = personalCatalog.catalogs.find(c=>c.source==='notifications');
+        const requestedCategory=notificationCategories.preferenceCategories.find(c=>c.type==='category.library.requested');
+        assert.deepEqual(requestedCategory.disabledBy,[]);
+        assert.equal(requestedCategory.parentType,'category.library.*');
+        assert(!notificationCategories.preferenceCategories.some(c=>c.type==='category.library.all'));
+        assert.equal(notificationCategories.types.filter(c=>c.type==='library.movie.added').length,1);
+        const groupPath=endpoint+'notifications/grouping/category';
+        await request(groupPath,{method:'PUT',auth:null,body:{source:'notifications',type:'library.movie.added',enabled:false},expected:[401,403]});
+        await request(groupPath,{method:'PUT',auth:personal,body:{source:'notifications',type:'library.movie.added',enabled:false}});
+        const personalGroup=(await request(endpoint+'notifications/categories',{auth:personal})).data.data.catalogs.find(c=>c.source==='notifications').types.find(c=>c.type==='library.movie.added').grouping;
+        assert.equal(personalGroup.enabled,false);
+        assert.equal((await request(endpoint+'notifications/categories')).data.data.catalogs.find(c=>c.source==='notifications').types.find(c=>c.type==='library.movie.added').grouping.enabled,true);
+        await request(groupPath,{method:'PUT',auth:personal,body:{source:'notifications',type:'missing.type',enabled:true},expected:404});
         if (has('deletion')) assert(!personalCatalog.catalogs.find(c => c.source === 'deletion-queue')?.types.some(t => t.type === 'proposal.approval_required' || t.type === 'alert.removal_uncertain'), 'Personal category discovery must omit administrative types');
         for (const type of ['category.library.watchlisted', 'category.library.favourite', 'test.personal'])
-            await request(endpoint+'notifications/preferences/rule', { method:'PUT', auth:personal, body:{ source:'account-hub', type, channel:'in-app', enabled:true, importance:'high' } });
+            await request(endpoint+'notifications/preferences/rule', { method:'PUT', auth:personal, body:{ source:'account-hub', type, channel:'in-app', enabled:true, importance:'low' } });
         const personalRules=(await request(endpoint+'notifications/preferences', { auth:personal })).data.data.preferences;
         assert.equal(personalRules.length, 5); // Three saved rules plus two legacy library-owner aliases.
-        assert(personalRules.some(rule=>rule.source==='notifications'&&rule.type==='category.library.watchlisted'&&rule.importance==='high'));
+        assert(personalRules.some(rule=>rule.source==='notifications'&&rule.type==='category.library.watchlisted'&&rule.importance==='low'));
         assert.deepEqual((await request(endpoint+'notifications/preferences')).data.data.preferences, adminPreferences, 'Personal changes must not edit administrator preferences');
         await request(endpoint+'settings/notifications/types', { auth:personal, expected:[401,403] });
         const personalEvent = { ...publication.payload, eventId:randomUUID(), type:'test.personal', audience:[guid(personalUser.id)] };
         await request(endpoint+'producer/notifications', { method:'POST', auth:null, headers:{ Authorization:'Bearer '+credential.token }, body:{ ...publication, requestId:randomUUID(), payload:personalEvent } });
-        assert.equal((await request(endpoint+'notifications', { auth:personal })).data.data.notifications.find(row => row.event.eventId === personalEvent.eventId)?.event.importance, 'high');
+        assert.equal((await request(endpoint+'notifications', { auth:personal })).data.data.notifications.find(row => row.event.eventId === personalEvent.eventId)?.event.importance, 'low');
         assert(!(await request(endpoint+'notifications')).data.data.notifications.some(row => row.event.eventId === personalEvent.eventId), 'A personal notification must not enter another inbox');
         await request('Users/'+personalUser.id, { method:'DELETE', expected:204 });
         console.log('PASS installed per-plugin/category importance, retained Blocked inbox and retroactive visibility without external replay');
@@ -751,18 +1028,47 @@ try {
         console.log('PASS standalone notification inbox, native authorization, read state and exclusive Web ownership');
     }
     if (has('automatic')) {
-        await request('AutomaticDeletionRequests/admin', { auth: null, expected: [401,403] });
-        const rules = (await request('AutomaticDeletionRequests/admin')).data;
+        const queueWeb = 'plugins/deletion-queue/src/Jellyfin.Plugin.DeletionQueue/Web/';
+        const rulesWeb = 'plugins/automatic-deletion-requests/src/Jellyfin.Plugin.AutomaticDeletionRequests/Web/';
+        const assets = {
+            DeletionQueueAdmin: queueWeb + 'admin.html',
+            'DeletionQueueAdmin.js': queueWeb + 'admin.js',
+            'DeletionQueueWorkspace.js': queueWeb + 'workspace.js',
+            'DeletionQueueArrConnections.js': queueWeb + 'arr-connections.js',
+            'DeletionQueueWorkflows.js': queueWeb + 'workflows.js',
+            'DeletionQueueRules.js': queueWeb + 'rules.js',
+            'DeletionQueueRulesEngine.js': rulesWeb + 'admin.js',
+            'DeletionQueueRulesCircuit.js': rulesWeb + 'circuit.js',
+            'DeletionQueueRulesRouting.js': rulesWeb + 'routing.js',
+            'DeletionQueueTimeline.js': queueWeb + 'timeline.js',
+            'DeletionQueuePresentation.js': queueWeb + 'presentation.js',
+            'DeletionQueueOverlayEditor.js': queueWeb + 'overlay-editor.js',
+            'DeletionQueueAdminUI.js': 'shared/Web/admin-ui.js'
+        };
+        const assetResults = testResults();
+        for (const [name, path] of Object.entries(assets)) await assetResults.run(name, async () => {
+            const shipped = (await request('web/configurationpage?name=' + encodeURIComponent(name))).text;
+            assert.equal(shipped, await readFile(path, 'utf8'), 'Installed consolidated asset must match the tested source: ' + name);
+        });
+        await assetResults.run('workspace stylesheet', async () => {
+            const css = (await request('DeletionQueue/assets/admin.css', { auth: null })).text;
+            assert.equal(css, await readFile(queueWeb + 'admin.css', 'utf8'), 'Installed consolidated workspace stylesheet must match the tested source');
+        });
+        assetResults.finish();
+        await request('AutomaticDeletionRequests/admin', { expected: 404 });
+        await request('DeletionQueue/admin/rules', { auth: null, expected: [401,403] });
+        const rules = (await request('DeletionQueue/admin/rules')).data;
         assert.equal(rules.configuration.enabled, false, 'Automation must be disabled by default');
         assert.equal(rules.queueAvailable, has('deletion'));
         const user = (await nativeFixtureUser({ Name: 'automation-nonadmin' })).data;
         const ordinary = (await request('Users/AuthenticateByName', { method: 'POST', auth: {}, body: { Username: user.name, Pw: '' } })).data;
-        await request('AutomaticDeletionRequests/admin', { auth: { token: ordinary.accessToken }, expected: [401,403] });
+        await request('DeletionQueue/admin/rules', { auth: { token: ordinary.accessToken }, expected: [401,403] });
         if (has('deletion')) await request('DeletionQueue/admin/presentation', { auth: { token: ordinary.accessToken }, expected: [401,403] });
         if (has('deletion')) await request('DeletionQueue/admin/seerr/test', { method: 'POST', body: {}, auth: { token: ordinary.accessToken }, expected: [401,403] });
-        await request('AutomaticDeletionRequests/admin', { method: 'PUT', body: { configuration: rules.configuration, confirmAutomation: false }, headers: { Origin: 'https://attacker.invalid' }, expected: 403 });
+        await request('DeletionQueue/admin/rules', { method: 'PUT', body: { configuration: rules.configuration, confirmAutomation: false }, headers: { Origin: 'https://attacker.invalid' }, expected: 403 });
+        await testConsolidatedWorkflowContracts({ token: ordinary.accessToken });
         await request('Users/' + user.id, { method: 'DELETE', expected: 204 });
-        console.log('PASS installed automatic rules: disabled by default, dependency discovery and native administrator authorization');
+        console.log('PASS installed consolidated rules: one runtime/task owner, exact-source embedded assets, disabled defaults, dependency discovery and native administrator authorization');
     }
     if (has('deletion')) {
         await request('DeletionQueue/admin/presentation', { auth: null, expected: [401,403] });
@@ -817,6 +1123,25 @@ try {
     await request('AccountHub/api/v1/security/jellyfin-security', { method: 'POST', auth: null, body: {}, expected: [400, 401] });
     const html = await request('web/index.html', { auth: null }); assert(html.text.includes(has('notifications')?'data-notifications-bootstrap':'data-account-hub-bootstrap'), 'Hosted web must include bounded bell bootstrap');
     const reset = await request('AccountHub/reset', { auth: null }); assert(reset.text.includes('/suite/AccountHub/'), 'Public shell must preserve BaseUrl'); assert.equal(reset.headers.get('referrer-policy'), 'no-referrer');
+    for (const route of ['public/v1/resets/lookup','public/v1/resets/session','public/v1/resets/complete','api/v1/discord/link/lookup','api/v1/discord/link/confirm']) {
+        for (const body of [{token:null},{token:1},[],{}]) {
+            const rejected = await request('AccountHub/'+route,{method:'POST',auth:route.endsWith('resets/lookup')?null:admin,body,expected:400});
+            assert.equal(rejected.data.ok,false);assert.equal(rejected.data.error.code,'invalid_request');assert.equal(rejected.data.error.retryable,false);
+        }
+    }
+    await request('AccountHub/public/v1/resets/complete',{method:'POST',body:{token:'a'.repeat(43),password:null},expected:400});
+    await request('AccountHub/api/v1/discord/link/confirm',{method:'POST',body:{token:'a'.repeat(43),confirmation:{},userId:login.data.user.id},expected:400});
+    await request('AccountHub/public/v1/resets/lookup',{method:'POST',auth:null,raw:'{"token":"'+ 'a'.repeat(43)+'","token":"'+ 'b'.repeat(43)+'"}',expected:400});
+    console.log('PASS installed malformed recovery/link input contracts: null/wrong-kind/missing/duplicate fields return safe 400 without password or link effects.');
+    if (!option('security')) {
+        for (const risk of ['Destructive','Configuration','Operational','Audit']) {
+            const verification = await request('AccountHub/api/v1/security/verification?risk=' + risk);
+            assert.equal(verification.data.data.required, false, 'Absent Security must not request a verification code');
+            assert.match(verification.headers.get('cache-control'), /no-store/);
+        }
+        await request('AccountHub/api/v1/security/verification?risk=Destructive', { auth: null, expected: 401 });
+        console.log('PASS installed account-scoped verification hint: absent Security requires no code, no-store response and anonymous denial.');
+    }
     const key = randomUUID(), command = { commandId: key, revision: workspace.data.data.revision, confirmation: 'CONFIRM ACCOUNT HUB CHANGE', payload: { name: 'Disposable', managedFields: { EnableMediaPlayback: true, EnableContentDownloading: false } } };
     const created = await request('AccountHub/api/v1/commands/group.save', { method: 'POST', body: command }); assert.equal(created.data.data.status, 'saved');
     const retry = await request('AccountHub/api/v1/commands/group.save', { method: 'POST', body: command }); assert.deepEqual(retry.data, created.data, 'Completed retry must not replay the effect');
@@ -833,8 +1158,9 @@ try {
     await request('Auth/Keys?app=DisposableSuiteTest', { method: 'POST', expected: 204 });
     const apiKey = (await request('Auth/Keys')).data.items.find(item => item.appName === 'DisposableSuiteTest'); assert(apiKey?.accessToken);
     await request('AccountHub/api/v1/workspace', { auth: { token: apiKey.accessToken }, expected: 403 });
+    const policyBeforeApply = (await request(`Users/${person.id}`)).data.policy;
     const revision = (await request('AccountHub/api/v1/workspace')).data.data.revision;
-    const changed = await request('AccountHub/api/v1/commands/policy.apply', { method: 'POST', body: { commandId: randomUUID(), revision, confirmation: 'CONFIRM ACCOUNT HUB CHANGE', payload: { userIds: [person.id, login.data.user.id], managedFields: { EnableContentDownloading: false, MaxActiveSessions: 3 } } } });
+    const changed = await request('AccountHub/api/v1/commands/policy.apply', { method: 'POST', body: { commandId: randomUUID(), revision, confirmation: 'CONFIRM ACCOUNT HUB CHANGE', payload: { userIds: [person.id, login.data.user.id], managedFields: { EnableContentDownloading: false, MaxActiveSessions: 3, MaxParentalRating: 1500, MaxParentalSubRating: 3 } } } });
     assert(changed.data.data.outcomes.some(item => item.status === 'administrator_skipped'));
     const applied = changed.data.data.outcomes.find(item => item.status === 'applied');
     assert(applied, 'Policy apply failed: ' + JSON.stringify(changed.data.data.outcomes.map(({ status, code }) => ({ status, code }))));
@@ -844,9 +1170,14 @@ try {
     assert(reviewedSnapshot, 'Rollback history must expose the stored snapshot ID used by the command');
     assert.notEqual(reviewedSnapshot.eventId, reviewedSnapshot.snapshotId);
     assert.equal((await request(`Users/${person.id}`)).data.policy.maxActiveSessions, 3);
+    const pairedPolicy = (await request(`Users/${person.id}`)).data.policy;
+    assert.equal(pairedPolicy.maxParentalRating, 1500); assert.equal(pairedPolicy.maxParentalSubRating, 3);
     const nextRevision = (await request('AccountHub/api/v1/workspace')).data.data.revision;
     await request('AccountHub/api/v1/commands/policy.rollback', { method: 'POST', body: { commandId: randomUUID(), revision: nextRevision, confirmation: 'CONFIRM ACCOUNT HUB CHANGE', payload: { userIds: [guid(person.id)], snapshotId: reviewedSnapshot.snapshotId } } });
     assert.notEqual((await request(`Users/${person.id}`)).data.policy.maxActiveSessions, 3);
+    const rolledBackPolicy = (await request(`Users/${person.id}`)).data.policy;
+    assert.equal(rolledBackPolicy.maxParentalRating, policyBeforeApply.maxParentalRating);
+    assert.equal(rolledBackPolicy.maxParentalSubRating, policyBeforeApply.maxParentalSubRating);
     console.log('PASS non-admin/API-key rejection, managed-policy apply, administrator exclusion, durable snapshot and managed-only rollback.');
     if (!liveDiscord) {
         const currentWorkspace = async () => (await request('AccountHub/api/v1/workspace')).data.data;
@@ -874,11 +1205,21 @@ try {
         for (const format of ['csv', 'json']) {
             const exported = (await request('AccountHub/api/v1/audit/export', { method: 'POST', body: { format } })).data.data;
             if (format === 'json') assert(Array.isArray(JSON.parse(exported.content))); else assert(exported.content.startsWith('sequence,event,hash\r\n'));
+            assert.equal(exported.format, format); assert.equal(exported.contentBytes, Buffer.byteLength(exported.content));
+            assert(exported.contentBytes <= 1024 * 1024); assert(exported.rowCount > 0 && exported.rowCount <= 10000);
+            assert.equal(typeof exported.hasMore, 'boolean'); assert.equal(exported.hasMore, exported.nextBefore !== null);
         }
+        const exportHistory = async () => (await request('AccountHub/api/v1/audit/query', { method: 'POST', body: { eventType: 'audit.exported', limit: 200 } })).data.data.items;
+        const beforeInvalid = (await exportHistory()).map(row => row.event.eventId);
+        for (const body of [{ format: 'xml' }, { format: 'json', before: 0 }, { format: 'csv', before: -1 }])
+            await request('AccountHub/api/v1/audit/export', { method: 'POST', body, expected: 400 });
+        assert.deepEqual((await exportHistory()).map(row => row.event.eventId), beforeInvalid, 'Rejected exports must not append successful export events');
+        const emptyExport = (await request('AccountHub/api/v1/audit/export', { method: 'POST', body: { format: 'json', before: 1 } })).data.data;
+        assert.deepEqual(JSON.parse(emptyExport.content), []); assert.equal(emptyExport.rowCount, 0); assert.equal(emptyExport.hasMore, false); assert.equal(emptyExport.nextBefore, null);
         for (const route of ['policy/snapshots', 'audit/query', 'audit/export', 'settings/retention']) await request('AccountHub/api/v1/' + route, { method: 'POST', auth: { token: apiKey.accessToken }, body: {}, expected: 403 });
         // Later native Security checks need a new session, not a token deliberately revoked above.
         userLogin.accessToken = (await request('Users/AuthenticateByName', { method: 'POST', auth: { device: 'suite-user-followups' }, body: { Username: 'suite-user', Pw: accountPassword } })).data.accessToken;
-        console.log('PASS installed account enable/disable, protected administrator, native session revocation, retention/Security settings persistence and filtered/verified CSV/JSON audit exports.');
+        console.log('PASS installed account enable/disable, protected administrator, native session revocation, retention/Security settings persistence and filtered/verified bounded CSV/JSON audit exports, continuation and rejected-format nonmutation.');
         if (has('deletion')) {
             const route = 'AccountHub/api/v1/domains/deletion-queue/', readPolicy = async () => (await request(route + 'policy')).data.data;
             const send = async (path, method, payload, expected = 200) => request(route + 'command', { method: 'POST', body: { commandId: randomUUID(), hubRevision: (await currentWorkspace()).revision, route: path, method, payload }, expected });
@@ -890,28 +1231,39 @@ try {
             assert(applied.skippedAdmins.map(guid).includes(guid(login.data.user.id)));
             const effective = (await request(route + `users/${guid(person.id)}/effective-policy`)).data.data;
             assert.equal(effective.policy.authority, 'Denied'); assert.equal(effective.policy.source, 'override');
-            await send(`users/${guid(login.data.user.id)}/policy`, 'PUT', { revision: (await readPolicy()).revision, policy: { authority: 'AnyAccessibleItem' } }, 403);
+            const deniedRevision = (await readPolicy()).revision;
+            const deniedCommand = { commandId: randomUUID(), hubRevision: (await currentWorkspace()).revision, route: `users/${guid(login.data.user.id)}/policy`, method: 'PUT', payload: { revision: deniedRevision, policy: { authority: 'AnyAccessibleItem' } } };
+            const denied = await request(route + 'command', { method: 'POST', body: deniedCommand, expected: 403 });
+            const deniedAgain = await request(route + 'command', { method: 'POST', body: deniedCommand, expected: 403 });
+            assert.deepEqual(deniedAgain.data, denied.data, 'Domain replay must retain its exact denial envelope');
+            assert.equal((await readPolicy()).revision, deniedRevision, 'Denied domain command and replay must not change policy');
+            const denials = (await request('AccountHub/api/v1/audit/query', { method: 'POST', body: { eventType: 'domain.command.denied', limit: 200 } })).data.data.items;
+            const ownDenial = denials.filter(row => row.event.correlationId && guid(row.event.correlationId) === guid(deniedCommand.commandId));
+            assert.equal(ownDenial.length, 1); assert.equal(ownDenial[0].event.outcome, 'denied');
             await send(`users/${guid(person.id)}/policy`, 'PUT', { revision: (await readPolicy()).revision, policy: { authority: null } });
             const restored = (await request(route + `users/${guid(person.id)}/effective-policy`)).data.data;
             assert.equal(restored.policy.source, 'default'); assert.equal(restored.policy.authority, before.defaults.defaultAuthority);
             const ordinary = (await request('Users/AuthenticateByName', { method: 'POST', auth: { device: 'permission-test' }, body: { Username: 'suite-user', Pw: accountPassword } })).data;
+            if(has('automatic'))await request('DeletionQueue/admin/rules/preview', { method:'POST', body:{}, expected:404 });
             for (const auth of [{ token: ordinary.accessToken }, { token: apiKey.accessToken }]) {
                 await request('DeletionQueue/admin/status', { auth, expected: [401,403] });
                 await request('DeletionQueue/admin/approvals', { auth, expected: [401,403] });
                 await request(route + 'policy', { auth, expected: [401,403] });
                 if (has('automatic')) {
-                    await request('AutomaticDeletionRequests/admin', { auth, expected: [401,403] });
-                    await request('AutomaticDeletionRequests/admin/preview', { method: 'POST', body: {}, auth, expected: [401,403] });
+                    await request('DeletionQueue/admin/rules', { auth, expected: [401,403] });
+                    await request('DeletionQueue/admin/rules/test', { method: 'POST', body: {
+                        rule: { id: 'permission-test', name: 'Permission test', enabled: false, match: 'all', conditions: [{ field: 'year', operator: 'less', value: 2000 }] },
+                        itemId: randomUUID(), libraryId: randomUUID()
+                    }, auth, expected: [401,403] });
                 }
             }
-            console.log('PASS installed Queue permission preview/apply/inheritance through Hub, administrator exclusion and non-admin/API-key rejection across Queue approvals/policy and automatic rules.');
+            console.log('PASS installed Queue permission preview/apply/inheritance through Hub, administrator exclusion, honest domain-denial audit/exact replay and non-admin/API-key rejection across Queue approvals/policy and automatic rules.');
         }
     }
     if (v1Flows) await testV1Flows(person);
     if (libraryFixture) await testLibraryAdditions();
     if(publicLinkUi){
-        // Provision before optional administrator factor enrollment; later native
-        // ownership overrides correctly require fresh Security proof.
+        // Provision before optional administrator factor enrollment.
         const member=(await nativeFixtureUser({Name:'link-ui-member'})).data;
         await request(`Users/${member.id}/Password`,{method:'POST',body:{CurrentPw:'',NewPw:'Disposable-Link-Only-4298!',ResetPassword:false},expected:204});
         await request(`Users/${member.id}/Policy`,{method:'POST',body:{...member.policy,isHidden:true},expected:204});
@@ -937,7 +1289,15 @@ try {
         await request('AccountHub/api/v1/security/jellyfin-security', { method: 'POST', auth: null, raw, headers, expected: 202 });
         const replay = await request('AccountHub/api/v1/security/jellyfin-security', { method: 'POST', auth: null, raw, headers, expected: 202 }); assert.equal(replay.data.data.status, 'duplicate');
         await request('AccountHub/api/v1/security/jellyfin-security', { method: 'POST', auth: null, raw: raw + ' ', headers, expected: 401 });
-        console.log('PASS latest real Security ' + targets.security.version + ' status/users/devices, authorized signing-secret write, raw-body HMAC acceptance, replay dedupe and tamper rejection.');
+        const oversized = raw + ' '.repeat(65536);
+        const oversizedHeaders = { ...headers, 'X-2FA-Signature': 'sha256=' + createHmac('sha256', secret).update(timestamp + '.' + oversized).digest('hex') };
+        for (const lengths of [{ 'Content-Length': Buffer.byteLength(oversized) }, { 'Transfer-Encoding': 'chunked' }]) {
+            const rejected = await request('AccountHub/api/v1/security/jellyfin-security', {
+                method: 'POST', auth: null, raw: oversized, headers: { ...oversizedHeaders, ...lengths }, expected: 413
+            });
+            assert.equal(rejected.data.error.code, 'payload_too_large');
+        }
+        console.log('PASS latest real Security ' + targets.security.version + ' status/users/devices, authorized signing-secret write, raw-body HMAC acceptance, replay dedupe, tamper rejection and bounded request bodies.');
         if (resetSession) await testResetSession();
         if (process.argv.includes('--proof')) {
             // Self-enrollment only, using public native APIs on this disposable account. Never
@@ -1058,8 +1418,65 @@ try {
         docker('start', name); base = `http://127.0.0.1:${docker('port', name, '8096/tcp').split(':').at(-1)}/suite`;
         await until(async () => { try { return (await request('AccountHub/api/v1/health', { expected: null })).status === 200; } catch { return false; } }, 'Hub recovery after original database restore');
         console.log('PASS missing Hub database leaves native Jellyfin available, refuses replacement state, and recovers after original fixture restoration.');
+        {
+            const failure=await request('AccountHub/api/v1/workspace',{auth:null,expected:[401,403]});
+            const diagnosticId=failure.headers.get('X-Suite-Error-Id');assert.match(diagnosticId||'',/^[a-f0-9-]{36}$/i);
+            const query='SuiteDiagnostics/api/v1/errors?id='+diagnosticId;
+            assert.equal((await request(query)).data.data.items.length,1,'Expected an existing retained fixture diagnostic');
+            const directory=join(root,'config','plugins','configurations','SuiteDiagnostics'),file=join(directory,'diagnostics.db'),preserved=[];
+            docker('stop','--time=30',name);
+            try{
+                for(const suffix of ['','-wal','-shm','-journal'])if(await exists(file+suffix)){await move(file+suffix,file+suffix+'.preserved');preserved.push(suffix);}
+                assert(preserved.includes(''),'Expected an initialized owned diagnostics database');
+                assert.equal(docker('inspect','--format','{{.State.Running}}',name),'false');
+                docker('run','--rm','--network=none','--read-only','--mount',`type=bind,source=${directory},target=/fixture`,'python:alpine','python','-c','from pathlib import Path; p=Path("/fixture/diagnostics.db"); assert not p.exists() and not p.is_symlink(); p.touch(exist_ok=False)');
+                docker('start',name);base=`http://127.0.0.1:${docker('port',name,'8096/tcp').split(':').at(-1)}/suite`;
+                await until(async()=>{try{return(await request('AccountHub/api/v1/workspace',{expected:null})).status===200;}catch{return false;}},'native and Hub startup with replaced diagnostics storage');
+                const unavailable=await request(query,{expected:503});assert.equal(unavailable.data.error.code,'diagnostics_unavailable');
+                docker('run','--rm','--network=none','--read-only','--mount',`type=bind,source=${directory},target=/fixture,readonly`,'python:alpine','python','-c','import sqlite3; c=sqlite3.connect("file:/fixture/diagnostics.db?mode=ro",uri=True); assert c.execute("SELECT count(*) FROM sqlite_master WHERE type=\'table\' AND name NOT GLOB \'sqlite_*\'").fetchone()[0]==0; c.close()');
+            }finally{
+                docker('stop','--time=30',name);
+                for(const suffix of ['','-wal','-shm','-journal'])if(await exists(file+suffix))await move(file+suffix,file+suffix+'.unexpected');
+                for(const suffix of preserved)await move(file+suffix+'.preserved',file+suffix);
+            }
+            docker('start',name);base=`http://127.0.0.1:${docker('port',name,'8096/tcp').split(':').at(-1)}/suite`;
+            await until(async()=>{try{return(await request(query,{expected:null})).status===200;}catch{return false;}},'diagnostics recovery after original fixture restore');
+            assert.equal((await request(query)).data.data.items.length,1,'Original diagnostic history must survive unchanged');
+            console.log('PASS an empty replacement diagnostics database fails closed without recreating history; native/Hub stay available and original diagnostic history restores.');
+        }
+        if (has('syncplay') && has('notifications')) {
+            const endpoint = 'PrivateSyncPlay/admin/account-hub/v1/';
+            const history = async () => (await request('AccountHub/api/v1/audit/query', { method: 'POST', body: { eventType: 'syncplay.policy.changed', limit: 100 } })).data.data.items;
+            const before = new Set((await history()).map(row => row.event.eventId));
+            const notificationDatabase = join(root, 'config', 'plugins', 'configurations', 'Notifications', 'notifications.db');
+            const preserved = [];
+            docker('stop', '--time=30', name);
+            try {
+                for (const suffix of ['', '-wal', '-shm', '-journal']) if (await exists(notificationDatabase + suffix)) {
+                    await move(notificationDatabase + suffix, notificationDatabase + suffix + '.preserved'); preserved.push(suffix);
+                }
+                assert(preserved.includes(''), 'Expected an initialized owned Notifications database');
+                docker('start', name); base = `http://127.0.0.1:${docker('port', name, '8096/tcp').split(':').at(-1)}/suite`;
+                await until(async () => { try { return (await request(endpoint + 'settings', { expected: null })).status === 200; } catch { return false; } }, 'SyncPlay startup with unavailable Notifications');
+                await request('AccountHub/api/v1/workspace');
+                const current = (await request(endpoint + 'settings')).data.data;
+                await request(endpoint + 'settings', { method: 'PUT', body: { revision: current.revision, commandId: randomUUID(), settings: {
+                    hubIntegrationEnabled: true, publishAudit: true, notificationMode: 'Hub', nativeNotifications: !current.settings.nativeNotifications
+                } } });
+                await until(async () => (await history()).some(row => !before.has(row.event.eventId)), 'SyncPlay audit acknowledgment while Notifications is unavailable');
+                assert(!await exists(notificationDatabase), 'Unavailable Notifications must not recreate its missing database');
+            } finally {
+                docker('stop', '--time=30', name);
+                for (const suffix of ['', '-wal', '-shm', '-journal']) if (await exists(notificationDatabase + suffix)) await move(notificationDatabase + suffix, notificationDatabase + suffix + '.unexpected');
+                for (const suffix of preserved) await move(notificationDatabase + suffix + '.preserved', notificationDatabase + suffix);
+            }
+            docker('start', name); base = `http://127.0.0.1:${docker('port', name, '8096/tcp').split(':').at(-1)}/suite`;
+            await until(async () => { try { return (await request('Notifications/api/v1/settings/notifications', { expected: null })).status === 200; } catch { return false; } }, 'Notifications recovery after original database restore');
+            console.log('PASS SyncPlay commits audit to Hub while Notifications storage is unavailable, without replacement storage; the original Notifications fixture restores.');
+        }
         if (has('automatic')) {
-            const endpoint = 'AutomaticDeletionRequests/admin';
+            const endpoint = 'DeletionQueue/admin/rules';
+            const historyEndpoint = 'DeletionQueue/admin/requests?view=closed';
             const original = (await request(endpoint)).data.configuration;
             const saved = (await request(endpoint, { method: 'PUT', body: { configuration: original, confirmAutomation: false } })).data;
             const file = join(root, 'config', 'data', 'automatic-deletion-requests', 'rules.json');
@@ -1069,9 +1486,13 @@ try {
             try {
                 docker('start', name); base = `http://127.0.0.1:${docker('port', name, '8096/tcp').split(':').at(-1)}/suite`;
                 await until(async () => { try { return (await request('System/Info/Public', { auth: null, expected: null })).status === 200; } catch { return false; } }, 'native startup with missing rule state');
-                await request(endpoint, { expected: 409 });
-                await request(endpoint, { method: 'PUT', body: { configuration: saved, confirmAutomation: false }, expected: 409 });
+                const read = await request(endpoint, { expected: 503 });
+                assert.equal(read.data.code, 'OperationUnavailable');
+                const write = await request(endpoint, { method: 'PUT', body: { configuration: saved, confirmAutomation: false }, expected: 503 });
+                assert.equal(write.data.code, 'OperationUnavailable');
+                await request(historyEndpoint);
                 assert(!await exists(file), 'Missing rule state must not silently reset configuration or receipts');
+                assert(await exists(file + '.installed'), 'Rule state must retain its installation marker while unavailable');
             } finally {
                 docker('stop', '--time=30', name);
                 if (await exists(file)) await move(file, file + '.unexpected');
@@ -1080,7 +1501,7 @@ try {
             docker('start', name); base = `http://127.0.0.1:${docker('port', name, '8096/tcp').split(':').at(-1)}/suite`;
             await until(async () => { try { return (await request(endpoint, { expected: null })).status === 200; } catch { return false; } }, 'rule state recovery after original restoration');
             assert.deepEqual((await request(endpoint)).data.configuration, saved);
-            console.log('PASS missing automatic-rule state fails closed across restart, preserves the installation marker and recovers only after original fixture restoration.');
+            console.log('PASS missing automatic-rule state rejects reads/writes without replacing storage; Queue History stays available and restoring the original fixture recovers the saved rules.');
         }
     }
     if (interactiveDiscord) {
@@ -1196,7 +1617,7 @@ try {
         for (const message of recent) if (ownedInvitation(message, bot.id, liveStarted, publicBaseUrl)) liveMessages.push(message.id);
         if(!humanInvitations)console.log(humanAccounts?'PASS human /link confirmation for the configured consenting Discord identity, /status, private /reset delivery, completed native password reset audit, old-password denial and prior native-session revocation. New-password sign-in remains human-confirmed; no chosen password was collected.':'PASS real gateway command handlers acknowledged self-service responses and selected-destination invitation delivery; metrics retain no actor, channel, link or message payload.');
     }
-    if(databaseSafety&&!storageRecovery&&(accountResponsive||themeCheck||notificationStudio||diagnosticsUi||publicOnboardingUi||publicLinkUi)){
+    if(databaseSafety&&!storageRecovery&&(browserWorkflows||diagnosticsUi||publicOnboardingUi||publicLinkUi)){
         // The offline SQLite checker intentionally stops the fixture.
         // Browser acceptance needs a fresh native startup afterward.
         docker('start',name);base=`http://127.0.0.1:${docker('port',name,'8096/tcp').split(':').at(-1)}/suite`;
@@ -1213,62 +1634,233 @@ try {
         try{
             docker('run','--rm','--network=none','--read-only','--mount',`type=bind,source=${root},target=/input,readonly`,'--mount',`type=bind,source=${join(root,'config','plugins','configurations','AccountHub')},target=/data`,'python:alpine','python','-c',seed);
             await mkdir(join(root,'link-screenshots'),{recursive:true});
-            console.log(docker('run','--rm','--network','container:'+name,'--mount',`type=bind,source=${resolve('scripts')},target=/checks,readonly`,'--mount',`type=bind,source=${input},target=/synthetic-link-fixture.json,readonly`,'--mount',`type=bind,source=${join(root,'link-screenshots')},target=/evidence`,'--env','ADMIN_SCREENSHOTS=/evidence','--env','DISPOSABLE_THEME_TEST=true','--env','THEME_TEST_BASE_URL=http://127.0.0.1:8096/suite','mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea','/bin/sh','/checks/run-public-link-acceptance.sh'));
+            console.log(docker('run','--rm','--network','container:'+name,'--mount',`type=bind,source=${resolve('scripts')},target=/checks,readonly`,'--mount',`type=bind,source=${input},target=/synthetic-link-fixture.json,readonly`,'--mount',`type=bind,source=${join(root,'link-screenshots')},target=/evidence`,'--env','ADMIN_SCREENSHOTS=/evidence','--env','DISPOSABLE_THEME_TEST=true','--env','THEME_TEST_BASE_URL=http://127.0.0.1:8096/suite','mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5','/bin/sh','/checks/run-public-link-acceptance.sh'));
         }finally{await rm(input,{force:true});if(linkFactor)linkFactor.secret=null;}
     }); }
     if(publicOnboardingUi){ await browserResults.run('public-onboarding', async () => {
         await mkdir(join(root,'signup-screenshots'),{recursive:true});
-        console.log(docker('run','--rm','--network','container:'+name,'--mount',`type=bind,source=${resolve('scripts')},target=/checks,readonly`,'--mount',`type=bind,source=${join(root,'signup-screenshots')},target=/evidence`,'--env','ADMIN_SCREENSHOTS=/evidence','--env','DISPOSABLE_THEME_TEST=true','--env','THEME_TEST_BASE_URL=http://127.0.0.1:8096/suite','mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea','/bin/sh','/checks/run-public-onboarding-acceptance.sh'));
+        console.log(docker('run','--rm','--network','container:'+name,'--mount',`type=bind,source=${resolve('scripts')},target=/checks,readonly`,'--mount',`type=bind,source=${join(root,'signup-screenshots')},target=/evidence`,'--env','ADMIN_SCREENSHOTS=/evidence','--env','DISPOSABLE_THEME_TEST=true','--env','THEME_TEST_BASE_URL=http://127.0.0.1:8096/suite','mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5','/bin/sh','/checks/run-public-onboarding-acceptance.sh'));
     }); }
     if(diagnosticsUi){ await browserResults.run('diagnostics', async () => {
         const member=(await nativeFixtureUser({Name:'diagnostics-ui-member'})).data;
         await request(`Users/${member.id}/Password`,{method:'POST',body:{CurrentPw:'',NewPw:'Disposable-Diagnostics-Only-6328!',ResetPassword:false},expected:204});
         await request(`Users/${member.id}/Policy`,{method:'POST',body:{...member.policy,isHidden:true},expected:204});
         await mkdir(join(root,'diagnostics-screenshots'),{recursive:true});
-        const startPage=has('notifications')?'Notifications':{hub:'AccountHub',discord:'DiscordBridge',deletion:'DeletionQueueAdmin',syncplay:'privateSyncPlay',automatic:'AutomaticDeletionRequests'}[selected[0]];
-        const output=docker('run','--rm','--network','container:'+name,'--mount',`type=bind,source=${resolve('scripts')},target=/checks,readonly`,'--mount',`type=bind,source=${join(root,'diagnostics-screenshots')},target=/evidence`,'--env','ADMIN_SCREENSHOTS=/evidence','--env','DISPOSABLE_THEME_TEST=true','--env','THEME_TEST_BASE_URL=http://127.0.0.1:8096/suite','--env','DIAGNOSTICS_START_PAGE='+startPage,'mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea','/bin/sh','/checks/run-diagnostics-acceptance.sh');
+        const startPage=has('notifications')?'Notifications':{hub:'AccountHub',discord:'DiscordBridge',deletion:'DeletionQueueAdmin',syncplay:'privateSyncPlay'}[selected[0]];
+        const output=docker('run','--rm','--network','container:'+name,'--mount',`type=bind,source=${resolve('scripts')},target=/checks,readonly`,'--mount',`type=bind,source=${join(root,'diagnostics-screenshots')},target=/evidence`,'--env','ADMIN_SCREENSHOTS=/evidence','--env','DISPOSABLE_THEME_TEST=true','--env','THEME_TEST_BASE_URL=http://127.0.0.1:8096/suite','--env','DIAGNOSTICS_START_PAGE='+startPage,'mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5','/bin/sh','/checks/run-diagnostics-acceptance.sh');
         console.log(output);
     }); }
-    if(accountResponsive){ await browserResults.run('account-responsive', async () => {
-        await mkdir(join(root,'account-screenshots'),{recursive:true});
-        const output=docker('run','--rm','--network','container:'+name,'--mount',`type=bind,source=${resolve('scripts')},target=/checks,readonly`,'--mount',`type=bind,source=${join(root,'account-screenshots')},target=/evidence`,'--env','ADMIN_SCREENSHOTS=/evidence','--env','DISPOSABLE_THEME_TEST=true','--env','THEME_TEST_BASE_URL=http://127.0.0.1:8096/suite','mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea','/bin/sh','/checks/run-account-responsive.sh');
-        const result=JSON.parse(output.split(/\r?\n/).find(line=>line.startsWith('{"checks":'))||'{}');
-        assert.equal(result.checks?.length,18);assert(result.checks.every(check=>check.passed));
-        await writeFile(join(root,'account-responsive-results.json'),JSON.stringify(result,null,2));
-        console.log('PASS 18 native dark/light Discord, linking and reset responsive checks at 320/390/1280px, native controls and custom theme overrides.');
-    }); }
-    if (themeCheck) { await browserResults.run('native-theme-workspace', async () => {
-        await mkdir(join(root, 'admin-screenshots'), { recursive: true });
-        // No published port or host alias is needed: the browser shares only
-        // this newly owned disposable server's network namespace.
+    if (browserWorkflows) { await browserResults.run('scoped-browser-commands', async () => {
         const output = docker('run', '--rm', '--network', 'container:' + name,
             '--mount', `type=bind,source=${resolve('scripts')},target=/checks,readonly`,
-            '--mount', `type=bind,source=${join(root, 'admin-screenshots')},target=/evidence`,
-            '--env', 'ADMIN_SCREENSHOTS=/evidence',
-            '--env', 'SUITE_TEST_TARGETS_JSON=' + await readFile(process.env.SUITE_TEST_TARGETS, 'utf8'),
-            '--env', 'SUITE_TEST_RUN_ID=' + process.env.SUITE_TEST_RUN_ID,
-            '--env', 'THEME_TEST_AUTOMATIC=' + has('automatic'),
-            '--env', 'DISPOSABLE_THEME_TEST=true', '--env', 'THEME_TEST_BASE_URL=http://127.0.0.1:8096/suite',
-            'mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea',
-            '/bin/sh', '/checks/run-theme-acceptance.sh');
+            '--env', 'DISPOSABLE_BROWSER_TEST=true', '--env', 'BROWSER_TEST_BASE_URL=http://127.0.0.1:8096/suite',
+            'mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5',
+            '/bin/sh', '/checks/run-browser-workflows.sh');
         const line = output.split(/\r?\n/).find(line => line.startsWith('{"checks":'));
         assert(line, 'Browser check result missing');
         const result = JSON.parse(line);
-        assert(result.checks.length === 30 && result.checks.every(item => item.passed) && result.syncplaySettings === true, 'Browser coverage incomplete');
-        if (has('notifications')) assert(result.notificationPalettes?.length === 4 && result.notificationPalettes.every(item => item.nativePalette && item.skinOverride), 'Native notification palette coverage incomplete');
-        if (has('notifications')) assert(result.notificationCategories?.length === 4 && result.notificationCategories.every(item => item.watchlisted && item.favorited && item.personalImportance && item.nativeKeyboard), 'Personal notification category coverage incomplete');
-        if (has('notifications')) assert(result.notificationSwipes?.length === 4 && result.notificationSwipes.every(item => item.rightRead && item.leftHide && item.confirmRequired && item.consentThenDismiss && item.skinOverride), 'Notification swipe coverage incomplete');
-        await writeFile(join(root, 'theme-results.json'), JSON.stringify(result, null, 2));
-        console.log('PASS 30 account-focused native-theme/workspace checks and keyboard/custom-theme override at three widths.');
+        assert.deepEqual(result.checks, ['queue-consent', 'queue-approval']);
+        assert(result.scopedCommands && result.syntheticEffectsOnly, 'Browser command coverage incomplete');
+        await writeFile(join(root, 'browser-results.json'), JSON.stringify(result, null, 2));
+        console.log('PASS installed consent/approval command scope; visual acceptance is manual.');
     }); }
-    if(notificationStudio){ await browserResults.run('notification-studio', async () => {
-        await mkdir(join(root,'studio-screenshots'),{recursive:true});
-        const output=docker('run','--rm','--network','container:'+name,'--mount',`type=bind,source=${resolve('scripts')},target=/checks,readonly`,'--mount',`type=bind,source=${join(root,'studio-screenshots')},target=/evidence`,'--env','ADMIN_SCREENSHOTS=/evidence','--env','DISPOSABLE_THEME_TEST=true','--env','THEME_TEST_BASE_URL=http://127.0.0.1:8096/suite','mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea','/bin/sh','/checks/run-notification-studio.sh');
-        const result=JSON.parse(output.split(/\r?\n/).find(line=>line.startsWith('{"checks":'))||'{}');
-        assert.equal(result.checks?.length,6);assert(result.persisted&&result.liveBell&&result.noSends);
-        await writeFile(join(root,'studio-results.json'),JSON.stringify(result,null,2));
-        console.log('PASS standalone-capable notification studio: six native theme/width cases, drag/keyboard/fonts, saved defaults/layout, live bell and no preview publication.');
+    if (invitationProfiles) { await browserResults.run('invitation-profiles', async () => {
+        const member = (await nativeFixtureUser({ Name: 'profile-invite-creator' })).data;
+        const other = (await nativeFixtureUser({ Name: 'profile-other-user' })).data;
+        const memberSession = (await request('Users/AuthenticateByName', { method: 'POST', auth: {}, body: { Username: member.name, Pw: '' } })).data;
+        const otherSession = (await request('Users/AuthenticateByName', { method: 'POST', auth: {}, body: { Username: other.name, Pw: '' } })).data;
+        const memberAuth = { token: memberSession.accessToken }, otherAuth = { token: otherSession.accessToken };
+        const revision = async () => (await request('AccountHub/api/v1/workspace')).data.data.revision;
+        const mutate = async (path, payload, auth = admin, expected = 200) => request('AccountHub/api/v1/' + path, { method: 'POST', auth, expected, body: { ...payload, commandId: randomUUID(), revision: await revision(), confirmation: 'CONFIRM ACCOUNT HUB CHANGE' } });
+        const beforeAccess = (await request('Users/' + member.id)).data.policy;
+        const additionalAccess = { EnableLiveTvAccess: !beforeAccess.enableLiveTvAccess, EnableSubtitleManagement: !beforeAccess.enableSubtitleManagement };
+        const accessResult = (await mutate('commands/policy.apply', { payload: { userIds: [guid(member.id)], managedFields: additionalAccess } })).data.data;
+        assert.equal(accessResult.outcomes[0].status, 'applied', 'Additional per-person settings must reach the native managed writer');
+        const afterAccess = (await request('Users/' + member.id)).data.policy;
+        assert.equal(afterAccess.enableLiveTvAccess, additionalAccess.EnableLiveTvAccess); assert.equal(afterAccess.enableSubtitleManagement, additionalAccess.EnableSubtitleManagement);
+        assert.equal(afterAccess.enableContentDeletion, beforeAccess.enableContentDeletion); assert.equal(afterAccess.isAdministrator, false);
+        await mutate('commands/policy.apply', { payload: { userIds: [guid(member.id)], managedFields: { EnableLiveTvAccess: beforeAccess.enableLiveTvAccess, EnableSubtitleManagement: beforeAccess.enableSubtitleManagement } } });
+        await request('AccountHub/api/v1/seerr/jobs?userId=' + member.id, { auth: memberAuth, expected: 403 });
+        const personJobs = (await request('AccountHub/api/v1/seerr/jobs?userId=' + member.id)).data.data;
+        assert(personJobs.items.every(job => guid(job.userId) === guid(member.id)), 'Per-person modal jobs must remain native-ID scoped');
+        await request('AccountHub/api/v1/seerr/jobs?userId=00000000-0000-0000-0000-000000000000', { expected: 400 });
+        await request('AccountHub/api/v1/invitation-policy', { auth: null, expected: [401,403] });
+        await request('AccountHub/api/v1/invitation-policy', { auth: memberAuth, expected: 403 });
+        await mutate('invitation-policy/owner', { ownerConfirmed: true });
+        const owner = (await request('AccountHub/api/v1/invitation-policy')).data.data;
+        assert(owner.isOwner && owner.ownerId, 'Owner claim must be native-account bound');
+        const connection = (await request('AccountHub/api/v1/seerr/connection')).data.data;
+        assert.deepEqual(connection.permissionCatalog, owner.seerrPermissionCatalog, 'Account and invitation editors must share the reviewed permission contract');
+        assert(connection.permissionCatalog.some(p => p.value === 32) && !connection.permissionCatalog.some(p => p.value === 2), 'Managed catalog must offer Request but never Admin');
+        assert.equal(connection.keyConfigured, false, 'This fixture must not contain a Seerr credential');
+        await mutate('settings/secrets/seerr.apiKey', { secret: 'owned-synthetic-key-never-dispatch', expectedEndpoint: 'https://not-the-reviewed-endpoint.invalid' }, admin, 409);
+        assert.equal((await request('AccountHub/api/v1/seerr/connection')).data.data.keyConfigured, false, 'Endpoint mismatch must not store the proposed credential');
+        const linksPath = 'AccountHub/api/v1/seerr/links?userIds=' + member.id + '&userIds=' + member.id + '&userIds=' + other.id;
+        await request(linksPath, { auth: null, expected: [401,403] });
+        await request(linksPath, { auth: memberAuth, expected: 403 });
+        const savedLinks = (await request(linksPath)).data.data.items;
+        assert.equal(savedLinks.length, 2, 'Saved-link summaries deduplicate native identities');
+        assert(savedLinks.every(link => link.seerrId === null && link.jobs.length === 0), 'Listing identities must not import or invent a link');
+        for (const query of ['', '?userIds=invalid', '?userIds=00000000-0000-0000-0000-000000000000', '?' + Array.from({length:101}, () => 'userIds=' + member.id).join('&')])
+            await request('AccountHub/api/v1/seerr/links' + query, { expected: 400 });
+        await mutate('invitation-policy/owner', { ownerConfirmed: true }, admin, 409);
+        const profileId = randomUUID(), templateId = randomUUID(), replacementId = randomUUID();
+        const seerrPolicy = {permissions:32,movieQuota:{limit:5,days:7},tvQuota:{limit:10,days:7}};
+        const saveTemplate = (id, name, managedFields, allowInvitationCreation, seerr) => mutate('group-policy/commands/group.save', {
+            payload: { id, groupRevision:0, name, description:'', managedFields, settings:{version:1,allowInvitationCreation,seerr} }
+        });
+        await saveTemplate(templateId, 'Invitation access', {MaxActiveSessions:3}, true, seerrPolicy);
+        await saveTemplate(replacementId, 'Replacement access', {MaxActiveSessions:4}, false, null);
+        const creator = (await request('AccountHub/api/v1/group-policy/users/'+guid(member.id)+'/drift')).data.data;
+        await mutate('group-policy/commands/assign',{payload:{userId:guid(member.id),assignmentRevision:creator.revision,groupId:templateId,groupRevision:1,overrides:creator.overrides}});
+        const settings = { version:1, defaultAllowed:false, defaultProfileId:profileId, defaultApproval:false, mandatoryApproval:true,
+            profiles:[{id:profileId,name:'Disposable profile',groupId:templateId,minUses:1,maxUses:2,defaultUses:1,minExpiryMinutes:15,maxExpiryMinutes:120,defaultExpiryMinutes:60,dailyLimit:5,approval:false,requireDiscord:false,seerr:null}],users:[] };
+        await mutate('invitation-policy', { settings });
+        await mutate('invitation-policy', { settings }, memberAuth, 403);
+        const options = (await request('AccountHub/api/v1/self/invites/options', {auth:memberAuth})).data.data;
+        assert(options.effective.allowed && options.profile.id===profileId && options.profiles===null, 'Member must receive only the assigned profile');
+        await mutate('self/invites', {uses:1,expiresInMinutes:60,profileId}, memberAuth,403);
+        await mutate('self/invites', {uses:3,expiresInMinutes:60}, memberAuth,400);
+        const pending=(await mutate('self/invites',{uses:1,expiresInMinutes:60},memberAuth)).data.data;
+        assert.equal(pending.result.status,'pending_approval');assert.equal(pending.oneTimeLink,null);
+        await request('AccountHub/api/v1/invites/pending', {auth:null,expected:[401,403]});
+        await request('AccountHub/api/v1/invites/pending', {auth:memberAuth,expected:403});
+        const review = (await request('AccountHub/api/v1/invites/pending?limit=25')).data.data.items;
+        assert(review.some(i=>i.id===pending.result.id && i.createdByName===member.name));
+        assert(review.every(i=>i.status==='pending_approval' && !i.oneTimeLink));
+        assert((await request('AccountHub/api/v1/self/invites',{auth:memberAuth})).data.data.items.some(i=>i.id===pending.result.id));
+        assert(!(await request('AccountHub/api/v1/self/invites',{auth:otherAuth})).data.data.items.some(i=>i.id===pending.result.id));
+        await mutate('self/invites/'+pending.result.id+'/approve',{},memberAuth,403);
+        await mutate('self/invites/'+pending.result.id+'/resend',{},otherAuth,403);
+        let approvalSnapshot;
+        if (has('notifications')) {
+            let notice;
+            await until(async () => {
+                notice = (await request('Notifications/api/v1/notifications')).data.data.notifications
+                    .find(n => n.event?.eventId === pending.result.id);
+                return notice;
+            }, 'administrator approval notification', 90);
+            assert.equal(notice.event.title, 'Invitation request');
+            assert.match(notice.event.details, /^Created by: profile-invite-creator\nCreated: [^\n]+\nExpires: [^\n]+\nMaximum uses: 1\nPermission template: Invitation access$/);
+            assert(notice.event.link.endsWith('&invite=' + pending.result.id));
+            assert.deepEqual(notice.event.commands.map(command => [command.id, command.label, command.interactive]),
+                [['approve', 'Accept', true], ['deny', 'Reject', true]]);
+            const ordinary = (await request('Notifications/api/v1/notifications', { auth: memberAuth })).data.data.notifications;
+            assert(!ordinary.some(n => n.event?.eventId === pending.result.id));
+            const approve = notice.event.commands[0];
+            await request('Notifications/api/v1/notifications/' + notice.id + '/actions', { method: 'POST', expected: 409,
+                body: { id: approve.id, commandId: randomUUID(), revision: approve.revision, snapshot: approve.snapshot } });
+            approvalSnapshot = approve.snapshot;
+        }
+        const found = (await request('AccountHub/api/v1/invites?scope=current&limit=1&focus=' + pending.result.id)).data.data;
+        assert.equal(found.scope, 'pending'); assert.equal(found.items[0].id, pending.result.id);
+        const approved = (await mutate('invites/'+pending.result.id+'/approve', approvalSnapshot ? { approvalSnapshot } : {})).data.data;
+        assert.equal(approved.oneTimeLink, null);
+        assert.equal(approved.result.linkInNotifications, true);
+        if (approvalSnapshot) await mutate('invites/'+pending.result.id+'/deny', { approvalSnapshot }, admin, 409);
+        assert(!(await request('AccountHub/api/v1/invites/pending')).data.data.items.some(i=>i.id===pending.result.id));
+        let issued;
+        if (has('notifications')) {
+            const notice = await invitationLinkNotice(pending.result.id, memberAuth);
+            for (const auth of [admin, otherAuth]) {
+                const inbox = (await request('Notifications/api/v1/notifications', { auth })).data.data.notifications;
+                assert(!inbox.some(row => row.event?.eventId === notice.event.eventId));
+                await viewInvitationLink(notice, auth, 404);
+            }
+            await viewInvitationLink(notice, memberAuth, 404, randomUUID());
+            await viewInvitationLink(notice, null, [401, 403]);
+            const scoped = `AccountHub/api/v1/self/invites/inbox/${notice.event.eventId}/view`;
+            await request(scoped, { method: 'POST', auth: memberAuth, body: { notificationId: 42 }, expected: 400 });
+            await request(scoped, { method: 'POST', auth: memberAuth, body: { notificationId: notice.id },
+                headers: { Origin: 'https://different-origin.invalid' }, expected: 403 });
+            const reveal = notice.event.commands.find(command => command.id === 'reveal');
+            await request(`Notifications/api/v1/notifications/${notice.id}/actions`, { method: 'POST', auth: memberAuth, expected: 409,
+                body: { id: reveal.id, commandId: randomUUID(), revision: reveal.revision, snapshot: reveal.snapshot } });
+            const attempts = await Promise.all([viewInvitationLink(notice, memberAuth, [200,404]), viewInvitationLink(notice, memberAuth, [200,404])]);
+            assert.equal(attempts.filter(reply => reply.status === 200).length, 1, 'Concurrent views can disclose the link only once');
+            const first = attempts.find(reply => reply.status === 200).data.data.oneTimeLink;
+            await viewInvitationLink(notice, memberAuth, 404);
+            const rotate = (await mutate('self/invites/'+pending.result.id+'/resend',{},memberAuth)).data.data;
+            assert.equal(rotate.oneTimeLink, null);
+            assert.equal(rotate.result.linkInNotifications, true);
+            assert.equal((await request('AccountHub/public/v1/invites/lookup', { method: 'POST', auth: null,
+                body: { token: new URLSearchParams(new URL(first, base).hash.slice(1)).get('token') } })).data.data.valid, false);
+            const replacementNotice = await invitationLinkNotice(pending.result.id, memberAuth, notice.event.eventId);
+            issued = (await viewInvitationLink(replacementNotice, memberAuth)).data.data;
+            await viewInvitationLink(replacementNotice, memberAuth, 404);
+            console.log('PASS installed private invitation link inbox isolation, exact notification binding, concurrent one-time viewing, and replacement.');
+        }
+        const replacement = {...settings, profiles:settings.profiles.map(profile=>({...profile,groupId:replacementId}))};
+        await mutate('invitation-policy',{settings:replacement});
+        if (issued) {
+            const token=new URLSearchParams(new URL(issued.oneTimeLink,base).hash.slice(1)).get('token');
+            const username='profile-signup-'+randomUUID().slice(0,8);
+            const signup=(await request('AccountHub/public/v1/invites/redeem',{method:'POST',auth:null,body:{token,claimId:randomUUID(),username,password:'Disposable-Profile-Only-7392!'}})).data.data;
+            assert.equal(signup.status,'completed');
+            const newUser = (await request('AccountHub/api/v1/users?search='+encodeURIComponent(username))).data.data.items.find(user=>user.username===username);
+            const memberIntent = (await request('AccountHub/api/v1/group-policy/users/'+newUser.id+'/drift')).data.data;
+            assert.equal(memberIntent.groupId,templateId);
+            assert.equal(memberIntent.current.maxActiveSessions,3);
+            const queue=(await request('AccountHub/api/v1/invitation-policy/seerr')).data.data;
+            assert(queue.items.some(h=>h.state==='pending'),'Absent Seerr must leave durable pending intent without blocking Jellyfin signup');
+        } else console.log('BLOCKED approved profile signup and Seerr handoff: requester link delivery requires Notifications.');
+        const override={...replacement,mandatoryApproval:false,users:[{userId:guid(member.id),allowed:true,profileId:null}]};
+        await mutate('invitation-policy',{settings:override});
+        assert((await request('AccountHub/api/v1/self/invites/options',{auth:memberAuth})).data.data.effective.allowed);
+        assert(!(await request('AccountHub/api/v1/self/invites/options',{auth:otherAuth})).data.data.effective.allowed);
+        const immediate=(await mutate('self/invites',{uses:1,expiresInMinutes:60},memberAuth)).data.data;
+        assert.equal(immediate.result.status,'active');assert(immediate.oneTimeLink);
+        const later = (await request('AccountHub/api/v1/invites?skip=0&limit=100')).data.data.items.find(invite=>invite.id===immediate.result.id);
+        assert.equal(later?.groupId,replacementId);
+        await mutate('invites/'+immediate.result.id+'/deny',{},admin,400);
+        await mutate('invitation-policy',{settings:{...override,mandatoryApproval:true}});
+        const deniedId = (await mutate('self/invites',{uses:1,expiresInMinutes:60},memberAuth)).data.data.result.id;
+        const denyPath = 'invites/'+deniedId+'/deny';
+        await mutate(denyPath,{},memberAuth,403);
+        await mutate(denyPath,{reason:42},admin,400);
+        await mutate(denyPath,{reason:'x'.repeat(501)},admin,400);
+        const reason = 'Please request a new invitation next week.';
+        const decision = {commandId:randomUUID(),revision:await revision(),confirmation:'CONFIRM ACCOUNT HUB CHANGE',reason:` ${reason} `};
+        const deny = (body, expected=200) => request('AccountHub/api/v1/'+denyPath,{method:'POST',auth:admin,body,expected});
+        for (const _ of [0,1]) {
+            const reply = (await deny(decision)).data.data;
+            assert.equal(reply.result.status,'denied');
+            assert.equal(reply.oneTimeLink,null);
+        }
+        await deny({...decision,reason:'Different reason'},409);
+        for (const action of ['approve','enable','resend','revoke','deny'])
+            await mutate('invites/'+deniedId+'/'+action,{},admin,400);
+        assert(!(await request('AccountHub/api/v1/invites/pending')).data.data.items.some(i=>i.id===deniedId));
+        const own = auth => request('AccountHub/api/v1/self/invites',{auth});
+        const denied = (await own(memberAuth)).data.data.items.find(i=>i.id===deniedId);
+        assert.equal(denied?.status,'denied'); assert.equal(denied.denialReason,reason);
+        assert(!(await own(otherAuth)).data.data.items.some(i=>i.id===deniedId || i.denialReason===reason));
+        const noReasonId = (await mutate('self/invites',{uses:1,expiresInMinutes:60},memberAuth)).data.data.result.id;
+        const noReason = (await mutate('invites/'+noReasonId+'/deny',{})).data.data;
+        assert.equal(noReason.result.status,'denied'); assert.equal(noReason.oneTimeLink,null);
+        assert.equal((await own(memberAuth)).data.data.items.find(i=>i.id===noReasonId)?.denialReason,null);
+        await mutate('invites/' + noReasonId + '/archive', {});
+        const archived = (await request('AccountHub/api/v1/invites?scope=archived&limit=1&focus=' + noReasonId)).data.data;
+        assert.equal(archived.scope, 'archived'); assert.equal(archived.items[0].id, noReasonId);
+        const active = (await request('AccountHub/api/v1/invites?scope=current')).data.data;
+        assert(active.items.every(invite => invite.status === 'active' && invite.completedUses < invite.maxUses));
+        assert(!active.items.some(invite => invite.id === noReasonId));
+        if (keep) {
+            await mutate('invitation-policy',{settings:{...override,mandatoryApproval:true,profiles:override.profiles.map(profile=>({...profile,dailyLimit:10}))}});
+            await mutate('self/invites',{uses:1,expiresInMinutes:60},memberAuth);
+            await request(`Users/${member.id}/Password`, {method:'POST',body:{CurrentPw:'',NewPw:'Disposable-Profile-Review-9714!',ResetPassword:false},expected:204});
+        }
+        console.log('PASS installed invitation denial: native administrator only, pending only, optional bounded reason, owner isolation, idempotence and no reissue.');
+        console.log('PASS installed invitation owner setup, inherited/per-user permissions, profile limits and mandatory approval' + (issued ? ', administrator notice, native signup and queued Seerr handoff.' : '.'));
     }); }
+    if(keep&&has('notifications')&&!liveDiscord&&!option('security')){
+        // Manual-review fixture only: remove this fixture account's synthetic test rules,
+        // and enable the server capability so the first-visit device choice can be reviewed.
+        await request('Notifications/api/v1/notifications/preferences',{method:'PUT',body:[]});
+        const settings=(await request('Notifications/api/v1/settings/notifications/push')).data.data;
+        await request('Notifications/api/v1/settings/notifications/push',{method:'PUT',body:{revision:settings.revision,enabled:true,defaultOn:false}});
+        console.log('Manual-review fixture: synthetic preference rules cleared; Web Push capability enabled, device enrollment still requires consent.');
+    }
     browserResults.finish();
     const nativeLog=docker('logs',name);
     assert(!(nativeLog.includes('StatusCode cannot be set because the response has already started.')&&nativeLog.includes('SuiteDiagnostics.DiagnosticsResultFilter')),'Diagnostics must not rewrite an already-started native response');

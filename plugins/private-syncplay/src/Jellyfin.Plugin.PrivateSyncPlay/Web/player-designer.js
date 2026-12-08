@@ -71,21 +71,21 @@
         if (focused) {
             const row = [...list.children].find(row => row.dataset.control === focused.control);
             const button = row?.querySelector('[data-action="' + focused.action + '"]');
-            (button && !button.disabled ? button : row?.querySelector('button'))?.focus();
+            (button && !button.disabled ? button : row?.querySelector('button'))?.focus({ preventScroll: true });
         }
         preview();
-        UI.message(feedback, dirty ? 'Unsaved layout. Select Save to apply to guest players.' : 'Layout matches the saved settings.');
+        UI.message(feedback, dirty ? 'Unsaved changes.' : '');
     }
     function connect() {
         if (frame.getAttribute('src') === 'about:blank') return;
         port?.close(); channelReady = false;
         clearTimeout(readyTimer);
-        UI.message(canvasStatus,'Connecting to the sandboxed live player…');
-        readyTimer = setTimeout(() => { if (!channelReady) UI.message(canvasStatus,'The preview could not start. Check browser frame/CSP restrictions. Isolation has not been relaxed.',true); },10000);
+        UI.message(canvasStatus,'Loading preview…');
+        readyTimer = setTimeout(() => { if (!channelReady) UI.message(canvasStatus,'Could not load the preview. Reopen the designer to try again.',true); },10000);
         const channel = new MessageChannel(); port = channel.port1;
         port.onmessage = event => {
             const data = event.data;
-            if (data?.type === 'ready') { channelReady = true; clearTimeout(readyTimer); UI.message(canvasStatus,'Live guest renderer connected.'); preview(); }
+            if (data?.type === 'ready') { channelReady = true; clearTimeout(readyTimer); UI.message(canvasStatus,''); preview(); }
             if (data?.type !== 'select' || !editing || saving) return;
             if (data.move) { move(data.move, data.before); return; }
             if (!draft.Features.includes(data.feature) || (data.control && !draft.Controls.includes(data.control))) return;
@@ -110,16 +110,16 @@
             const mode = action('Try viewing controls', tools, () => { editing = !editing; mode.querySelector('span').textContent = editing ? 'Try viewing controls' : 'Edit layout'; preview(); });
             const grid = UI.element('div', null, panel, 'privateSyncPlayDesignerGrid');
             const canvas = UI.element('section', null, grid, 'privateSyncPlayDesignerCanvas');
-            UI.element('h3', 'Live player canvas', canvas, 'sectionTitle');
+            UI.element('h3', 'Player preview', canvas, 'sectionTitle');
             canvasStatus = UI.status(canvas,'pspPlayerCanvasStatus');
             const size = UI.select('Preview viewport', ['Fit canvas','Wide player','Narrow player'], 'Fit canvas', canvas, 'pspPlayerViewport');
             const viewport = UI.element('div', null, canvas, 'privateSyncPlayPreviewViewport');
             frame = UI.element('iframe', null, viewport, 'privateSyncPlayPlayerPreview'); frame.title = 'Live isolated guest player preview';
-            UI.element('p', 'Fit canvas follows the available settings-page width automatically. Fixed wide/narrow viewports scroll inside the canvas without widening the page.', canvas, 'fieldDescription');
+            const viewportHelp = UI.element('p', 'Fit uses the available width. Wide and narrow previews scroll inside the canvas.', canvas, 'fieldDescription'); viewportHelp.setAttribute('data-help-details', 'Preview sizes');
             size.onchange = () => { frame.style.inlineSize = size.value === 'Wide player' ? '64em' : size.value === 'Narrow player' ? '24em' : '100%'; };
             frame.setAttribute('sandbox','allow-scripts'); frame.setAttribute('allow','autoplay; fullscreen'); frame.setAttribute('allowfullscreen','');
             frame.onload = connect; frame.src = ApiClient.getUrl('PrivateSyncPlay/PlayerPreview');
-            UI.element('p', 'Explore the working controls. In edit mode, click to select or drag toolbar controls to reorder them. Use the list buttons for keyboard editing. Leaving and enabling playback stay available.', canvas, 'fieldDescription');
+            const editingHelp = UI.element('p', 'In edit mode, select a control or drag it to reorder. Use the list buttons with a keyboard. Leave and Enable playback are always available.', canvas, 'fieldDescription'); editingHelp.setAttribute('data-help-details', 'Editing controls');
             const sidebar = UI.element('aside', null, grid);
             UI.element('h3', 'Allowed guest features', sidebar, 'sectionTitle');
             Object.entries(labels).forEach(([feature,label]) => {
@@ -132,13 +132,13 @@
                     current = null;
                 });
             });
-            UI.element('p', 'Subtitles are authorized server-side on every request. Local volume/mute and fullscreen are browser features, not enforceable restrictions on already-delivered video. Position data remains necessary for synchronization even when its display is removed.', sidebar, 'fieldDescription');
+            UI.element('p', 'Guests can still use their browser’s volume and fullscreen controls. Hiding the position leaves playback in sync.', sidebar, 'fieldDescription').setAttribute('data-help-details', 'What hiding controls changes');
             UI.element('h3', 'Selection', sidebar, 'sectionTitle'); inspector = UI.status(sidebar,'pspPlayerSelection');
             removeButton = action('Remove selected', sidebar, remove); removeButton.id = 'pspPlayerRemove';
-            UI.element('p', 'Removing the last control for a feature also disables that feature. Reset/undo are drafts until Save.', sidebar, 'fieldDescription');
+            UI.element('p', 'Removing the last control turns off that feature.', sidebar, 'fieldDescription').setAttribute('data-help-details', 'Removing controls');
             UI.element('h3', 'Toolbar order', panel, 'sectionTitle'); list = UI.element('ol', null, panel, 'paperList'); list.id = 'pspPlayerControls';
             const addRow = UI.element('div', null, panel, 'privateSyncPlayUserToolbar');
-            const choose = UI.select('Available native and plugin controls', catalog.map(c => ({value:c.id,label:c.label + ' (' + c.id + ')'})), catalog[0]?.id, addRow, 'pspPlayerAddControl');
+            const choose = UI.select('Add a control', catalog.map(c => ({value:c.id,label:c.label})), catalog[0]?.id, addRow, 'pspPlayerAddControl');
             action('Add control', addRow, () => {
                 const c = catalog.find(c => c.id === choose.value); if (!c || draft.Controls.includes(c.id) || draft.Controls.length >= 24) return;
                 edit(() => { draft.Controls.push(c.id); if (!draft.Features.includes(c.feature)) draft.Features.push(c.feature); current = {control:c.id,feature:c.feature}; });
@@ -155,7 +155,7 @@
             // Do not overwrite permissions edited on another settings page while the designer was open.
             const latest = await ApiClient.getPluginConfiguration(id); latest.GuestPlayer = copy(draft);
             await ApiClient.updatePluginConfiguration(id, latest); saved = copy(draft); history = []; future = []; sync();
-            UI.message(feedback,'Saved. Active guests receive the policy on their next state update.');
+            UI.message(feedback,'Guest player saved.');
         } catch { UI.message(feedback,'Save failed. Your layout is still available here; check permissions and try again.',true); }
         finally { saving = false; panel.disabled = false; }
     });

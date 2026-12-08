@@ -22,7 +22,7 @@ function field(name, value, metadata = {}) {
             root.className = 'checkboxContainer hubField'; input.setAttribute('is', 'emby-checkbox'); input.className = 'emby-checkbox'; input.setAttribute('data-embycheckbox', 'true'); input.checked = value;
             label.className = 'emby-checkbox-label'; label.textContent = ''; const caption = node('span', title(name)); caption.className = 'checkboxLabel'; const outline = node('span'); outline.className = 'checkboxOutline'; outline.setAttribute('aria-hidden', 'true'); const checked = node('span'), unchecked = node('span'); checked.className = 'material-icons checkboxIcon checkboxIcon-checked check'; unchecked.className = 'material-icons checkboxIcon checkboxIcon-unchecked'; outline.append(checked, unchecked); label.append(input, caption, outline); root.append(label);
         } else {
-            root.className = 'inputContainer hubField'; label.className = 'inputLabel'; input.setAttribute('is', 'emby-input'); input.className = 'emby-input'; input.value = value ?? ''; root.append(label, input);
+            root.className = 'inputContainer hubField'; label.className = 'inputLabel'; input.labelElement = label; input.setAttribute('is', 'emby-input'); input.className = 'emby-input'; input.value = value ?? ''; root.append(label, input);
         }
     }
     input.autocomplete = metadata.secret ? 'new-password' : 'off';
@@ -43,6 +43,7 @@ function table(headers, rows) {
 
 // Returns cleanup immediately; also call it on viewhide. The optional outer signal owns navigation lifetime.
 export function mountDomainPanel(root, client, { key, signal, dependency, onMutation } = {}) {
+    const sessionToken = client.accessToken();
     if (!['deletion-queue', 'private-syncplay'].includes(key)) throw Error('Unknown domain');
     const life = new AbortController(), sync = key === 'private-syncplay', selected = new Set();
     let disposed = false, epoch = 0, page = 0, caps, settings, policy, pending, busy = false, closeDialog;
@@ -68,25 +69,27 @@ export function mountDomainPanel(root, client, { key, signal, dependency, onMuta
     };
     function button(label, fn, disabled = false) { const b = node('button', label); b.disabled = disabled; b.onclick = action(fn); return b; }
     async function request(path, method = 'GET', payload) {
+        if (client.accessToken() !== sessionToken) { cleanup(); throw new DOMException('Account changed. Reopen Account Hub.', 'AbortError'); }
         if (disposed) throw new DOMException('View closed', 'AbortError');
         const response = await fetch(client.getUrl('AccountHub/api/v1/' + path), { method, signal: life.signal, credentials: 'omit', cache: 'no-store', headers: { Authorization: 'MediaBrowser Token="' + client.accessToken() + '"', 'Content-Type': 'application/json' }, body: payload === undefined ? undefined : JSON.stringify(payload) });
         const body = await response.json();
+        if (client.accessToken() !== sessionToken) { cleanup(); throw new DOMException('Account changed. Reopen Account Hub.', 'AbortError'); }
         if (disposed) throw new DOMException('View closed', 'AbortError');
         if ((response.status === 401 || response.status === 403) && body.twoFactorRequired === true) { invalidate(); main.replaceChildren(); editor.replaceChildren(); throw Error('Complete Jellyfin Security 2FA, then reopen this view.'); }
         if (!response.ok || body.ok !== true) { const error = Error(body.error?.code || 'Domain unavailable. Check Dashboard → Plugins; install/enable the matching domain plugin and restart Jellyfin.'); error.code = body.error?.code; error.status = response.status; throw error; }
         return body.data;
     }
     const domain = path => 'domains/' + key + '/' + path;
-    function confirm() {
+    function confirm(required) {
         return new Promise(resolve => {
             if (disposed) { resolve(null); return; }
-            const dialog = node('dialog'); dialog.className = 'dialog accountHubDialog'; dialog.setAttribute('aria-label', 'Authorize reviewed domain change');
+            const dialog = node('dialog'); dialog.className = 'dialog accountHubDialog hubConfirmationDialog'; dialog.setAttribute('aria-label', 'Authorize reviewed domain change');
             const form = node('form'), proof = field('Verification code', '', { secret: true });
             const submit = node('button', 'Confirm reviewed change'), cancel = node('button', 'Cancel'); submit.type = 'submit'; let closed = false;
             const close = value => { if (closed) return; closed = true; proof.input.value = ''; dialog.close(); dialog.remove(); closeDialog = undefined; resolve(value); };
             closeDialog = close; cancel.onclick = () => close(null); dialog.addEventListener('cancel', event => { event.preventDefault(); close(null); });
-            form.onsubmit = event => { event.preventDefault(); close({ confirmation: 'CONFIRM ACCOUNT HUB CHANGE', stepUp: { code: proof.value() } }); };
-            form.append(node('h2', 'Confirm changes'), proof.root, submit, cancel); dialog.append(form); document.body.append(dialog); dialog.showModal(); proof.input.focus();
+            form.onsubmit = event => { event.preventDefault(); close({ confirmation: 'CONFIRM ACCOUNT HUB CHANGE', ...(required ? { stepUp: { code: proof.value() } } : {}) }); };
+            form.append(node('h2', 'Confirm changes'), ...(required ? [proof.root] : []), submit, cancel); dialog.append(form); document.body.append(dialog); dialog.showModal(); (required ? proof.input : submit).focus();
         });
     }
     function userFields(value = {}) {
@@ -133,7 +136,10 @@ export function mountDomainPanel(root, client, { key, signal, dependency, onMuta
     }
     async function apply() {
         const command = pending; if (!command) throw Error('Preview the change again.');
-        const grant = await confirm(); if (!grant || disposed) return;
+        // Domain adapters are operational commands; the backend remains authoritative.
+        const verification = await request('security/verification?risk=Operational');
+        if (typeof verification.required !== 'boolean') throw Error('Verification unavailable. Check Jellyfin Security.');
+        const grant = await confirm(verification.required); if (!grant || disposed) return;
         let reply;
         try { reply = await request(domain('command'), 'POST', { ...command, ...grant }); }
         catch (error) {
@@ -141,7 +147,7 @@ export function mountDomainPanel(root, client, { key, signal, dependency, onMuta
                 review.replaceChildren(node('p', 'Could not confirm the result. Use Retry to check this change before starting another.'), button('Retry exact command', apply));
             }
             throw error;
-        } finally { grant.stepUp.code = ''; }
+        } finally { if (grant.stepUp) grant.stepUp.code = ''; }
         invalidate(); selected.clear(); editor.replaceChildren();
         result.replaceChildren(node('h3', 'Domain command result'), node('p', reply.safetyEffects || 'Native domain policy commit completed.'), node('p', 'Administrators skipped: ' + (reply.skippedAdminCount ?? reply.skippedAdmins?.length ?? 0)));
         if (reply.results) result.append(table(['User', 'Outcome'], reply.results.map(r => [r.userId, r.status || r.code || 'unknown'])));
@@ -180,7 +186,7 @@ export function mountDomainPanel(root, client, { key, signal, dependency, onMuta
         let player, seerr;
         if (!sync && kind === 'settings') {
             const group = node('fieldset'); group.append(node('legend', 'Seerr connection (domain-owned)'));
-            const baseUrl = field('Seerr base URL', settings.seerr?.baseUrl || ''), apiKey = field('Replacement Seerr API key (blank keeps stored key)', '', { secret: true }), clear = field('Explicitly clear stored Seerr API key', false);
+            const baseUrl = field('Internal Seerr connection URL', settings.seerr?.baseUrl || ''), apiKey = field('Replacement Seerr API key (blank keeps stored key)', '', { secret: true }), clear = field('Explicitly clear stored Seerr API key', false);
             group.append(node('p', settings.seerr?.keyConfigured ? 'A key is configured. It is never read back.' : 'No key configured.'));
             formFields(group, { baseUrl, apiKey, clear }); editor.append(group);
             const test = button('Test saved connection', async () => {
@@ -195,7 +201,7 @@ export function mountDomainPanel(root, client, { key, signal, dependency, onMuta
                 if (clear.value() && apiKey.value()) throw Error('Do not supply a replacement key while clearing.');
                 const changedUrl = baseUrl.value() !== (settings.seerr?.baseUrl || '');
                 if (!changedUrl && !apiKey.value() && !clear.value()) return undefined;
-                return { baseUrl: baseUrl.value(), ...(apiKey.value() ? { apiKey: apiKey.value() } : {}), ...(clear.value() ? { clearApiKey: true, confirmClear: true } : {}) };
+                return { baseUrl: baseUrl.value() || null, ...(apiKey.value() ? { apiKey: apiKey.value() } : {}), ...(clear.value() ? { clearApiKey: true, confirmClear: true } : {}) };
             };
         }
         if (sync && kind === 'settings') {

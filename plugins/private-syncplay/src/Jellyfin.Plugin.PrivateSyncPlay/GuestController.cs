@@ -41,7 +41,7 @@ public sealed class GuestController(PartyStore store, GuestMedia media, Func<Con
         {
             store.RateLimit("invite-options-ip:" + HttpContext.Connection.RemoteIpAddress, 60);
             store.RateLimit("invite-options-global", 600);
-            var allowed = store.GuestAdmissionAllowed(request.Token, Request.IsHttps ? Credential : null, Config);
+            var allowed = store.GuestAdmissionAllowed(request.Token, Request.IsHttps ? Credential : null, Config, media.CanAdmit);
             return new { AllowGuests = Request.IsHttps && allowed };
         }
     }
@@ -54,7 +54,7 @@ public sealed class GuestController(PartyStore store, GuestMedia media, Func<Con
         {
             store.RateLimit("guest-ip:" + HttpContext.Connection.RemoteIpAddress, 30);
             store.RateLimit("guest-global", 300);
-            var secret = store.RedeemGuest(request.Token, Credential, Config);
+            var secret = store.RedeemGuest(request.Token, Credential, Config, media.CanAdmit);
             Response.Cookies.Append(CookieName, secret, new CookieOptions
             { Secure = true, HttpOnly = true, SameSite = SameSiteMode.Strict, Path = Request.PathBase + "/PrivateSyncPlay/Guest", IsEssential = true });
             return NoContent();

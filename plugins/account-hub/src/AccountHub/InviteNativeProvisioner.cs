@@ -56,6 +56,12 @@ public sealed class InviteNativeProvisioner(IUserManager users, MediaBrowser.Con
     {
         await writes.SerializeAsync(async token => { token.ThrowIfCancellationRequested(); _ = Disabled(userId); await users.ChangePassword(userId, password); return true; }, ct);
     }
+    public Task ValidatePolicyAsync(string policyJson, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        _ = Api.ManagedPolicy.Apply(new MediaBrowser.Model.Users.UserPolicy(), JsonSerializer.Deserialize<JsonElement>(policyJson));
+        return Task.CompletedTask;
+    }
     public async Task ApplyPolicyAsync(Guid userId, string policyJson, string? groupId, CancellationToken ct)
     {
         await writes.ApplyManagedAsync(userId, JsonSerializer.Deserialize<JsonElement>(policyJson), requireDisabled: true, enable: false, ct);

@@ -11,6 +11,7 @@ namespace AccountHub.Core;
 /// <summary>Adapter must create the reserved ID disabled atomically, never enabled/passwordless.</summary>
 public interface IInviteNativeProvisioner
 {
+    Task ValidatePolicyAsync(string policyJson, CancellationToken ct);
     Task CreateDisabledAsync(Guid userId, string username, CancellationToken ct);
     Task SetChosenPasswordAsync(Guid userId, string password, CancellationToken ct);
     Task ApplyPolicyAsync(Guid userId, string policyJson, string? groupId, CancellationToken ct);
@@ -21,12 +22,16 @@ public interface IInviteNativeProvisioner
 
 public sealed record InviteRequest(int ExpiresInMinutes = 10080, int MaxUses = 1, string Note = "", string? GroupId = null, string PolicyJson = "{}", string? DiscordUserId = null, bool CopyLink = true);
 public sealed record InviteIssuance(JsonElement Result, string? Token);
+public sealed record InviteEditRequest(string Note, int MaxUses, long ExpiresAt);
+public sealed record InviteLinkNotice(Guid Id, Guid InviteId, Guid RecipientUserId, long CreatedAt);
 
 /// <summary>Only non-secret intent is durable. A reservation is never returned to the pool after an uncertain effect.</summary>
-public sealed class InviteOnboardingService(HubStore store, CommandGate commands, TimeProvider clock, IInviteNativeProvisioner native)
+public sealed class InviteOnboardingService(HubStore store, CommandGate commands, TimeProvider clock, IInviteNativeProvisioner native, IInviteAdmission? admission = null)
 {
     private readonly SemaphoreSlim provisioning = new(1, 1);
     private readonly SemaphoreSlim finalization = new(1, 1);
+    private readonly System.Threading.Channels.Channel<bool> inboxChanged = System.Threading.Channels.Channel.CreateBounded<bool>(
+        new System.Threading.Channels.BoundedChannelOptions(1) { SingleReader = true, FullMode = System.Threading.Channels.BoundedChannelFullMode.DropWrite });
     private long Now => clock.GetUtcNow().ToUnixTimeMilliseconds();
     public static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     public static void ValidateToken(string token)
@@ -51,49 +56,209 @@ public sealed class InviteOnboardingService(HubStore store, CommandGate commands
         }, ct);
     }
 
-    public async Task<InviteIssuance> ChangeAsync(Guid actor, Guid commandId, long revision, Guid id, string action, Func<CancellationToken, Task> authorize, CancellationToken ct = default)
+    public async Task<InviteIssuance> ChangeAsync(Guid actor, Guid commandId, long revision, Guid id, string action, Func<CancellationToken, Task> authorize, CancellationToken ct = default, string? denialReason = null, string? approvalSnapshot = null)
     {
         // Revocation/rotation and the final enable decision have one ordered boundary.
         // Never hold a SQLite transaction open across the native account effect.
         await finalization.WaitAsync(ct);
-        try { return await ChangeCoreAsync(actor, commandId, revision, id, action, authorize, ct); }
+        try { return await ChangeCoreAsync(actor, commandId, revision, id, action, authorize, ct, denialReason, approvalSnapshot); }
         finally { finalization.Release(); }
     }
-    private async Task<InviteIssuance> ChangeCoreAsync(Guid actor, Guid commandId, long revision, Guid id, string action, Func<CancellationToken, Task> authorize, CancellationToken ct)
+    private async Task<InviteIssuance> ChangeCoreAsync(Guid actor, Guid commandId, long revision, Guid id, string action, Func<CancellationToken, Task> authorize, CancellationToken ct, string? denialReason, string? approvalSnapshot)
     {
-        if (action is not ("approve" or "resend" or "revoke" or "expire")) throw Invalid();
+        if (action is not ("approve" or "deny" or "resend" or "enable" or "revoke" or "expire" or "archive")) throw Invalid();
+        if (denialReason is { Length: > 500 } || (denialReason is not null && action != "deny")) throw Invalid();
+        if (approvalSnapshot is not null && (action is not ("approve" or "deny") ||
+            approvalSnapshot.Length != 64 || approvalSnapshot.Any(c => !char.IsAsciiHexDigit(c)))) throw Invalid();
+        var reason = string.IsNullOrWhiteSpace(denialReason) ? null : denialReason.Trim();
         string? raw = null;
-        var result = await commands.ExecuteAsync(actor, "invite." + action, commandId, revision, new { id }, authorize, async (db, token) =>
+        var inboxWorkChanged = false;
+        var queuedApproval = false;
+        object intent = approvalSnapshot is not null ? new { id, reason, approvalSnapshot } : action == "deny" ? new { id, reason } : new { id };
+        var result = await commands.ExecuteAsync(actor, "invite." + action, commandId, revision, intent, authorize, async (db, token) =>
         {
             var invite = await db.OnboardingInvites.SingleOrDefaultAsync(x => x.Id == id, token) ?? throw Invalid();
-            // Rotation/revocation also erase any old unsent capsule in the same commit.
-            foreach (var old in await db.InviteSecretDeliveries.Where(x => x.InviteId == id && x.Ciphertext != null).ToArrayAsync(token)) { old.Ciphertext = null; old.State = "invalidated"; }
-            if (action is "approve" or "resend")
+            if (approvalSnapshot is not null && (invite.Status != "pending_approval" || invite.ExpiresAt <= Now || ApprovalSnapshot(invite) != approvalSnapshot))
+                throw new HubException("revision_changed", "The invitation changed. Open it to review the current details");
+            if (invite.Status == "archived") throw new HubException("invite_unavailable", "Archived invitations cannot be changed");
+            if ((action == "deny" && invite.Status != "pending_approval") || (invite.Status == "denied" && action != "archive"))
+                throw new HubException("invite_unavailable", "Only pending invitations can be denied; a denied invitation cannot be reopened");
+            if (action == "enable")
             {
-                if (invite.ExpiresAt <= Now || invite.ReservedUses >= invite.MaxUses || (action == "approve" ? invite.Status != "pending_approval" : invite.Status != "active")) throw new HubException("invite_unavailable", "Invite cannot be issued");
+                if (invite.Status != "revoked" || invite.ExpiresAt <= Now || invite.CompletedUses >= invite.MaxUses)
+                    throw new HubException("invite_unavailable", "Only current disabled invitations with remaining uses can be enabled");
+                _ = SavedProfile(invite);
+                // No approval may be manufactured from a disabled status. Historical
+                // automatic issuance without an approval record returns to review.
+                if (invite.ApprovedBy is null)
+                {
+                    invite.Status = "pending_approval"; invite.TokenHash = null;
+                    invite.ApprovalNoticePending = queuedApproval = invite.ProfileJson is not null;
+                    return JsonSerializer.SerializeToElement(new { id, status = invite.Status, credentialReadback = false });
+                }
+            }
+            // Rotation/revocation also erase any old unsent capsule in the same commit.
+            foreach (var old in await db.InviteSecretDeliveries.Where(x => x.InviteId == id && x.Ciphertext != null).ToArrayAsync(token))
+            {
+                old.Ciphertext = null;
+                old.State = old.State == "sending" ? "uncertain" : "invalidated";
+                inboxWorkChanged |= old.RecipientUserId is not null;
+            }
+            var linkInNotifications = false;
+            if (action is "approve" or "resend" or "enable")
+            {
+                if (invite.ExpiresAt <= Now || (action == "enable" ? invite.CompletedUses >= invite.MaxUses : invite.ReservedUses >= invite.MaxUses) ||
+                    (action == "approve" ? invite.Status != "pending_approval" : action == "enable" ? invite.Status != "revoked" : invite.Status != "active")) throw new HubException("invite_unavailable", "Invite cannot be issued");
                 raw = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-                invite.TokenHash = Hash(raw); invite.Status = "active"; invite.ApprovedBy = actor;
-                if (invite.DiscordUserId is not null) db.InviteSecretDeliveries.Add(new InviteSecretDelivery { Id = Guid.NewGuid(), InviteId = id, Destination = invite.DiscordUserId,
-                    Ciphertext = store.Protection.CreateProtector("AccountHub.InviteDelivery.v1").Protect(raw), ExpiresAt = Math.Min(invite.ExpiresAt, Now + 300000) });
+                invite.TokenHash = Hash(raw); invite.Status = "active";
+                if (action == "approve") { invite.ApprovedBy = actor; invite.ApprovalNoticePending = false; }
+                // An approval and every later replacement go to the original requester.
+                // A different administrator cannot obtain a creator's link by rotating it.
+                if (invite.ApprovedBy is not null || invite.CreatedBy != actor)
+                {
+                    var delivery = new InviteSecretDelivery
+                    {
+                        Id = Guid.NewGuid(), InviteId = id, RecipientUserId = invite.CreatedBy,
+                        CreatedAt = Now, ExpiresAt = invite.ExpiresAt, State = "inbox_pending"
+                    };
+                    delivery.Ciphertext = InboxProtector(delivery).Protect(raw);
+                    db.InviteSecretDeliveries.Add(delivery);
+                    raw = null;
+                    linkInNotifications = inboxWorkChanged = true;
+                }
                 if (!invite.CopyLink) raw = null;
             }
-            else { invite.Status = action == "revoke" ? "revoked" : "expired"; invite.TokenHash = null; }
+            else
+            {
+                invite.Status = action switch { "archive" => "archived", "revoke" => "revoked", "deny" => "denied", _ => "expired" };
+                if (action == "deny") invite.DenialReason = reason;
+                if (action == "archive") invite.ArchivedAt = Now;
+                invite.TokenHash = null; invite.ApprovalNoticePending = false;
+            }
             // Never store the returned credential in command results. Completed retries do not disclose again.
-            return JsonSerializer.SerializeToElement(new { id, status = invite.Status, credentialReadback = false });
+            return JsonSerializer.SerializeToElement(new { id, status = invite.Status, credentialReadback = false, linkInNotifications });
         }, ct);
+        if (inboxWorkChanged) inboxChanged.Writer.TryWrite(true);
+        if (queuedApproval) store.SignalInvitationWork();
         return new(result, raw);
     }
 
-    public Task<object> ListAsync(int skip, int limit, CancellationToken ct = default)
+    public async Task<JsonElement> EditAsync(Guid actor, Guid commandId, long revision, Guid id, InviteEditRequest edit, Func<CancellationToken, Task> authorize, CancellationToken ct = default)
     {
-        if (skip < 0 || limit is < 1 or > 100) throw Invalid();
-        return store.ReadAsync<object>(async (db, token) => new { items = await db.OnboardingInvites.AsNoTracking().OrderByDescending(x => x.CreatedAt).Skip(skip).Take(limit)
-            .Select(x => new { x.Id, x.Status, x.CreatedBy, x.ApprovedBy, x.CreatedAt, x.ExpiresAt, x.MaxUses, x.ReservedUses, x.CompletedUses, x.Note, x.GroupId }).ToArrayAsync(token) }, ct);
+        if (edit.Note is null || edit.Note.Length > 500 || edit.MaxUses is < 1 or > 100) throw Invalid();
+        await finalization.WaitAsync(ct);
+        try
+        {
+            var shortenedInboxLink = false;
+            var result = await commands.ExecuteAsync(actor, "invite.edit", commandId, revision, new { id, edit }, authorize, async (db, token) =>
+            {
+                var invite = await db.OnboardingInvites.SingleOrDefaultAsync(x => x.Id == id, token) ?? throw Invalid();
+                if (invite.Status is not ("active" or "pending_approval") || invite.ExpiresAt <= Now) throw new HubException("invite_unavailable", "Only current invitations can be edited");
+                var minUses = 1; var maxUses = 100; var minExpiry = invite.CreatedAt + 15L * 60000; var maxExpiry = invite.CreatedAt + 43200L * 60000;
+                if (SavedProfile(invite) is { } profile)
+                {
+                    minUses = profile.MinUses; maxUses = profile.MaxUses;
+                    minExpiry = invite.CreatedAt + profile.MinExpiryMinutes * 60000L;
+                    maxExpiry = invite.CreatedAt + profile.MaxExpiryMinutes * 60000L;
+                }
+                if (edit.MaxUses < Math.Max(minUses, invite.ReservedUses) || edit.MaxUses > maxUses || edit.ExpiresAt <= Now || edit.ExpiresAt < minExpiry || edit.ExpiresAt > maxExpiry)
+                    throw new HubException("invite_limits", "Retain all reservations and keep use count and expiry within the saved profile limits");
+                if (invite.Status == "active" && (edit.MaxUses > invite.MaxUses || edit.ExpiresAt > invite.ExpiresAt))
+                    throw new HubException("invite_limits", "Create a replacement invitation to expand approved limits");
+                invite.Note = edit.Note; invite.MaxUses = edit.MaxUses; invite.ExpiresAt = edit.ExpiresAt;
+                shortenedInboxLink = await db.InviteSecretDeliveries.Where(d => d.InviteId == id && d.RecipientUserId != null &&
+                    d.Ciphertext != null && d.ExpiresAt > edit.ExpiresAt)
+                    .ExecuteUpdateAsync(set => set.SetProperty(d => d.ExpiresAt, edit.ExpiresAt), token) > 0;
+                return JsonSerializer.SerializeToElement(new { id, status = invite.Status });
+            }, ct);
+            if (shortenedInboxLink) inboxChanged.Writer.TryWrite(true);
+            return result;
+        }
+        finally { finalization.Release(); }
     }
-    public Task<object> DetailAsync(Guid id, CancellationToken ct = default) => store.ReadAsync<object>(async (db, token) =>
+
+    public static InvitationProfile? SavedProfile(OnboardingInvite invite)
+    {
+        if (invite.ProfileJson is null) return null;
+        try
+        {
+            return InvitationAdmission.Snapshot(invite.ProfileJson)!.Profile;
+        }
+        catch (Exception ex) when (ex is JsonException or HubException)
+        {
+            throw new HubException("invite_unavailable", "Saved invitation profile is unreadable or unsupported. Restore the original data or obtain compatibility review; do not reset it");
+        }
+    }
+    public static string ApprovalSnapshot(OnboardingInvite invite) => CanonicalJson.Hash(CanonicalJson.Serialize(new
+    {
+        invite.Id, invite.CreatedBy, invite.CreatedAt, invite.ExpiresAt, invite.MaxUses, invite.ReservedUses,
+        invite.Note, invite.GroupId, invite.PolicyJson, invite.ProfileJson
+    }));
+
+    private static object Summary(OnboardingInvite x, Func<Guid, string?>? creatorName = null)
+    {
+        var profile = SavedProfile(x);
+        return new { x.Id, x.Status, x.CreatedBy, x.ApprovedBy, x.CreatedAt, x.ExpiresAt, x.MaxUses, x.ReservedUses, x.CompletedUses, x.Note, x.DenialReason, x.GroupId,
+            profileId = profile?.Id, profileName = profile?.Name, createdByName = creatorName?.Invoke(x.CreatedBy) };
+    }
+    public Task<object> ListAsync(int skip, int limit, CancellationToken ct = default, bool includeArchived = false, Func<Guid, string?>? creatorName = null, bool pendingOnly = false, string? scope = null, Guid? focus = null)
+    {
+        if (skip < 0 || limit is < 1 or > 100 || scope is not (null or "current" or "archived" or "pending" or "closed")) throw Invalid();
+        return store.ReadAsync<object>(async (db, token) =>
+        {
+            var now = Now;
+            var invites = db.OnboardingInvites.AsNoTracking();
+            var found = focus is { } id ? await invites.SingleOrDefaultAsync(x => x.Id == id, token) : null;
+            if (found is not null)
+                scope = found.Status == "archived" ? "archived" :
+                    found.ExpiresAt <= now ? "closed" :
+                    found.Status == "pending_approval" ? "pending" :
+                    found.Status == "active" && found.CompletedUses < found.MaxUses ? "current" : "closed";
+            var filtered = scope switch
+            {
+                "current" => invites.Where(x => x.Status == "active" && x.ExpiresAt > now && x.CompletedUses < x.MaxUses),
+                "archived" => invites.Where(x => x.Status == "archived"),
+                "pending" => invites.Where(x => x.Status == "pending_approval" && x.ExpiresAt > now),
+                "closed" => invites.Where(x => x.Status != "archived" &&
+                    (x.ExpiresAt <= now || x.Status != "active" && x.Status != "pending_approval" ||
+                     x.Status == "active" && x.CompletedUses >= x.MaxUses)),
+                _ => invites.Where(x => pendingOnly ? x.Status == "pending_approval" : includeArchived || x.Status != "archived")
+            };
+            if (found is not null)
+            {
+                var newer = await filtered.CountAsync(x => x.CreatedAt > found.CreatedAt, token);
+                var ties = await filtered.Where(x => x.CreatedAt == found.CreatedAt).OrderBy(x => x.Id).Select(x => x.Id).ToListAsync(token);
+                skip = (newer + ties.IndexOf(found.Id)) / limit * limit;
+            }
+            var total = await filtered.CountAsync(token);
+            if (scope is not null && skip >= total) skip = Math.Max(0, total - 1) / limit * limit;
+            var rows = await filtered.OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id).Skip(skip).Take(limit).ToArrayAsync(token);
+            return new { items = rows.Select(x => Summary(x, creatorName)).ToArray(), total, skip, scope, focused = found?.Id };
+        }, ct);
+    }
+
+    public async Task PruneArchivedAsync(CancellationToken ct)
+    {
+        var now = Now;
+        var cutoff = now - (long)TimeSpan.FromDays(90).TotalMilliseconds;
+        static IQueryable<OnboardingInvite> Eligible(AccountHubDbContext db, long before) =>
+            db.OnboardingInvites.Where(i => i.Status == "archived" && i.ArchivedAt <= before &&
+                !db.InviteProvisioning.Any(r => r.InviteId == i.Id && r.State != "completed") &&
+                !db.InviteSecretDeliveries.Any(d => d.InviteId == i.Id &&
+                    (d.State == "sending" || d.State == "uncertain" || d.Ciphertext != null)));
+        var due = await store.ReadAsync((db, token) => Eligible(db, cutoff).AnyAsync(token), ct);
+        if (!due) return;
+        await store.WriteAsync(async (db, token) =>
+        {
+            var ids = await Eligible(db, cutoff).Select(i => i.Id).ToArrayAsync(token);
+            await db.InviteDiscordProofs.Where(p => ids.Contains(p.InviteId) && p.ExpiresAt <= now && p.BoundUserId == null).ExecuteDeleteAsync(token);
+            return await db.OnboardingInvites.Where(i => ids.Contains(i.Id)).ExecuteDeleteAsync(token);
+        }, ct);
+    }
+    public Task<object> DetailAsync(Guid id, CancellationToken ct = default, Func<Guid, string?>? creatorName = null) => store.ReadAsync<object>(async (db, token) =>
     {
         var x = await db.OnboardingInvites.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, token) ?? throw Invalid();
-        return new { x.Id, x.Status, x.ExpiresAt, x.MaxUses, x.ReservedUses, x.CompletedUses, x.Note, x.GroupId,
+        return new { invitation = Summary(x, creatorName), x.Id, x.Status, x.ExpiresAt, x.MaxUses, x.ReservedUses, x.CompletedUses, x.Note, x.GroupId,
             deliveries = await db.InviteSecretDeliveries.AsNoTracking().Where(d => d.InviteId == id).Select(d => new { d.Id, d.State, d.ExpiresAt }).ToArrayAsync(token),
             reservations = await db.InviteProvisioning.AsNoTracking().Where(r => r.InviteId == id).Select(r => new { r.Id, r.UserId, r.Username, r.State, r.CreatedAt, r.UpdatedAt }).ToArrayAsync(token) };
     }, ct);
@@ -124,6 +289,16 @@ public sealed class InviteOnboardingService(HubStore store, CommandGate commands
         ValidateUsername(username);
         var tokenHash = Hash(raw);
         var claimHash = Hash(raw + ":" + claimId.ToString("N"));
+        if (admission is not null)
+        {
+            var inviteId = await store.ReadAsync((db, token) => db.OnboardingInvites.Where(i => i.TokenHash == tokenHash).Select(i => (Guid?)i.Id).SingleOrDefaultAsync(token), ct)
+                ?? throw new HubException("invite_unavailable", "Invitation unavailable");
+            await admission.RequireAsync(inviteId, claimHash, null, ct);
+        }
+        var policyToValidate = await store.ReadAsync(async (db, token) =>
+            await db.InviteProvisioning.AnyAsync(x => x.ClaimHash == claimHash, token) ? null :
+            await db.OnboardingInvites.Where(x => x.TokenHash == tokenHash && x.Status == "active").Select(x => x.PolicyJson).SingleOrDefaultAsync(token), ct);
+        if (policyToValidate is not null) await native.ValidatePolicyAsync(policyToValidate, ct);
         var reservation = await store.WriteAsync(async (db, token) =>
         {
             var previous = await db.InviteProvisioning.SingleOrDefaultAsync(x => x.ClaimHash == claimHash, token);
@@ -170,6 +345,7 @@ public sealed class InviteOnboardingService(HubStore store, CommandGate commands
         try
         {
             if (!await ActiveAsync(row.InviteId, ct)) return PublicResult("remediation_pending");
+            if (admission is not null) await admission.RequireAsync(row.InviteId, row.ClaimHash, row.UserId, ct);
             await native.EnableAsync(row.UserId, ct);
             await CompleteAsync(row.Id, CancellationToken.None);
             return PublicResult("completed");
@@ -181,20 +357,39 @@ public sealed class InviteOnboardingService(HubStore store, CommandGate commands
         var row = await db.InviteProvisioning.SingleAsync(x => x.Id == id, token); row.State = state; row.UpdatedAt = Now;
         await AuditAsync(db, row, "invite.provisioning." + state, token); return true;
     }, ct);
-    private Task<bool> CompleteAsync(Guid id, CancellationToken ct) => store.WriteAsync(async (db, token) =>
+    private async Task CompleteAsync(Guid id, CancellationToken ct)
     {
-        var row = await db.InviteProvisioning.SingleAsync(x => x.Id == id, token);
-        if (row.State == "completed") return true;
-        row.State = "completed"; row.UpdatedAt = Now;
-        var invite = await db.OnboardingInvites.SingleAsync(x => x.Id == row.InviteId, token);
-        invite.CompletedUses++; if (invite.CompletedUses == invite.MaxUses && invite.Status == "active") invite.Status = "redeemed";
-        await AuditAsync(db, row, "invite.redeemed", token); return true;
-    }, ct);
+        var queuedHandoff = await store.WriteAsync(async (db, token) =>
+        {
+            var row = await db.InviteProvisioning.SingleAsync(x => x.Id == id, token);
+            if (row.State == "completed") return false;
+            row.State = "completed"; row.UpdatedAt = Now;
+            var invite = await db.OnboardingInvites.SingleAsync(x => x.Id == row.InviteId, token);
+            var profile = InvitationAdmission.Snapshot(invite.ProfileJson)?.Profile;
+            var queued = profile?.Seerr is not null && !await db.InviteSeerrHandoffs.AnyAsync(h => h.Id == row.Id, token);
+            if (queued)
+            {
+                var authorizer = invite.ApprovedBy ?? profile!.AuthorizedBy;
+                if (authorizer is null || authorizer == Guid.Empty)
+                    throw new HubException("invite_profile_invalid", "Seerr profile has no administrator authorization");
+                if (await db.InviteSeerrHandoffs.CountAsync(token) >= 10000) throw new HubException("unavailable", "Seerr handoff capacity reached", true);
+                db.InviteSeerrHandoffs.Add(new() { Id = row.Id, UserId = row.UserId, ActorId = authorizer.Value, DesiredJson = JsonSerializer.Serialize(profile!.Seerr), Due = Now });
+            }
+            invite.CompletedUses++; if (invite.CompletedUses == invite.MaxUses && invite.Status == "active") invite.Status = "redeemed";
+            await AuditAsync(db, row, "invite.redeemed", token);
+            return queued;
+        }, ct);
+        if (queuedHandoff) store.SignalInvitationWork();
+    }
     // Only the final enable stage is safely reconcilable without a password. Earlier ambiguous stages stay disabled.
     public async Task<object> ReconcileAsync(Guid id, CancellationToken ct = default)
     {
         var row = await store.ReadAsync((db, token) => db.InviteProvisioning.AsNoTracking().SingleAsync(x => x.Id == id, token), ct);
-        if (row.State == "ready_to_enable" && await native.IsReadyAsync(row.UserId, ct)) await CompleteAsync(id, ct);
+        if (row.State == "ready_to_enable" && await native.IsReadyAsync(row.UserId, ct))
+        {
+            if (admission is not null) await admission.RequireAsync(row.InviteId, row.ClaimHash, row.UserId, ct);
+            await CompleteAsync(id, ct);
+        }
         return PublicResult((await store.ReadAsync((db, token) => db.InviteProvisioning.AsNoTracking().SingleAsync(x => x.Id == id, token), ct)).State);
     }
     /// <summary>Explicit user recovery: never create again and never silently replay a saved password.</summary>
@@ -213,6 +408,7 @@ public sealed class InviteOnboardingService(HubStore store, CommandGate commands
         if (row.Username != username) throw new HubException("command_conflict", "Redemption intent changed");
         if (row.State == "completed") return PublicResult(row.State);
         if (!await ActiveAsync(row.InviteId, ct) || !await native.IsIncompleteAsync(row.UserId, username, ct)) return PublicResult("remediation_pending");
+        if (admission is not null) await admission.RequireAsync(row.InviteId, row.ClaimHash, null, ct);
         // Claim recovery atomically. A second caller cannot run password/policy effects concurrently.
         var claimed = await store.WriteAsync(async (db, token) =>
         {
@@ -237,17 +433,33 @@ public sealed class InviteOnboardingService(HubStore store, CommandGate commands
         catch { await StageAsync(row.Id, "recovery_interrupted", CancellationToken.None); throw new HubException("remediation_pending", "Recovery interrupted; no account was recreated"); }
     }
 
-    public async Task DeliverPendingAsync(Func<string, string, CancellationToken, Task<bool>> send, CancellationToken ct = default)
+    public async Task WaitForDeliveryWorkAsync(CancellationToken ct)
+    {
+        // Legacy Discord capsules are no longer created; only previously queued work can remain.
+        var now = Now;
+        var next = await store.ReadAsync((db, token) => db.InviteSecretDeliveries
+            .Where(x => x.RecipientUserId == null && (x.Ciphertext != null || x.State == "queued" && x.ExpiresAt > now))
+            .MinAsync(x => x.State == "queued" ? (long?)0 : x.ExpiresAt, token), ct);
+        if (next is null) await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+        else if (next.Value - Now is > 0 and var remaining)
+            await Task.Delay(TimeSpan.FromMilliseconds(remaining), ct);
+    }
+
+    public async Task<bool> DeliverPendingAsync(Func<string, string, CancellationToken, Task<bool>> send, CancellationToken ct = default)
     {
         // Expiry also erases capsules left in sending after a process crash. Never retry uncertain sends.
         var delivery = await store.WriteAsync(async (db, token) =>
         {
-            foreach (var expired in await db.InviteSecretDeliveries.Where(x => x.ExpiresAt <= Now && x.Ciphertext != null).ToArrayAsync(token)) { expired.Ciphertext = null; expired.State = "expired"; }
-            var next = await db.InviteSecretDeliveries.Where(x => x.State == "queued" && x.ExpiresAt > Now).OrderBy(x => x.ExpiresAt).FirstOrDefaultAsync(token);
+            foreach (var expired in await db.InviteSecretDeliveries.Where(x => x.RecipientUserId == null && x.ExpiresAt <= Now && x.Ciphertext != null).ToArrayAsync(token))
+            {
+                expired.Ciphertext = null;
+                expired.State = expired.State == "sending" ? "uncertain" : "expired";
+            }
+            var next = await db.InviteSecretDeliveries.Where(x => x.RecipientUserId == null && x.State == "queued" && x.ExpiresAt > Now).OrderBy(x => x.ExpiresAt).FirstOrDefaultAsync(token);
             if (next is not null) next.State = "sending";
             return next;
         }, ct);
-        if (delivery is null) return;
+        if (delivery is null) return false;
         var success = false;
         try
         {
@@ -267,6 +479,71 @@ public sealed class InviteOnboardingService(HubStore store, CommandGate commands
                 return true;
             }, CancellationToken.None);
         }
+        return true;
+    }
+
+    private IDataProtector InboxProtector(InviteSecretDelivery delivery) =>
+        store.Protection.CreateProtector("AccountHub.InviteInbox.v1", delivery.Id.ToString("D"), delivery.RecipientUserId!.Value.ToString("D"));
+
+    private static IQueryable<InviteSecretDelivery> RevealableLinks(AccountHubDbContext db, Guid user, Guid deliveryId, long now) =>
+        from delivery in db.InviteSecretDeliveries
+        join invite in db.OnboardingInvites on delivery.InviteId equals invite.Id
+        where delivery.Id == deliveryId && delivery.RecipientUserId == user && invite.CreatedBy == user &&
+            (delivery.State == "inbox_pending" || delivery.State == "inbox_available") && delivery.Ciphertext != null &&
+            delivery.ExpiresAt > now && invite.ExpiresAt > now && invite.Status == "active" &&
+            invite.ReservedUses < invite.MaxUses && invite.TokenHash != null
+        select delivery;
+
+    public Task<bool> CanRevealLinkAsync(Guid user, Guid deliveryId, CancellationToken ct) =>
+        store.ReadAsync((db, token) => RevealableLinks(db, user, deliveryId, Now).AnyAsync(token), ct);
+
+    public Task<string> RevealLinkAsync(Guid user, Guid deliveryId, Func<CancellationToken, Task> requireRecipient, CancellationToken ct) =>
+        store.WriteAsync(async (db, token) =>
+        {
+            var delivery = await RevealableLinks(db, user, deliveryId, Now).SingleOrDefaultAsync(token) ??
+                throw new HubException("invite_link_unavailable", "This link is no longer available to view");
+            await requireRecipient(token);
+            var raw = InboxProtector(delivery).Unprotect(delivery.Ciphertext!);
+            delivery.Ciphertext = null;
+            delivery.State = "viewed";
+            return raw;
+        }, ct);
+
+    public Task<InviteLinkNotice[]> PendingInboxLinksAsync(CancellationToken ct) =>
+        store.ReadAsync((db, token) => db.InviteSecretDeliveries.AsNoTracking()
+            .Where(d => d.RecipientUserId != null && d.State == "inbox_pending" && d.ExpiresAt > Now)
+            .OrderBy(d => d.CreatedAt).ThenBy(d => d.Id).Take(20)
+            .Select(d => new InviteLinkNotice(d.Id, d.InviteId, d.RecipientUserId!.Value, d.CreatedAt)).ToArrayAsync(token), ct);
+
+    public Task MarkInboxLinkPublishedAsync(Guid id, CancellationToken ct) =>
+        store.WriteAsync((db, token) => db.InviteSecretDeliveries.Where(d => d.Id == id && d.State == "inbox_pending")
+            .ExecuteUpdateAsync(set => set.SetProperty(d => d.State, "inbox_available"), token), ct);
+
+    public Task DiscardUndeliverableInboxLinkAsync(Guid id, CancellationToken ct) =>
+        store.WriteAsync((db, token) => db.InviteSecretDeliveries.Where(d => d.Id == id && d.State == "inbox_pending")
+            .ExecuteUpdateAsync(set => set.SetProperty(d => d.State, "unavailable").SetProperty(d => d.Ciphertext, (string?)null), token), ct);
+
+    public async Task<long?> ExpireInboxLinksAsync(CancellationToken ct)
+    {
+        var next = await store.ReadAsync((db, token) => db.InviteSecretDeliveries.Where(d => d.RecipientUserId != null && d.Ciphertext != null)
+            .MinAsync(d => (long?)d.ExpiresAt, token), ct);
+        var now = Now;
+        if (next is null || next > now) return next;
+        return await store.WriteAsync(async (db, token) =>
+        {
+            var links = db.InviteSecretDeliveries.Where(d => d.RecipientUserId != null && d.Ciphertext != null);
+            await links.Where(d => d.ExpiresAt <= now).ExecuteUpdateAsync(set =>
+                set.SetProperty(d => d.Ciphertext, (string?)null).SetProperty(d => d.State, "expired"), token);
+            return await links.MinAsync(d => (long?)d.ExpiresAt, token);
+        }, ct);
+    }
+
+    public async Task WaitForInboxLinkChangeAsync(TimeSpan? delay, CancellationToken ct)
+    {
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (delay is { } deadline) wait.CancelAfter(deadline);
+        try { await inboxChanged.Reader.ReadAsync(wait.Token); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
     }
     private Task<AuditAcceptance> AuditAsync(AccountHubDbContext db, InviteProvisioning row, string type, CancellationToken ct) => AuditLedger.AppendAsync(db,
         new AuditEvent { EventId = Guid.NewGuid(), Source = "account-hub", EventType = type, SubjectType = "redemption", SubjectId = row.Id.ToString("D"), OccurredAt = clock.GetUtcNow() }, clock, ct);

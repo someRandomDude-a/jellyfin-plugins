@@ -1,7 +1,7 @@
 // One registry for suite and owner-scoped tests. Planning never runs commands.
 import { pathToFileURL } from 'node:url';
 
-export const plugins = ['account-hub','discord-bridge','private-syncplay','deletion-queue','notifications','automatic-deletion-requests'];
+export const plugins = ['account-hub','discord-bridge','private-syncplay','deletion-queue','notifications'];
 const rootTests = names => names.map(name => 'scripts/' + name + '.test.mjs');
 export const commonTests = [
     ...rootTests(['admin-ui','diagnostics-ui','user-error-boundary','latest-releases','ci-fixture-regressions','docs',
@@ -11,12 +11,11 @@ export const commonTests = [
     'tests/tooling/tool-http.test.mjs'
 ];
 export const ownerTests = {
-    'account-hub': rootTests(['group-policy-ui','domain-panel','invite-public','public-link','link-return']),
+    'account-hub': rootTests(['group-policy-ui','domain-panel','invite-public','invitation-ui','public-link','link-return','seerr-ui']),
     'discord-bridge': rootTests(['discord-acceptance','discord-tunnel','discord-permissions','discord-settings-acceptance']),
     'private-syncplay': [],
-    'deletion-queue': rootTests(['removal-ui','presentation-ui']),
-    notifications: rootTests(['push-settings','notification-studio','live-poster-measurement','notification-studio-snapping','notification-catalog']),
-    'automatic-deletion-requests': []
+    'deletion-queue': rootTests(['removal-ui','presentation-ui','arr-connections-ui','deletion-workflows-ui']),
+    notifications: rootTests(['push-settings','notification-studio','notification-catalog','notification-audit','notifications-published-upgrade'])
 };
 export const mixedTests = rootTests(['web-ui','ui-safety-followup']);
 const ownerUiTests = Object.fromEntries(plugins.map(owner => [owner,
@@ -29,9 +28,8 @@ export const testProjects = {
     'account-hub': ['plugins/account-hub/tests/AccountHub.Tests/AccountHub.Tests.csproj',security,notifications,'modules/user-management/tests/Jellyfin.Plugin.UserManager.Tests/Jellyfin.Plugin.UserManager.Tests.csproj'],
     'discord-bridge': ['plugins/discord-bridge/tests/DiscordBridge.Tests/DiscordBridge.Tests.csproj',security,notifications],
     'private-syncplay': ['plugins/private-syncplay/tests/Jellyfin.Plugin.PrivateSyncPlay.Tests/Jellyfin.Plugin.PrivateSyncPlay.Tests.csproj'],
-    'deletion-queue': ['plugins/deletion-queue/tests/DeletionQueue.Tests/DeletionQueue.Tests.csproj',notifications],
-    notifications: ['plugins/notifications/tests/Notifications.Tests/Notifications.Tests.csproj',notifications],
-    'automatic-deletion-requests': ['plugins/automatic-deletion-requests/tests/AutomaticDeletionRequests.Tests/AutomaticDeletionRequests.Tests.csproj']
+    'deletion-queue': ['plugins/deletion-queue/tests/DeletionQueue.Tests/DeletionQueue.Tests.csproj','plugins/automatic-deletion-requests/tests/AutomaticDeletionRequests.Tests/AutomaticDeletionRequests.Tests.csproj',notifications],
+    notifications: ['plugins/notifications/tests/Notifications.Tests/Notifications.Tests.csproj',notifications]
 };
 export function testPlan(plugin = 'all', configuration = 'Release') {
     if (plugin !== 'all' && !plugins.includes(plugin)) throw Error('Unknown test owner: ' + plugin);
@@ -44,9 +42,9 @@ export function testPlan(plugin = 'all', configuration = 'Release') {
     for (const project of all ? ['Jellyfin.Plugins.slnx'] : testProjects[plugin]) add('.','dotnet','test',project,'-c',configuration,'--nologo','--logger','trx');
     if (all) {
         for (const path of ['plugins/account-hub/src/AccountHub/Web/workspace.js','plugins/account-hub/src/AccountHub/Web/public.js',
-            'modules/notifications/src/AccountHub.Notifications/Web/settings.js','scripts/integration.mjs','scripts/theme-acceptance.cjs',
+            'modules/notifications/src/AccountHub.Notifications/Web/settings.js','scripts/integration.mjs','scripts/browser-workflows.cjs',
             'scripts/test-combinations.mjs','plugins/account-hub/src/AccountHub/Web/group-policy.mjs','plugins/account-hub/src/AccountHub/Web/seerr-panel.mjs',
-            'plugins/account-hub/src/AccountHub/Web/invite-admin.js','plugins/account-hub/src/AccountHub/Web/invite-public.js','scripts/notification-category-acceptance.cjs']) add('.','node','--check',path);
+            'plugins/account-hub/src/AccountHub/Web/invite-admin.js','plugins/account-hub/src/AccountHub/Web/invite-public.js']) add('.','node','--check',path);
         add('modules/security','node','--check','web/security-panel.mjs');
     }
     add('.','node','plugins/private-syncplay/scripts/jellyfin-versions.mjs');

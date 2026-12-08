@@ -12,15 +12,15 @@ public sealed class BridgePermissionSettings
 public static class BridgePermissions
 {
     public static readonly BridgePermission[] Catalog = [
-        new("link", "Link account", "Begin linking; the signed-in account's override is checked at confirmation.", true),
-        new("unlink", "Unlink own account", "Remove only the caller's verified link.", true),
-        new("status", "View own account status", "Private status of the caller's account only.", true),
-        new("reset", "Request own recovery link", "Native same-account verified-session recovery still applies.", true),
-        new("invite.create", "Create account invitations", "Also requires Account Hub's creator delegation, template and quota.", false),
-        new("party.invite", "Create watch-party invitations", "Native party/session/media permissions still apply.", true),
-        new("party.guests", "Invite guest viewers", "Also requires administrator-enabled native guest sharing.", false),
-        new("party.share.dm", "Send party invitation by DM", "Only the explicitly selected recipient; no automatic resend.", true),
-        new("party.share.channel", "Share party invitation in channel", "The default /watchparty destination; requires an administrator-approved channel.", true)
+        new("link", "Link account", "A verified link connects a Discord account to a Jellyfin account after the user signs in to Jellyfin and confirms. Jellyfin checks that account's permission when they confirm.", true),
+        new("unlink", "Unlink account", "Remove the connection between Discord and Jellyfin. Both accounts stay active.", true),
+        new("status", "Check account link", "Show whether Discord is linked to an enabled Jellyfin account. Only the person running /status sees the reply.", true),
+        new("reset", "Request a recovery link", "Send a recovery link by DM. To use it, sign in to the linked Jellyfin account in the same browser and complete any verification Jellyfin requires.", true),
+        new("invite.create", "Create signup invitations", "Account Hub decides who can invite, which access new users get and how many invitations can be made.", false),
+        new("party.invite", "Create watch-party invitations", "Start from a Jellyfin playback device. Jellyfin checks access to the party and video.", true),
+        new("party.guests", "Enable guest viewer invite", "Allow watch-party guests who don't have a Jellyfin account. Guest sharing must also be allowed in Private SyncPlay.", false),
+        new("party.share.dm", "Send party invitation by DM", "Send the link privately to the Discord user selected with /watchparty.", true),
+        new("party.share.channel", "Post party invitation in a channel", "Without a DM recipient, /watchparty can post the link in the current approved channel.", true)
     ];
 
     public static bool Allowed(Configuration settings, string action, Guid? user = null)

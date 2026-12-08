@@ -29,7 +29,7 @@ public sealed class InvitationOptionsTests
         var party=Assert.Single(methods,m=>m.GetCustomAttribute<SlashCommandAttribute>()!.Name=="watchparty");
         Assert.Equal("user",Assert.Single(party.GetParameters()).Name);
         var signup=Assert.Single(methods,m=>m.GetCustomAttribute<SlashCommandAttribute>()!.Name=="invite");
-        Assert.Equal(new[]{"uses","minutes"},signup.GetParameters().Select(p=>p.Name));
+        Assert.Equal(new[]{"uses","minutes","profileId"},signup.GetParameters().Select(p=>p.Name));
         Assert.All(signup.GetParameters(),p=>Assert.True(p.IsOptional));
     }
     [Fact] public void IndependentBridgeDefaultsAreBoundedAndNativeAuthorityIsNotGranted()

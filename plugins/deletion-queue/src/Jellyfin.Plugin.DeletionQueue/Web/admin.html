@@ -1,81 +1,72 @@
-<!DOCTYPE html>
-<html><head><title>Deletion queue</title></head><body>
+<!DOCTYPE html><html><head><title>Deletion Requests</title></head><body>
 <div id="deletionQueueAdmin" data-suite-plugin="deletion-queue" data-role="page" class="page type-interior pluginConfigurationPage suiteAdmin" data-require="emby-input,emby-button,emby-checkbox,emby-select,emby-textarea">
   <link rel="stylesheet" href="../DeletionQueue/assets/admin.css" />
   <link rel="stylesheet" href="../DeletionQueue/assets/timeline.css" />
-  <div data-role="content"><div class="content-primary">
-    <h1>Deletion queue</h1>
-    <span id="dqMode" hidden></span>
-    <div id="dqDependencyStatus" data-suite-integrations role="status"></div>
-    <button is="emby-button" type="button" id="dqRefresh" class="raised">Refresh monitoring</button>
-    <p id="dqError" role="alert"></p>
-    <h2>Seerr connection</h2>
-    <form id="dqConnection">
-      <div class="inputContainer"><label for="dqUrl">Seerr base URL</label><input is="emby-input" id="dqUrl" type="url" required placeholder="https://seerr.example.com" /></div>
-      <div class="inputContainer" data-help="Leave blank to keep the saved key. Credentials are encrypted. Use HTTPS or a trusted private network."><label for="dqKey">API key</label><input is="emby-input" id="dqKey" type="password" autocomplete="new-password" /></div>
-      <button is="emby-button" type="submit" class="raised button-submit">Save connection</button>
-      <button is="emby-button" type="button" id="dqTestConnection" class="raised">Test connection</button>
-      <button is="emby-button" type="button" id="dqEnhanced" class="raised">Copy Jellyfin Enhanced connection</button>
-      <p id="dqConnectionResult" role="status" aria-live="polite"></p>
-      <p id="dqEnhancedStatus" role="status" aria-live="polite"></p>
-    </form>
-    <h2>Permissions and safety policy</h2>
-    <form id="dqPolicy">
-      <div data-help="Pause eligibility for deletion. Existing proposals and history are retained. Save policy to apply changes."><label class="checkboxContainer"><input is="emby-checkbox" id="dqSuspend" type="checkbox" /><span>Pause deletion</span></label></div>
-      <div id="dqPolicyTimeline" aria-live="polite"></div>
-      <fieldset id="dqPolicyControls" style="border:0;padding:0;margin:0;min-width:0"><legend class="hide">Removal policy</legend>
-      <ol class="dq-policy-timeline" aria-label="Removal policy timeline">
-      <li><span class="material-icons dq-policy-icon" aria-hidden="true">playlist_add</span><h3 data-help="Verified media and permission are required to enter the queue.">Request</h3>
-      <div class="selectContainer" data-help="Choose which items users may request to remove. Per-user overrides can change this permission. Recent viewers must consent unless all users are inactive."><label for="dqAuthority">Default removal permission</label><select is="emby-select" id="dqAuthority"><option value="0">Denied</option><option value="1">Own requests</option><option value="2">Any accessible item</option></select></div>
-      </li>
-      <li class="dq-policy-fork"><span class="material-icons dq-policy-icon" aria-hidden="true">call_split</span><h3>Activity or consent</h3><div class="dq-policy-paths"><section><h4>All users inactive</h4>
-      <div class="inputContainer" data-help="Consider latest playback within this many days, including unfinished playback. A complete native history check replaces a multi-day observation wait."><label for="dqDays">Playback lookback (days)</label><input is="emby-input" id="dqDays" type="number" min="1" max="365" required /></div>
-      </section><section><h4 data-help="If there are recent viewers, every one must allow the current media snapshot. Verified inactivity needs no viewer votes. Active playback blocks both paths.">All active viewers consent</h4><p>Current snapshot</p></section></div>
-      <div data-help="Optional deadline for the entire activity/consent stage, measured from request creation. Playback does not renew it. Disabled means no expiry while waiting at this stage; administrator review has its own decision limit."><label class="checkboxContainer"><input is="emby-checkbox" id="dqActivityTimeoutEnabled" type="checkbox" /><span>Limit activity/consent waiting</span></label></div>
-      <div id="dqActivityTimeoutOptions" class="inputContainer"><label for="dqActivityTimeoutDays">Waiting limit (days)</label><input is="emby-input" id="dqActivityTimeoutDays" type="number" min="1" max="365" value="45" required /></div></li>
-      <li><span class="material-icons dq-policy-icon" aria-hidden="true">admin_panel_settings</span><h3>Administrator review</h3>
-      <label class="checkboxContainer"><input is="emby-checkbox" id="dqRequireAdminApproval" type="checkbox" /><span>Require administrator approval</span></label>
-      <p data-help-for="#dqRequireAdminApproval">After either eligibility path, approve in the backlog. Denial or timeout goes directly to Cancelled; approval continues to the safety delay. Activity or policy changes require a fresh approval.</p><p id="dqApprovalPreview"></p>
-      <div id="dqApprovalOptions" class="inputContainer" data-help="The clock starts when a verified request reaches administrator review. Approval continues to the safety delay; denial or timeout closes the request. Personal settings may extend the timeout."><label for="dqApprovalDays">Decision timeout (days)</label><input is="emby-input" id="dqApprovalDays" type="number" min="1" max="365" value="30" required /></div></li>
-      <li><span class="material-icons dq-policy-icon" aria-hidden="true">hourglass_top</span><h3>Safety delay</h3>
-      <div class="inputContainer" data-help="Minimum two days, after inactivity OR all required viewer consent, verified safety checks and any required administrator approval. Fractions of a day are rounded to whole hours."><label for="dqDelayDays">Minimum delay (days)</label><input is="emby-input" id="dqDelayDays" type="number" min="2" max="365" step="any" required /></div>
-      <details><summary>Fine-tune in hours</summary><div class="inputContainer"><label for="dqHours">Deletion delay (hours)</label><input is="emby-input" id="dqHours" type="number" min="48" max="8760" required /></div></details>
-      <p data-help-for="#dqDelayDays">Personal preferences may extend this wait. Playback resets it and requires fresh consent. An enabled activity/consent waiting limit is measured from request creation, not renewed by playback.</p></li>
-      <li><span class="material-icons dq-policy-icon" aria-hidden="true">auto_delete</span><h3 data-help="Target, access, playback, consent and the delay are rechecked before one removal attempt.">Verify &amp; remove</h3>
-      <label class="checkboxContainer"><input is="emby-checkbox" id="dqAuto" type="checkbox" /><span>Opt in to automatic Seerr-managed deletion</span></label>
-      <p id="dqSeerrDependency" class="fieldDescription"></p>
-      <p data-help-for="#dqAuto">Deletes movie or whole-series files through Seerr; request history is kept. Consent and the delay still apply. Uncertain outcomes stop for review and are never automatically resent.</p>
-      </li></ol>
-      <h3>Per-user settings</h3>
-      <div class="inputContainer" data-help="Presentation only: separate recent and older retained history. This never deletes history or changes removal deadlines."><label for="dqRecentHistoryDays">Recent history (days)</label><input is="emby-input" id="dqRecentHistoryDays" type="number" min="1" max="365" value="7" required /></div>
-      <div id="dqAccounts">
-        <div class="selectContainer"><label for="dqUsers">User</label><select is="emby-select" id="dqUsers"></select></div>
-        <div class="selectContainer"><label for="dqUserAuthority">Proposal permission</label><select is="emby-select" id="dqUserAuthority"><option value="">Inherit global</option><option value="0">Denied</option><option value="1">Own requests</option><option value="2">Any accessible item</option></select></div>
-        <button is="emby-button" type="button" id="dqResetUser" class="raised">Reset selected user</button>
-        <p data-help-for="#dqResetUser">Restore inherited permission and default preferences for this user. Existing proposals and deletion safeguards are kept. Other unsaved edits are not saved.</p>
-        <button is="emby-button" type="button" id="dqResetAllPermissions" class="raised">Reset all user permissions to global</button>
-        <p data-help-for="#dqResetAllPermissions">Remove all per-user removal permissions. Personal preferences, consent, history and existing delay floors are kept. Unsaved policy edits are not saved.</p>
+  <div data-role="content"><div class="content-primary dq-workspace">
+    <h1 class="sectionTitle">Deletion Requests</h1>
+    <p id="dqError" class="dq-page-status" role="alert"></p>
+    <nav class="suiteSectionTabs" aria-label="Deletion Requests sections" data-workspace-nav>
+      <button type="button" data-workspace-tab="overview">Overview</button><button type="button" data-workspace-tab="requests">Requests</button><button type="button" data-workspace-tab="rules">Automatic rules</button><button type="button" data-workspace-tab="handlers">Handlers</button><button type="button" data-workspace-tab="manual">Manual Requests</button><button type="button" data-workspace-tab="connections">Connections</button><button type="button" data-workspace-tab="presentation">Artwork</button><button type="button" data-workspace-tab="diagnostics">Diagnostics</button>
+    </nav>
+    <section data-workspace-panel="overview" aria-labelledby="dqOverviewTitle">
+      <h2 id="dqOverviewTitle">Requests at a glance</h2>
+      <div class="dq-summary">
+        <button type="button" class="dq-summary-card" data-workspace-open="requests"><strong>View active requests →</strong><span data-active-requests hidden></span></button>
+        <button type="button" class="dq-summary-card" data-workspace-open="rules"><strong>Automatic rules</strong><span>Edit or test a rule →</span></button>
+        <button type="button" class="dq-summary-card" data-workspace-open="manual"><strong>Manual Requests</strong><span>Set permissions and routes →</span></button>
       </div>
-      </fieldset><button is="emby-button" type="submit" class="raised button-submit">Save policy</button>
-    </form>
-    <section id="dqPresentation"><header class="dq-studio-header"><h2>Collections &amp; Overlay Studio</h2><div data-suite-jobs aria-label="Scheduled maintenance tasks"></div></header><div data-presentation-editor></div><p data-presentation-status role="status">Loading presentation settings…</p></section>
-    <h2>Notifications and audit</h2>
-    <form id="dqHubSettings">
-      <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="dqHubEnabled" /><span>Enable optional Account Hub integration</span></label>
-      <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="dqPublishAudit" /><span>Publish redacted audit summaries</span></label>
-      <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="dqDeviceBell" /><span>Show local notification bell</span></label>
-      <div class="inputContainer"><label for="dqHubFallback">Hub fallback delay (minutes)</label><input is="emby-input" id="dqHubFallback" type="number" min="1" max="1440" required /></div>
-      <button is="emby-button" type="submit" class="raised button-submit">Save integration settings</button>
-    </form>
-    <details class="suiteCard"><summary>Coverage and integrity</summary><div id="dqCoverage" class="suiteTableWrap"></div></details>
-    <h2>Backlog and retained history</h2><div id="dqBacklog"></div>
-    <details class="suiteCard"><summary>Transition journal</summary><div id="dqJournal" class="suiteTableWrap"></div></details>
-    <dialog id="dqOptInDialog" class="dialog" aria-labelledby="dqOptInTitle"><div class="formDialogHeader"><h2 id="dqOptInTitle" class="formDialogHeaderTitle">Enable real automatic deletion?</h2></div><div class="formDialogContent dq-dialog-content"><p>This enables destructive requests to stock Seerr after verified inactivity or all required viewer consent, complete activity checks, any required administrator approval and the removal delay. Seerr controls Arr targeting and record/file removal; requests are retained. Only local authenticated journal/seals are used, not an independent backup-rollback witness. Older preview-only opt-ins do not enable this transport.</p></div><div class="formDialogFooter formDialogFooter-flex"><button is="emby-button" class="raised formDialogFooterItem" type="button" id="dqOptInCancel">Cancel</button><button is="emby-button" class="raised formDialogFooterItem" type="button" id="dqOptInYes">Explicitly enable deletion</button></div></dialog>
+      <div data-workspace-summary role="status"></div>
+      <div class="dq-actions"><button is="emby-button" type="button" id="dqRemovalPause" class="raised" disabled>Pause automatic removal</button></div>
+      <p id="dqRemovalPauseStatus" class="dq-page-status" role="status"></p>
+      <button is="emby-button" type="button" id="dqRefresh" class="emby-button button-flat">Refresh status</button>
+    </section>
+    <section data-workspace-panel="manual" hidden>
+      <h2>Manual Requests</h2>
+      <details class="dq-settings-card"><summary>Account permissions</summary>
+      <form id="dqPolicy">
+             <p data-help-for="#dqAuthority">Both this permission and the request source must allow the action.</p>
+            <div class="selectContainer"><label for="dqAuthority">Default permission</label><select is="emby-select" id="dqAuthority"><option value="0">Denied</option><option value="1">Own requests</option><option value="2">Any accessible item</option></select></div>
+            <details><summary>Account overrides</summary><div id="dqAccounts">
+               <div class="inputContainer"><label class="inputLabel" for="dqAccountSearch">Search accounts</label><input is="emby-input" id="dqAccountSearch" type="search" maxlength="200" /></div>
+              <div class="selectContainer"><label for="dqUsers">User</label><select is="emby-select" id="dqUsers"></select></div>
+              <div class="selectContainer"><label for="dqUserAuthority">Permission</label><select is="emby-select" id="dqUserAuthority"><option value="">Inherit default</option><option value="0">Denied</option><option value="1">Own requests</option><option value="2">Any accessible item</option></select></div>
+              <div class="dq-actions"><button is="emby-button" type="button" id="dqResetUser" class="raised">Reset selected user</button><button is="emby-button" type="button" id="dqResetAllPermissions" class="raised">Reset all permission overrides</button></div>
+            </div></details>
+        <div class="dq-savebar"><button is="emby-button" type="submit" class="raised button-submit">Save permissions</button></div>
+      </form>
+      </details>
+      <div data-manual-workspace></div>
+    </section>
+    <section data-workspace-panel="handlers" hidden aria-labelledby="dqWorkflowHeading"><h2 id="dqWorkflowHeading">Request handlers</h2><div data-workflow-settings></div></section>
+    <section data-workspace-panel="requests" hidden aria-labelledby="dqRequestsTitle">
+      <div class="dq-section-heading"><h2 id="dqRequestsTitle">Requests</h2><button is="emby-button" type="button" id="dqRefreshRequests" class="button-flat">Refresh requests</button></div>
+      <label class="dq-request-filter">Show <select id="dqRequestFilter"><option value="active">Active requests</option><option value="closed">Closed requests</option><option value="all">All requests</option></select></label>
+      <p id="dqRequestsStatus" class="dq-page-status" role="status"></p>
+      <div id="dqBacklog"></div>
+      <div id="dqRequestsPaging" class="dq-actions" hidden>
+        <button is="emby-button" type="button" id="dqPreviousRequests" class="raised">Previous page</button>
+        <button is="emby-button" type="button" id="dqNextRequests" class="raised">Next page</button>
+      </div>
+    </section>
+    <section data-workspace-panel="rules" hidden aria-labelledby="dqRulesTitle"><h2 id="dqRulesTitle">Automatic rules</h2><div data-rule-settings></div></section>
+    <section data-workspace-panel="connections" hidden aria-labelledby="dqConnectionsTitle"><h2 id="dqConnectionsTitle">Connections</h2><div data-arr-connections>
+      <section data-seerr-card class="dq-connection-card">
+        <header class="dq-connection-heading"><span class="material-icons dq-connection-icon" aria-hidden="true">link</span><div><h3>Seerr</h3><p>Optional requester details</p></div></header>
+        <p id="dqSeerrSource" class="dq-page-status" role="status"></p>
+        <div class="inputContainer" id="dqSharedSeerr" hidden><label for="dqSharedSeerrUrl">Account Hub’s internal connection URL</label><input is="emby-input" id="dqSharedSeerrUrl" type="url" readonly /></div>
+        <form id="dqConnection">
+        <div class="inputContainer"><label for="dqUrl">Separate internal connection URL</label><input is="emby-input" id="dqUrl" type="url" maxlength="2048" autocomplete="off" /></div>
+        <div class="inputContainer"><div class="dq-key-label" data-help="Enter the key from your Seerr settings. For a different URL, enter the key again even if it has the same value."><label for="dqKey">API key</label></div><input is="emby-input" id="dqKey" type="password" autocomplete="new-password" maxlength="512" /></div>
+        <div class="dq-actions"><button is="emby-button" type="submit" class="raised button-submit">Save separate connection</button><button is="emby-button" type="button" id="dqTestConnection" class="raised" disabled>Test saved connection</button><button is="emby-button" type="button" id="dqEnhanced" class="raised">Copy from Enhanced</button><button is="emby-button" type="button" id="dqRemoveSeerr" class="raised" data-tone="danger" hidden>Remove separate connection</button></div>
+        <p id="dqConnectionResult" role="status" aria-live="polite"></p><p id="dqEnhancedStatus" role="status" aria-live="polite"></p>
+      </form></section></div>
+      <div data-connection-exchange></div>
+      <details class="dq-settings-card" id="dqDeliverySettings"><summary>Request notifications and audit</summary><p id="dqHubStatus" class="dq-page-status" role="status"></p><form id="dqHubSettings"><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="dqHubEnabled" /><span>Send request notices to Notifications</span></label><p data-help-for="#dqHubEnabled">Turning this off also pauses handler inbox blocks and shared audit. New requests still require Notifications to be available.</p><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="dqPublishAudit" /><span>Publish redacted audit summaries</span></label><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="dqDeviceBell" /><span>Show local notification bell</span></label><div class="inputContainer"><label for="dqHubFallback">Wait before local notification fallback (minutes)</label><input is="emby-input" id="dqHubFallback" type="number" min="1" max="1440" required /></div><p data-help-for="#dqHubFallback">Applies to eligible request notices. Handler inbox blocks wait for shared delivery.</p><button is="emby-button" type="submit" class="raised button-submit">Save delivery settings</button></form></details>
+    </section>
+    <section data-workspace-panel="presentation" hidden><section id="dqPresentation"><h2>Artwork</h2><p class="dq-page-status" data-presentation-status role="status"></p><div data-presentation-editor></div></section></section>
+    <section data-workspace-panel="diagnostics" hidden><details class="dq-settings-card"><summary>Removal and playback checks</summary><div id="dqCoverage" class="suiteTableWrap"></div></details><details class="dq-settings-card" id="dqJournalDisclosure"><summary>Request history journal</summary><button is="emby-button" type="button" id="dqRefreshJournal" class="button-flat">Refresh journal</button><p id="dqJournalStatus" role="status"></p><div id="dqJournal" class="suiteTableWrap"></div></details>
+      <div data-dq-diagnostics></div>
+    </section>
   </div></div>
-  <script src="configurationpage?name=DeletionQueueAdminUI.js"></script>
-  <script src="configurationpage?name=DeletionQueueTimeline.js"></script>
-  <script src="configurationpage?name=DeletionQueueAdmin.js"></script>
-  <script src="configurationpage?name=DeletionQueueOverlayEditor.js"></script>
-  <script src="configurationpage?name=DeletionQueuePresentation.js"></script>
-</div>
-</body></html>
+  <script src="configurationpage?name=DeletionQueueAdminUI.js"></script><script src="configurationpage?name=DeletionQueueTimeline.js"></script><script src="configurationpage?name=DeletionQueueWorkspace.js"></script><script src="configurationpage?name=DeletionQueueAdmin.js"></script><script src="configurationpage?name=DeletionQueueArrConnections.js"></script><script src="configurationpage?name=DeletionQueueRulesCircuit.js"></script><script src="configurationpage?name=DeletionQueueRulesRouting.js"></script><script src="configurationpage?name=DeletionQueueRules.js"></script><script src="configurationpage?name=DeletionQueueRulesEngine.js"></script><script src="configurationpage?name=DeletionQueueWorkflows.js"></script><script src="configurationpage?name=DeletionQueueOverlayEditor.js"></script><script src="configurationpage?name=DeletionQueuePresentation.js"></script>
+</div></body></html>

@@ -19,6 +19,7 @@ public sealed class Configuration : BasePluginConfiguration
 {
     public bool EnablePrivateGroups { get; set; } = true;
     public bool AllowPublicGroups { get; set; } = true;
+    public bool AllowAdministratorPartyBrowsing { get; set; }
     public GroupMode DefaultMode { get; set; }
     public bool EnableGuestInvites { get; set; }
     public bool DefaultGuestPermission { get; set; }

@@ -22,7 +22,7 @@ public sealed class ServiceRegistrator : IPluginServiceRegistrator
     {
         Jellyfin.PluginSupport.SuiteDiagnostics.Register(services,"private-syncplay");
         AccountHub.Api.NotificationIntegration.RegisterNotificationTypes(services, new("private-syncplay", "1", [
-            new("party.*", "Watch parties", "An invitation or watch-party membership changes", "explicit-users", new(), [])
+            new("party.*", "Watch party activity", "A party starts or ends, or invitations, guests or permissions change", "explicit-users", new(), []) { Defaults = new(Importance: "low") }
         ]) { Grouping=new("partyId","Watch party") });
         var status = new PluginStatus();
         services.AddSingleton(status);
@@ -38,15 +38,20 @@ public sealed class ServiceRegistrator : IPluginServiceRegistrator
             return;
         }
         var core = services.LastOrDefault(x => x.ServiceType == typeof(ISyncPlayManager));
-        if (core?.ImplementationType?.FullName != "Emby.Server.Implementations.SyncPlay.SyncPlayManager"
-            || core.Lifetime != ServiceLifetime.Singleton)
+        var bindGroups = core?.ImplementationType is { } implementation ? NativePartyGroups.Bind(implementation) : null;
+        if (bindGroups is null || core?.Lifetime != ServiceLifetime.Singleton)
         {
             status.Disable("Unsupported or conflicting SyncPlay registration. Private SyncPlay is disabled; the existing engine was not replaced.");
             services.AddHostedService<PartyMaintenance>();
             return;
         }
         services.Remove(core);
-        services.AddSingleton(sp => new CoreEngine((ISyncPlayManager)ActivatorUtilities.CreateInstance(sp, core.ImplementationType)));
+        services.AddSingleton(sp =>
+        {
+            var native = (ISyncPlayManager)ActivatorUtilities.CreateInstance(sp, core.ImplementationType!);
+            return new CoreEngine(native) { Groups = bindGroups(native) };
+        });
+        services.AddSingleton<Func<Guid, NativePartyPlayback?>>(sp => sp.GetRequiredService<CoreEngine>().Groups!.Playback);
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<Func<Configuration>>(_ => () => Plugin.Instance?.Configuration ?? throw new InvalidOperationException("Plugin is not loaded."));
         services.AddSingleton<PartyStore>();
@@ -130,7 +135,16 @@ public sealed class PartyMaintenance(IServiceProvider services, PluginStatus sta
         }
         void Changed(object? sender, MediaBrowser.Model.Plugins.BasePluginConfiguration config)
         {
-            try { lock (store!.Gate) { store.Sweep((Configuration)config); media!.Reap(); } }
+            try
+            {
+                lock (store!.Gate)
+                {
+                    store.Sweep((Configuration)config);
+                    store.PublicChanges.Signal();
+                    store.AllChanges.Signal();
+                    media!.Reap();
+                }
+            }
             catch (Exception error) { Fail(error); }
         }
         try
@@ -145,30 +159,53 @@ public sealed class PartyMaintenance(IServiceProvider services, PluginStatus sta
             plugin = Plugin.Instance ?? throw new InvalidOperationException("Plugin is not loaded.");
             expected.Config.Validate();
             plugin.ConfigurationChanged += Changed;
-            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
-            while (await timer.WaitForNextTickAsync(stoppingToken))
+            while (!stoppingToken.IsCancellationRequested && status.IsAvailable)
             {
-                if (!status.IsAvailable) return;
-                lock (store.Gate)
+                await store.WaitForPartyAsync(stoppingToken);
+                using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+                while (await timer.WaitForNextTickAsync(stoppingToken))
                 {
-                    var members = store.Parties.Values.SelectMany(x => x.Members).ToArray();
-                    var memberIds = members.Select(x => x.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                    var active = sessions.Sessions.Where(x => memberIds.Contains(x.Id) && x.UserId != Guid.Empty).Where(x =>
+                    if (!status.IsAvailable) return;
+                    lock (store.Gate)
                     {
-                        var user = users.GetUserById(x.UserId);
-                        return user is not null && user.SyncPlayAccess != Jellyfin.Database.Implementations.Enums.SyncPlayUserAccessType.None
-                            && !user.Permissions.Any(p => p.Kind == Jellyfin.Database.Implementations.Enums.PermissionKind.IsDisabled && p.Value);
-                    }).ToLookup(x => x.Id, StringComparer.OrdinalIgnoreCase);
-                    foreach (var member in members.Where(x => !active[x.Key].Any(s => s.UserId == x.Value)))
-                        store.RemoveSession(member.Key);
-                    store.Sweep(expected.Config);
-                    foreach (var party in store.Parties.Values.ToArray())
-                    {
-                        var owner = users.GetUserById(party.Owner);
-                        if (owner is null || owner.Permissions.Any(p => p.Kind == Jellyfin.Database.Implementations.Enums.PermissionKind.IsDisabled && p.Value))
-                            store.Close(party.Id);
+                        if (store.Parties.Count > 0)
+                        {
+                            var members = store.Parties.Values.SelectMany(x => x.Members).ToArray();
+                            var memberIds = members.Select(x => x.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                            var identities = new Dictionary<Guid, Jellyfin.Database.Implementations.Entities.User?>();
+                            Jellyfin.Database.Implementations.Entities.User? ReadUser(Guid id)
+                            {
+                                if (!identities.TryGetValue(id, out var user))
+                                    identities[id] = user = users.GetUserById(id);
+                                return user;
+                            }
+                            var active = sessions.Sessions.Where(x => memberIds.Contains(x.Id) && x.UserId != Guid.Empty).Where(x =>
+                            {
+                                var user = ReadUser(x.UserId);
+                                return user is not null && user.SyncPlayAccess != Jellyfin.Database.Implementations.Enums.SyncPlayUserAccessType.None
+                                    && !user.Permissions.Any(p => p.Kind == Jellyfin.Database.Implementations.Enums.PermissionKind.IsDisabled && p.Value);
+                            }).ToLookup(x => x.Id, StringComparer.OrdinalIgnoreCase);
+                            foreach (var member in members.Where(x => !active[x.Key].Any(s => s.UserId == x.Value)))
+                                store.RemoveSession(member.Key);
+                            store.Sweep(expected.Config);
+                            foreach (var party in store.Parties.Values.ToArray())
+                            {
+                                // Native wait recovery can change playback without a wrapper request.
+                                // Check only groups that were waiting, on the existing maintenance tick.
+                                if (party.PlaybackAnchor?.State == MediaBrowser.Model.SyncPlay.GroupStateType.Waiting)
+                                    expected.ObservePlayback(party);
+                                foreach (var session in party.Members.Keys.Where(s => !expected.ContainsNativeSession(party, s)).ToArray())
+                                    store.RemoveSession(session);
+                                if (!store.Parties.ContainsKey(party.Id)) continue;
+                                var owner = ReadUser(party.Owner);
+                                if (owner is null || owner.Permissions.Any(p => p.Kind == Jellyfin.Database.Implementations.Enums.PermissionKind.IsDisabled && p.Value))
+                                    expected.EndParty(party.Id);
+                            }
+                        }
+                        // Reap any orphans before suspending the maintenance timer.
+                        media.Reap();
+                        if (store.Parties.Count == 0) break;
                     }
-                    media.Reap();
                 }
             }
         }

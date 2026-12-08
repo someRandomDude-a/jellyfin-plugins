@@ -3,6 +3,7 @@ import { securityLinks, securityRequest, securityErrorMessage } from './security
 // Account Hub owns navigation, recent-event history and Settings UI. This mounts only
 // the Security tab content in an existing admin page. Call returned cleanup on viewdestroy.
 export function mountSecurityPanel(root, apiClient, { safeActions = false, pending2fa } = {}) {
+    const sessionToken = apiClient.accessToken();
     const lifecycle = new AbortController();
     let disposed = false;
     let busy = false;
@@ -41,9 +42,12 @@ export function mountSecurityPanel(root, apiClient, { safeActions = false, pendi
         catch (error) { if (!disposed && error.name !== 'AbortError') message.textContent = securityErrorMessage(error); }
         finally { busy = false; }
     }
-    const request = (path, options) => securityRequest(apiClient, path, {
-        signal: lifecycle.signal, pending2fa, ...options
-    });
+    const request = async (path, options) => {
+        const check = () => { if (apiClient.accessToken() !== sessionToken) { disposed = true; lifecycle.abort(); root.replaceChildren(); throw new DOMException('Account changed. Reopen Account Hub.', 'AbortError'); } };
+        check();
+        const result = await securityRequest(apiClient, path, { signal: lifecycle.signal, pending2fa, ...options });
+        check(); return result;
+    };
     const known = value => value === null || value === undefined ? 'Unknown' : String(value);
     const factor = value => value === null || value === undefined ? 'Unknown' : value ? 'Enabled' : 'Not enabled';
 
@@ -123,7 +127,10 @@ export function mountSecurityPanel(root, apiClient, { safeActions = false, pendi
             : result.detail || `Security reported: ${result.status}.`;
     }
 
-    function confirmCommand(expected, description) {
+    async function confirmCommand(expected, description) {
+        const verification = await request('security/verification', { query: { risk: 'Destructive' } });
+        if (disposed || lifecycle.signal.aborted) return null;
+        if (typeof verification.required !== 'boolean') throw Error('Verification unavailable. Check Jellyfin Security.');
         return new Promise(resolve => {
             const dialog = element('dialog');
             dialog.className = 'dialog formDialog';
@@ -134,7 +141,7 @@ export function mountSecurityPanel(root, apiClient, { safeActions = false, pendi
             const typed = element('input'); typed.required = true; typed.autocomplete = 'off';
             const code = element('input'); code.type = 'password'; code.autocomplete = 'off'; code.maxLength = 256;
             const confirmationLabel = element('label', `Type ${expected} `); confirmationLabel.append(typed);
-            const codeLabel = element('label', 'Fresh authenticator or recovery code (unless mirror is Off or you have no factors) '); codeLabel.append(code);
+            const codeLabel = element('label', 'Fresh authenticator or recovery code '); codeLabel.append(code);
             for (const [label, control] of [[confirmationLabel, typed], [codeLabel, code]]) {
                 label.className = 'inputLabel'; control.id = 'hub-security-' + crypto.randomUUID(); label.htmlFor = control.id;
                 const wrap = element('div'); wrap.className = 'inputContainer'; label.removeChild(control); wrap.append(label, control);
@@ -143,7 +150,7 @@ export function mountSecurityPanel(root, apiClient, { safeActions = false, pendi
             }
             const submit = element('button', 'Confirm'); submit.type = 'submit';
             const cancel = element('button', 'Cancel'); cancel.type = 'button';
-            form.append(title, confirmationLabel.parentNode, codeLabel.parentNode, element('p', 'Recovery codes are single-use. No proof is cached. Email/passkey acquisition is not enabled here.'), submit, cancel);
+            form.append(title, confirmationLabel.parentNode, ...(verification.required ? [codeLabel.parentNode, element('p', 'Recovery codes are single-use. No proof is cached. Email/passkey acquisition is not enabled here.')] : []), submit, cancel);
             dialog.append(form); root.append(dialog);
             let settled = false;
             const abort = () => finish(null);
@@ -159,7 +166,7 @@ export function mountSecurityPanel(root, apiClient, { safeActions = false, pendi
             form.addEventListener('submit', event => {
                 event.preventDefault();
                 if (typed.value !== expected) { typed.setCustomValidity('Confirmation does not match'); typed.reportValidity(); typed.setCustomValidity(''); return; }
-                finish({ confirmation: typed.value, stepUp: { code: code.value || undefined } });
+                finish({ confirmation: typed.value, ...(verification.required ? { stepUp: { code: code.value || undefined } } : {}) });
             });
             dialog.showModal(); typed.focus();
         });

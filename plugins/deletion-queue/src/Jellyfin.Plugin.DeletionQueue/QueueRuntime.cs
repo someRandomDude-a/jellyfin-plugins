@@ -9,6 +9,8 @@ namespace Jellyfin.Plugin.DeletionQueue;
 
 public sealed class QueueRuntime : IDisposable, IStateStore
 {
+    // Provider opt-in is separate and defaults off, including migrated connections.
+    public static bool DirectArrExecutionIntegrated => true;
     private readonly AuthenticatedStore? store;
     private int failed;
     private long collectorFailures;
@@ -26,49 +28,76 @@ public sealed class QueueRuntime : IDisposable, IStateStore
     internal ChannelReader<bool> Reevaluations=>reevaluations.Reader;
     public void RequestReevaluation()=>reevaluations.Writer.TryWrite(true);
     public bool ReevaluationPending=>reevaluations.Reader.TryPeek(out _);
-    public const string ReleaseMode = "Seerr-managed removal — explicit automatic-deletion opt-in, complete activity coverage, current consent and delay required. Local authenticated journal; no external rollback witness.";
+    private readonly Channel<bool> hubChanges = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
+        { FullMode = BoundedChannelFullMode.DropWrite, SingleReader = true });
+    internal ChannelReader<bool> HubChanges => hubChanges.Reader;
+    public const string ReleaseMode = "Radarr and Sonarr handle media removal. Seerr is not a removal provider.";
 
     private readonly TimeProvider clock;
     private readonly HubAvailability hub;
+    private readonly ILogger<QueueRuntime> logger;
     public QueueRuntime(IApplicationPaths paths, ILogger<QueueRuntime> logger, TimeProvider clock, HubAvailability? hub = null)
     {
         this.clock = clock;
         this.hub = hub ?? new HubAvailability();
+        this.logger = logger;
         try
         {
             store = new AuthenticatedStore(Path.Combine(paths.DataPath, "deletion-queue"));
             if (store.Read().Schema == 1)
                 store.Write(Guid.NewGuid(), "migration", "AccountHubFormatV2", state => { state.Schema = 2; return true; });
+            if (store.Read().Schema == 2)
+            {
+                var metadata = new PublishedArrConnections(paths);
+                var radarr = metadata.Read(ArrSource.Radarr);
+                var sonarr = metadata.Read(ArrSource.Sonarr);
+                store.Write(Guid.NewGuid(), "migration", "BoundedRejectionV3", state =>
+                {
+                    if (radarr is not null) state.Arr.Set(ArrSource.Radarr, radarr);
+                    if (sonarr is not null) state.Arr.Set(ArrSource.Sonarr, sonarr);
+                    QueueMigrations.UpgradeToV3(state);
+                    return true;
+                });
+            }
             if (store.Read().Hub.NotificationMode != NotificationMode.Auto)
                 store.Write(Guid.NewGuid(), "migration", "AutomaticNotificationRouting", state => {
                     state.Hub.NotificationMode = NotificationMode.Auto; state.Hub.Revision++; return true;
                 });
         }
-        catch (Exception)
+        catch (Exception error)
         {
-            Interlocked.Exchange(ref failed, 1);
-            // Do not include file paths, keys or decrypted authorization records in logs.
-            try { logger.LogError("Deletion queue storage unavailable or failed integrity validation. Original state preserved; no reset performed."); } catch (Exception) { }
+            Freeze("Startup", error);
         }
     }
 
-    public QueueState Read() => Guard(() => RequireStore().Read());
-    public IReadOnlyList<JournalEntry> History() => Guard(() => RequireStore().History());
+    public QueueState Read() => Guard(nameof(Read), () => RequireStore().Read());
+    public IReadOnlyList<JournalEntry> History() => Guard(nameof(History), () => RequireStore().History());
     public T Write<T>(Guid command, string actor, string kind, Func<QueueState, T> update) {
-        var reevaluate=false;
-        var committed=Guard(() => RequireStore().Write(command, actor, kind, state =>
+        var reevaluate = false;
+        var wakeHub = false;
+        var committed=Guard(nameof(Write), () => RequireStore().Write(command, actor, kind, state =>
         {
             var policyRevision=state.Policy.Revision;var seerrRevision=state.Seerr.Revision;var coverageHealthy=state.CoverageHealthy;
+            var hubRevision = state.Hub.Revision;
+            var lastOutboxEvent = state.Outbox.LastOrDefault()?.EventId;
+            var workflowNotices = state.Proposals.Where(p => p.Workflow is not null && RequestWorkflowService.Mutable(p))
+                .ToDictionary(p => p.Id, p => (p.Workflow!.HandlerId, p.Workflow.Runtime.Notifications.Count));
             var revisions = state.Proposals.ToDictionary(p => p.Id, p => p.Revision);
             var notices = state.Notices.Select(n => n.Id).ToHashSet();
             var configurationBefore = HubIntegration.ConfigurationSummary(state);
             var result = update(state);
-            reevaluate=state.Policy.Revision!=policyRevision||state.Seerr.Revision!=seerrRevision||!coverageHealthy&&state.CoverageHealthy||kind is "PreferencesChanged" or "AdministratorApprovalChanged" or "ConsentChanged" or "AutomaticRemovalRequested" or "ProposalCreatedOrJoined" or "NotificationAction" or "ActivityCaptured";
+            reevaluate=state.Policy.Revision!=policyRevision||state.Seerr.Revision!=seerrRevision||!coverageHealthy&&state.CoverageHealthy||
+                kind is "PreferencesChanged" or "AdministratorApprovalChanged" or "ConsentChanged" or "AutomaticRemovalRequested" or
+                     "ProposalCreatedOrJoined" or "NotificationAction" or "WorkflowNotificationAction" or
+                     "RequestWorkflowsChanged" or "OwnerUndo" or "AdministratorRequestDenied" or
+                     "ArrConnectionChanged" or "MediaPresentationConfigured" or "HandlerArtworkConfigured" ||
+                 (kind is "ActivityCaptured" or "WorkflowInboxObserved") &&
+                     state.Proposals.Any(p => !revisions.TryGetValue(p.Id, out var revision) || p.Revision != revision);
             state.Hub.NotificationMode = NotificationMode.Auto;
             // Notices and proposal changes commit together, including policy/coverage/deadline changes.
             // Progress/stop events still invalidate consent and block execution,
             // but must not generate another inbox notice every playback tick.
-            if (kind != "PlaybackProgressCaptured")
+            if (kind is not ("PlaybackProgressCaptured" or "WorkflowInboxObserved" or "WorkflowInboxDeferred" or "WorkflowNotificationAction"))
                 NoticeRules.Publish(state, state.Proposals.Where(p => !revisions.TryGetValue(p.Id, out var revision) || p.Revision != revision), clock.GetUtcNow());
             object? summary = null;
             if (kind == "AccountHubPolicyReset" && result is string json)
@@ -79,20 +108,43 @@ public sealed class QueueRuntime : IDisposable, IStateStore
                     summary = new { scope = scope.GetString(), skippedAdminCount = skipped.GetInt32() };
             }
             HubIntegration.Capture(state, revisions, notices, actor, kind, clock.GetUtcNow(), hub.Ready, configurationBefore, summary);
+            wakeHub = state.Hub.Revision != hubRevision || state.Outbox.LastOrDefault()?.EventId != lastOutboxEvent ||
+                state.Proposals.Any(p => p.Workflow is { } workflow && workflow.Runtime.Notifications.Count > 0 &&
+                    RequestWorkflowService.Mutable(p) &&
+                    (!workflowNotices.TryGetValue(p.Id, out var prior) || prior != (workflow.HandlerId, workflow.Runtime.Notifications.Count)));
             return result;
         }));
-        if(reevaluate)RequestReevaluation();return committed;
+        if (reevaluate) RequestReevaluation();
+        if (wakeHub) hubChanges.Writer.TryWrite(true);
+        return committed;
     }
     private AuthenticatedStore RequireStore() => Available ? store! : throw new IntegrityException("Storage unavailable; authorization frozen.");
-    private T Guard<T>(Func<T> action)
+    private T Guard<T>(string operation, Func<T> action)
     {
         try { return action(); }
         catch (QueueException e)
         {
-            if (e.Code.EndsWith("CapacityReached", StringComparison.Ordinal)) Interlocked.Exchange(ref failed, 1);
+            if (e.Code.EndsWith("CapacityReached", StringComparison.Ordinal)) Freeze(operation, e);
             throw;
         }
-        catch (Exception) { Interlocked.Exchange(ref failed, 1); throw new IntegrityException("Plugin unavailable; original state preserved."); }
+        catch (Exception error)
+        {
+            Freeze(operation, error);
+            throw new IntegrityException("Plugin unavailable; original state preserved.");
+        }
+    }
+
+    private void Freeze(string operation, Exception error)
+    {
+        if (Interlocked.Exchange(ref failed, 1) != 0) return;
+        var integrity = error as IntegrityException;
+        // Exception messages and stack traces can contain paths or protected records.
+        try
+        {
+            logger.LogError("Deletion queue storage stopped at {Operation}/{Stage}: {FailureType} (SQLite code {SqliteCode}). Original state preserved.",
+                operation, integrity?.Stage ?? "Operation", integrity?.FailureType ?? error.GetType().Name, integrity?.SqliteCode);
+        }
+        catch (Exception) { }
     }
     public void Dispose() { try { store?.Dispose(); } catch (Exception) { Interlocked.Exchange(ref failed, 1); } }
 }

@@ -1,6 +1,7 @@
 using System.Text;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
+using MediaBrowser.Model.SyncPlay;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
@@ -106,7 +107,8 @@ public sealed class GuestNativeStreamsTests : IDisposable
         var library = new Mock<ILibraryManager>(); library.Setup(l => l.GetItemById<Video>(_video.Id, _owner)).Returns(_video);
         var sources = new Mock<IMediaSourceManager>(); sources.Setup(s => s.GetStaticMediaSources(_video, false, _owner)).Returns([_source]);
         return new GuestMedia(_store, _sessions.Object, library.Object, Mock.Of<IMediaEncoder>(), _paths.Object, users.Object,
-            new GuestEncoding(null!, _configuration.Object, sources.Object), () => _config, native: _native);
+            new GuestEncoding(null!, _configuration.Object, sources.Object),
+            _ => new NativePartyPlayback(_video.Id, GroupStateType.Playing, 0), () => _config, native: _native);
     }
 
     [Fact] public void LastGuestDetachesWithoutStoppingOrDeletingTheMembersNativeStream()

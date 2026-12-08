@@ -30,7 +30,30 @@
     }
     let disabled = false;
     let busy = false;
+    let closed = false;
     let recovery = false;
+    let discordRequired = false, discordVerified = false;
+    const discordPanel = document.createElement('section'); form.before(discordPanel);
+    async function verifyDiscord(start) {
+        const result = await post(start ? 'discord' : 'discord-status', { claimId });
+        discordRequired = result.required === true; discordVerified = result.verified === true;
+        form.hidden = disabled || discordRequired && !discordVerified;
+        if (!discordRequired) { discordPanel.replaceChildren(); return; }
+        if (discordVerified) {
+            discordPanel.replaceChildren(); const label = document.createElement('label'), confirmIdentity = document.createElement('input'); confirmIdentity.type = 'checkbox'; confirmIdentity.className = 'emby-checkbox';
+            label.append(confirmIdentity, document.createTextNode('I confirm that Discord account ' + result.discordId + ' is mine and should be linked to my new Jellyfin account.'));
+            discordPanel.append(label); form.hidden = true; confirmIdentity.onchange = () => { form.hidden = disabled || !confirmIdentity.checked; }; return;
+        }
+        if (start) {
+            discordPanel.replaceChildren(); const text = document.createElement('p'); text.textContent = 'Verify your own Discord account before signup. In the server bot, run /verify-signup with this private code and confirm:true. Never verify someone else’s code.';
+            const code = document.createElement('input'); code.readOnly = true; code.value = result.code || ''; code.setAttribute('aria-label', 'Private signup verification code'); code.className = 'emby-input';
+            const check = document.createElement('button'); check.type = 'button'; check.textContent = 'Check Discord verification'; check.className = 'emby-button raised';
+            check.onclick = async () => { if (busy) return; busy = true; check.disabled = true; try { await verifyDiscord(false); } catch (e) { status.textContent = e.message; } finally { busy = false; check.disabled = false; } };
+            const restart = document.createElement('button'); restart.type = 'button'; restart.textContent = 'Start a new verification (invalidates old code)'; restart.className = 'emby-button';
+            restart.onclick = async () => { if (busy) return; busy = true; restart.disabled = true; try { await verifyDiscord(true); } catch (e) { status.textContent = e.message; } finally { busy = false; restart.disabled = false; } };
+            discordPanel.append(text, code, check, restart);
+        } else status.textContent = 'Discord is not verified yet. Complete /verify-signup or start a new verification if the code expired.';
+    }
     const server=new URL('../',document.baseURI),loginUrl=new URL('web/index.html#/login',server);
     async function signedIn(){
         const tokens=new Set();
@@ -41,19 +64,23 @@
     }
     function alreadySignedIn(){form.hidden=true;status.textContent='You are already signed in. This invitation has not been used. To create another account, sign out or open the invitation in a private browser window.';const link=document.createElement('a');link.href=new URL('web/index.html#/home',server).href;link.textContent='Open Jellyfin';status.append(' ',link);}
     async function post(action, body) {
+        if (closed || !token) throw new Error('view_closed');
+        const requestedToken = token;
         const response = await fetch(new URL('public/v1/invites/' + action, document.baseURI), {
             method: 'POST', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer',
             headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, token })
         });
         const result = await response.json();
+        if (closed || token !== requestedToken) throw new Error('view_closed');
         if (!response.ok || !result.ok) { const error = new Error(result.error?.code || 'unavailable'); error.status = response.status;error.errorId=result.error?.errorId||result.errorId||response.headers?.get?.('X-Suite-Error-Id'); throw error; }
         return result.data;
     }
     function erase() { password.value = ''; confirm.value = ''; }
-    window.addEventListener('pagehide', () => { token = ''; erase(); });
+    window.addEventListener('pagehide', () => { closed = true; token = ''; erase(); for (const input of discordPanel.querySelectorAll('input')) input.value = ''; discordPanel.replaceChildren(); });
     form.addEventListener('submit', async event => {
         event.preventDefault();
         if (busy || !token) return;
+        if (discordRequired && !discordVerified) return;
         if (password.value !== confirm.value) { status.textContent = 'Passwords do not match.'; confirm.focus(); return; }
         busy = true; form.querySelector('button').disabled = true;
         const chosen = password.value;
@@ -71,9 +98,15 @@
                 location.replace(loginUrl.href);
             } else { recovery = true; form.querySelector('button').textContent = 'Explicitly resume my incomplete account'; }
         } catch (error) {
+            // Admission refused before any operation ran. Keep the current intent;
+            // unlike an unknown transport outcome, this does not start recovery.
+            if (error.message === 'user_creation_busy' && error.status === 503) {
+                status.textContent = 'Account creation is busy. Wait a moment, then re-enter your password and try again.';
+                return;
+            }
             recovery = recovery || error.message === 'remediation_pending' || !error.status || error.status >= 500;
             form.querySelector('button').textContent = recovery ? 'Explicitly resume my incomplete account' : 'Create account';
-            const messages={invalid_username:'Invalid or unavailable username. Choose another username.',username_unavailable:'Invalid or unavailable username. Choose another username.',invalid_request:'Check the username and password requirements, then try again.',invite_unavailable:'This invitation is unavailable, expired or has no uses remaining.',rate_limited:'Too many attempts. Please wait before trying again.',password_login_disabled:'Account creation is unavailable on this connection. Contact your administrator.',remediation_pending:'Account setup could not be completed. Contact your administrator; do not start another redemption.',command_conflict:'This signup attempt has changed. Reopen the original invitation or contact your administrator.'};
+            const messages={rating_review_required:'This invitation needs a newly reviewed parental rating. Ask an administrator for a replacement invitation.',policy_format_unsupported:'This invitation needs a compatible plugin. Ask your administrator to review it; do not start another signup.',invalid_username:'Invalid or unavailable username. Choose another username.',username_unavailable:'Invalid or unavailable username. Choose another username.',invalid_request:'Check the username and password requirements, then try again.',invite_unavailable:'This invitation is unavailable, expired or has no uses remaining.',rate_limited:'Too many attempts. Please wait before trying again.',password_login_disabled:'Account creation is unavailable on this connection. Contact your administrator.',remediation_pending:'Account setup could not be completed. Contact your administrator; do not start another redemption.',command_conflict:'This signup attempt has changed. Reopen the original invitation or contact your administrator.'};
             status.textContent = Object.hasOwn(messages,error.message)?messages[error.message]:(recovery?'We could not confirm account creation. Contact your administrator before trying again.':'Unable to create the account. Check your details or contact your administrator.');
             if(typeof error.errorId==='string'&&/^[a-f0-9-]{36}$/i.test(error.errorId))status.append(' Error ID: '+error.errorId);
             // A transport failure may follow a committed account. Preserve this in-memory claim, never issue another automatically.
@@ -93,7 +126,8 @@
             recovery = result.resumable === true;
             if (recovery) form.querySelector('button').textContent = 'Explicitly resume my incomplete account';
             status.textContent = disabled ? 'Local password login is disabled on this connection. Contact your administrator.' : 'Choose your own username and password. No automatic sign-in is performed.';
-            form.hidden = disabled; if (!disabled) username.focus();
-        } catch { status.textContent = 'This invitation is unavailable. It may be invalid, expired or fully used. Reopen the original link or contact your administrator.'; token = ''; }
+            await verifyDiscord(true);
+            if (!form.hidden) username.focus();
+        } catch (error) { if (closed) return; form.hidden = true; status.textContent = error.message === 'discord_verification_unavailable' ? 'Discord verification is temporarily unavailable. Wait, then reopen this invitation; signup has not been enabled.' : 'This invitation is unavailable. Reopen the original link or contact your administrator.'; }
     })();
 })();

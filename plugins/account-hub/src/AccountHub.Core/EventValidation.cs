@@ -13,7 +13,7 @@ public static partial class EventValidation
     {
         "changedFields", "before", "after", "errorCode", "reason", "scope", "skippedAdminCount",
         "proposalId", "partyId", "guestLabel", "revision", "removedCount", "checkpointSequence",
-        "fallbackReason", "secretName", "configured", "policy", "summary", "snapshotId", "status"
+        "fallbackReason", "secretName", "configured", "policy", "summary", "snapshotId", "status", "policyFormatVersion"
     };
     private static readonly HashSet<string> ManagedSummaryFields = new(StringComparer.Ordinal)
     {
@@ -27,7 +27,10 @@ public static partial class EventValidation
         "skippedAdminCount", "defaultMode", "createPublic", "createPrivate", "guestInvites",
         "enablePrivateGroups", "allowPublicGroups", "enableGuestInvites", "defaultGuestPermission",
         "maxViewers", "maxInviteUses", "guestLeaseSeconds", "guestVideoBitrateKbps", "maxGuestStreams",
-        "guestPlayer", "nativeNotifications", "EnableMediaPlayback", "EnableAllFolders", "EnabledFolders", "MaxParentalRating"
+        "guestPlayer", "nativeNotifications", "EnableMediaPlayback", "EnableAllFolders", "EnabledFolders", "MaxParentalRating", "MaxParentalSubRating", "$policyVersion",
+        "IsHidden", "EnableAllDevices", "EnableAllChannels", "EnableSyncTranscoding", "EnableMediaConversion", "EnablePublicSharing",
+        "EnableLiveTvAccess", "EnableLiveTvManagement", "EnableCollectionManagement", "EnableSubtitleManagement", "EnableLyricManagement",
+        "EnableRemoteControlOfOtherUsers", "EnableSharedDeviceControl", "EnableUserPreferenceAccess"
     };
 
     public static void Audit(AuditEvent value)

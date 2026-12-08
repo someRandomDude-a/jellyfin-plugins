@@ -7,6 +7,26 @@ namespace AccountHub.Notifications;
 
 public sealed class NotificationService(NotificationStore store, INotificationHost host, NotificationOptions options)
 {
+    public async Task<string> InboxReceiptAsync(string json, CancellationToken ct)
+    {
+        if (Encoding.UTF8.GetByteCount(json) > 4096) throw new NotificationException("invalid_request", "Receipt request too large", 413);
+        var query = JsonSerializer.Deserialize<NotificationReceiptQuery>(json, Contract.Json);
+        if (query is null || query.Version != 1 || query.Source is not { Length: > 0 and <= 100 } ||
+            !options.Sources.Contains(query.Source) || query.EventId == Guid.Empty || query.UserId == Guid.Empty ||
+            query.ActiveInboxRowId == Guid.Empty)
+            throw new NotificationException("invalid_request", "Invalid receipt request");
+        ct.ThrowIfCancellationRequested();
+        var found = store.ProducerInboxReceipt(query);
+        if (found is not { } row || !await host.UserExistsAsync(query.UserId, ct) ||
+            row.Event.AdminOnly && !await host.IsAdministratorAsync(query.UserId, ct) ||
+            query.ActiveInboxRowId is { } id &&
+                !(store.InboxItemForOpen(query.UserId, id, includeAdmin: true) is { Row.Dismissed: false, Row.Event.EventId: var current, Blocked: false } && current == query.EventId) ||
+            !await host.CanAccessNotificationAsync(query.UserId, row.Event, ct))
+            return Contract.Serialize(new NotificationInboxReceipt(1, "unavailable"));
+        // Current scope is rechecked by the producer access provider. Stored native
+        // read state is observational, never consent, login proof or device display.
+        return Contract.Serialize(new NotificationInboxReceipt(1, "created", row.CreatedAt, row.Event.FirstViewedAt));
+    }
     public static readonly string[] Operations = ["hello", "health", "notifications.register", "notifications.publish", "notifications.upsert", "notifications.publishBatch", "audit.publish"];
     public NotificationCatalogEntry[] Catalog()
     {
@@ -15,6 +35,23 @@ public sealed class NotificationService(NotificationStore store, INotificationHo
             catch (NotificationException) { /* An invalid optional descriptor must not hide other producers' inboxes. Publication for that producer still fails validation. */ }
         }
         return store.NotificationTypes();
+    }
+    public NotificationCatalogEntry[] CatalogForOpen()
+    {
+        var catalogs=store.NotificationTypes().ToDictionary(value=>value.Source,StringComparer.Ordinal);
+        foreach(var registration in host.NotificationRegistrations){
+            try{
+                Validation.Registration(registration,options);
+                if(catalogs.Count>=100&&!catalogs.ContainsKey(registration.Source))continue;
+                catalogs.TryGetValue(registration.Source,out var previous);
+                catalogs[registration.Source]=store.ProjectRegistration(registration,previous);
+            }catch(NotificationException){ }
+        }
+        return catalogs.Values.ToArray();
+    }
+    public bool EligibleBlockedOpen(Guid user,NotificationEvent entry,NotificationCatalogEntry[] catalogs){
+        var preferences=store.Preferences(user);
+        return entry.Severity=="critical"||Enabled(preferences,entry,"in-app",DefaultsFor(entry,catalogs)?.InApp??true)&&CategoryEnabled(preferences,entry,"in-app");
     }
     public void Register(NotificationRegistration registration) {
         Validation.Registration(registration, options);
@@ -26,10 +63,18 @@ public sealed class NotificationService(NotificationStore store, INotificationHo
     public void SaveLayout(NotificationLayoutUpdate update) { Validation.Layout(update.Layout); store.SaveNotificationLayout(update); }
     public void SaveDefaults(NotificationDefaultsUpdate update) { Validation.Defaults(update.Defaults); store.SaveNotificationDefaults(update); }
     public void SaveGrouping(NotificationGroupingUpdate update) => store.SaveNotificationGrouping(update);
-    private static NotificationTypeDefinition? Definition(NotificationEvent entry, IEnumerable<NotificationCatalogEntry> catalogs) => catalogs.FirstOrDefault(catalog => catalog.Source == (entry.Source=="account-hub"&&entry.Type.StartsWith("library.",StringComparison.Ordinal)?"notifications":entry.Source))?.Types
+    private static string CatalogSource(NotificationEvent entry) =>
+        entry.Source == "account-hub" && entry.Type.StartsWith("library.", StringComparison.Ordinal) ? "notifications" : entry.Source;
+    private static NotificationTypeDefinition? Definition(NotificationEvent entry, IEnumerable<NotificationCatalogEntry> catalogs) => catalogs.FirstOrDefault(catalog => catalog.Source == CatalogSource(entry))?.Types
         .Where(type => type.Type == entry.Type || type.Type == "*" || type.Type.EndsWith(".*", StringComparison.Ordinal) && entry.Type.StartsWith(type.Type[..^1], StringComparison.Ordinal))
         .OrderByDescending(type => type.Type == entry.Type ? int.MaxValue : type.Type.Length).FirstOrDefault();
     internal static NotificationDefaults? DefaultsFor(NotificationEvent entry, IEnumerable<NotificationCatalogEntry> catalogs) => Definition(entry, catalogs)?.Defaults;
+    internal static NotificationSettingsScope SettingsScope(NotificationEvent entry, NotificationCatalogEntry[] catalogs, bool administrator)
+    {
+        var definition = Definition(entry, catalogs);
+        return new(CatalogSource(entry), definition is not null && (administrator || definition.Recipients != "administrators") ? definition.Type : "*");
+    }
+    public string? PushDestination(NotificationEvent entry,IEnumerable<NotificationCatalogEntry> catalogs)=>Definition(entry,catalogs)?.PushNavigation=="link"&&Validation.SafeLink(entry.Link,options)?entry.Link:null;
     internal static string SharedSummary(NotificationEvent entry,IEnumerable<NotificationCatalogEntry> catalogs)
     {
         var definition=Definition(entry,catalogs);
@@ -62,7 +107,7 @@ public sealed class NotificationService(NotificationStore store, INotificationHo
         // off must also stop queued/recent popups, not promote it via a fallback.
         var catalog=catalogs.FirstOrDefault(value=>value.Source==(entry.Source=="account-hub"&&entry.Type.StartsWith("library.",StringComparison.Ordinal)?"notifications":entry.Source));
         NotificationGroup? group=null;
-        if(entry.Severity!="critical" && catalog?.Grouping is {} grouping && (store.GroupingPreferences(user).FirstOrDefault(value=>value.Source==catalog.Source)?.Enabled??grouping.DefaultEnabled)
+        if(entry.Severity!="critical" && catalog?.Grouping is {} grouping && CategoryGroupingEnabled(user,entry,catalog,preferences)
             && entry.Metadata?.GetValueOrDefault(grouping.MetadataKey) is {Length:>0 and <=500} key) {
             var label=grouping.LabelKey is null?null:entry.Metadata.GetValueOrDefault(grouping.LabelKey);
             var text=label is null?"":new string(label.Where(c=>!char.IsControl(c)).Take(200).ToArray());
@@ -70,12 +115,28 @@ public sealed class NotificationService(NotificationStore store, INotificationHo
         }
         return presented with { Importance = enabled ? Importance(preferences, entry, defaults?.Importance) : "silent", Group=group };
     }
+    private bool CategoryGroupingEnabled(Guid user, NotificationEvent entry, NotificationCatalogEntry catalog, Preference[] preferences)
+    {
+        var definitions = catalog.PreferenceCategories ?? [];
+        var exactDefinition = definitions.FirstOrDefault(category => category.Type == entry.Type);
+        if(exactDefinition is { Groupable: false })return false;
+        var choices = store.CategoryGroupingPreferences(user).Where(value => value.Source == catalog.Source).ToArray();
+        var exact = choices.Where(value => Matches(value.Type,entry.Type) && catalog.Types.Any(type => type.Type==value.Type) && definitions.FirstOrDefault(category=>category.Type==value.Type)?.Groupable!=false)
+            .OrderByDescending(value=>value.Type==entry.Type).ThenByDescending(value=>value.Type.Length).FirstOrDefault();
+        if (exact?.Enabled is { } selected) return selected;
+        var applicable = definitions.Where(category => category.Groupable && category.AppliesTo.Any(type => Matches(type, entry.Type)) && Enabled(preferences,entry with{Source=catalog.Source,Type=category.Type},"in-app",category.DefaultEnabled) &&
+            (category.MatchMetadataKey is null || (entry.Metadata?.GetValueOrDefault(category.MatchMetadataKey) ?? "").Split(',').Contains(category.MatchMetadataValue)) &&
+            !category.DisabledBy.Any(parent => Enabled(preferences, entry with { Source = catalog.Source, Type = parent }, "in-app", definitions.Single(other => other.Type == parent).DefaultEnabled)))
+            .Select(category => choices.FirstOrDefault(value => value.Type == category.Type)?.Enabled).Where(value => value.HasValue).ToArray();
+        if (applicable.Length > 0) return applicable.All(value => value == true);
+        return store.GroupingPreferences(user).FirstOrDefault(value => value.Source == catalog.Source)?.Enabled ?? catalog.Grouping!.DefaultEnabled;
+    }
     public async Task InvokeCommandAsync(Guid user, NotificationEvent entry, NotificationCommandRequest request, CancellationToken ct)
     {
         var catalogs = Catalog();
         Validation.Require(request.CommandId != Guid.Empty && request.Snapshot is { Length: <= 200 }, "Invalid action request");
         var projected = await PresentAsync(user, entry, catalogs, ct);
-        if (projected.Commands?.Any(command => command.Id == request.Id && command.Enabled && command.Revision == request.Revision && command.Snapshot == request.Snapshot) != true)
+        if (projected.Commands?.Any(command => command.Id == request.Id && command.Enabled && !command.Interactive && command.Revision == request.Revision && command.Snapshot == request.Snapshot) != true)
             throw new NotificationException("action_changed", "Request changed. Refresh and try again.", 409);
         await host.NotificationCommandsAsync(user, entry, request, ct);
     }
@@ -94,7 +155,7 @@ public sealed class NotificationService(NotificationStore store, INotificationHo
             switch (request.Operation)
             {
                 case "hello": data = new { hostVersion = "0.1.0", apiVersion = "1", operations = Operations }; break;
-                case "health": data = new { ready = store.Ready, hostVersion = "0.1.0", schemaVersion = 1, features = new[] { "inbox", "discord", "webhook", "registered-types", "layouts", "admin-alerts", "scoped-access", "commands", "upsert" } }; break;
+                case "health": data = new { ready = store.Healthy(), hostVersion = "0.1.0", schemaVersion = 1, storageSchemaVersion = 2, features = new[] { "inbox", "discord", "webhook", "registered-types", "layouts", "admin-alerts", "scoped-access", "commands", "upsert", "push-claims", "category-controls", "category-grouping" } }; break;
                 case "notifications.register":
                     if (producer is not null) throw new NotificationException("unauthorized", "Only internal plugins can register types", 403);
                     Register(request.Payload.Deserialize<NotificationRegistration>(Contract.Json) ?? throw new NotificationException("invalid_request", "Missing registration"));
@@ -203,25 +264,25 @@ public sealed class NotificationService(NotificationStore store, INotificationHo
     internal static bool CategoryEnabled(Preference[] prefs,NotificationEvent e,string channel){
         if(e.Source is not ("account-hub" or "notifications")||!e.Type.StartsWith("library.",StringComparison.Ordinal))return true;
         if(!Enabled(prefs,e with{Type="category.library.*"},channel,true))return false;
-        return LibraryCategories(e)
-            .Any(c=>Enabled(prefs,e with{Type="category.library."+c},channel,c=="all"));
+        return LibraryCategories(e).Any(c=>LibraryInterestEnabled(prefs,e,c,channel));
     }
+    private static bool LibraryInterestEnabled(Preference[] prefs,NotificationEvent e,string category,string channel) =>
+        Enabled(prefs.Where(p=>p.Type=="category.library."+category||!p.Enabled).ToArray(),e with{Type="category.library."+category},channel,false);
     private static IEnumerable<string> LibraryCategories(NotificationEvent entry) => (entry.Metadata?.GetValueOrDefault("libraryCategories") ?? "all")
-        .Split(',').Where(category => category is "all" or "requested" or "favourite" or "watchlisted").Distinct();
+        .Split(',').Where(category => category is "requested" or "favourite" or "watchlisted").Distinct();
     public static string Importance(Preference[] prefs, NotificationEvent e, string? fallback = null) {
         if (e.Severity == "critical") return "high";
         var categories = e.Source is "account-hub" or "notifications" && e.Type.StartsWith("library.", StringComparison.Ordinal)
-            ? LibraryCategories(e).Where(category => Enabled(prefs, e with { Type = "category.library." + category }, "in-app", category == "all"))
+            ? LibraryCategories(e).Where(category => LibraryInterestEnabled(prefs,e,category,"in-app"))
                 .Select(category => "category.library." + category).ToArray() : [];
         // Exact event overrides, then media categories, then narrower type
         // families, then plugin/global defaults. Overlapping media filters choose
         // the highest selected importance, never an arbitrary category-name length.
         int Specificity(Preference p) => p.Type == e.Type ? 4 : categories.Contains(p.Type) ? 3 : p.Type == "*" ? 1 : 2;
-        int Priority(string? value) => value switch { "high" => 3, "normal" => 2, "low" => 1, _ => 0 };
         return prefs.Where(p => p.Channel == "in-app" && p.Importance is not null && Matches(p.Source, e.Source)
                 && (Matches(p.Type, e.Type) || categories.Any(category => Matches(p.Type, category))))
             .OrderByDescending(Specificity).ThenByDescending(p => p.Source == e.Source)
-            .ThenByDescending(p => Specificity(p) == 2 ? p.Type.Length : 0).ThenByDescending(p => Priority(p.Importance))
+            .ThenByDescending(p => Specificity(p) == 2 ? p.Type.Length : 0).ThenByDescending(p => NotificationDeliveryModes.Priority(p.Importance))
             .Select(p => p.Importance).FirstOrDefault() ?? fallback ?? (e.AdminOnly || e.Severity is "warning" or "high" ? "high" : "normal");
     }
     public async Task RestoreBlockedAsync(Guid user,CancellationToken ct){

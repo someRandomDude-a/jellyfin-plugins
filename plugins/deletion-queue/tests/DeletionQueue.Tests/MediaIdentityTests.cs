@@ -25,7 +25,7 @@ public sealed class MediaIdentityTests
     [Fact] public void ConfigurationSaveDoesNotPreventFreshExternalObservation()
     {
         var state=QueueRulesTests.State();var p=QueueRulesTests.Propose(state);state.Seerr.Revision++;
-        QueueRules.CloseExternalChange(state,p.Id,p.Revision,p.Target.Fingerprint,new("RemovedOutsideQueue"){ConnectionRevision=state.Seerr.Revision},QueueRulesTests.Now);
+        QueueRules.CloseExternalChange(state,p.Id,p.Revision,p.Target.Fingerprint,new("RemovedOutsideQueue"),QueueRulesTests.Now);
         Assert.True(p.Terminal);Assert.Null(p.FilesDeletedAt);Assert.Null(p.Claim);
     }
     [Fact] public void FailureDiagnosticsAreAllowlistedNotExceptionMessages()

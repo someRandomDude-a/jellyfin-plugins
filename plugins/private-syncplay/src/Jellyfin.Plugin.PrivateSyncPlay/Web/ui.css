@@ -14,29 +14,247 @@
 .privateSyncPlayDialog .formDialogHeader { display: flex; align-items: center; gap: 1em; flex: 0 0 auto; }
 .privateSyncPlayDialog .formDialogContent { overflow: auto; min-block-size: 0; overscroll-behavior: contain; }
 .privateSyncPlayDialog .dialogContentInner { display: flex; flex-direction: column; gap: .75em; }
-.privateSyncPlayDialog .privateSyncPlaySection { padding-block: 1em; border-block-end: 1px solid currentColor; }
+.privateSyncPlayDialog .privateSyncPlaySection { padding-block: .5em; }
+.privateSyncPlayDialog .privateSyncPlayDisclosure { padding-block: .65em; border-block-start: 1px solid var(--theme-border-color, currentColor); }
+.privateSyncPlayDialog .privateSyncPlayDisclosure > summary { cursor: pointer; font-weight: 600; padding: .35em 0; }
+.privateSyncPlayDialog .privateSyncPlayDisclosure[open] > summary { margin-block-end: .75em; }
+.privateSyncPlayDialog .sectionTitle, .privateSyncPlayDialog .fieldDescription { margin-block: .4em; }
+.privateSyncPlayDialog [data-psp-status]:empty { display: none; }
 .privateSyncPlayDialog .privateSyncPlayFieldGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14em), 1fr)); gap: 1em; }
 .privateSyncPlayDialog .privateSyncPlayFieldGrid > *, .privateSyncPlayDialog .inputContainer { min-inline-size: 0; }
 .privateSyncPlayDialog .emby-input { box-sizing: border-box; max-inline-size: 100%; }
-.privateSyncPlayDialog .privateSyncPlayActionRow { display: flex; flex-wrap: wrap; gap: .75em; }
+.privateSyncPlayDialog .privateSyncPlayActionRow { display: flex; flex-wrap: wrap; align-items: end; gap: .75em; }
 .privateSyncPlayDialog .privateSyncPlayActionRow > .emby-button { inline-size: auto; flex: 1 1 10em; margin: 0; }
+.privateSyncPlayDialog .privateSyncPlayActionRow > .inputContainer { flex: 3 1 12em; margin-block: 0; }
 .privateSyncPlayDialog .privateSyncPlayInviteResult:empty { display: none; }
 .privateSyncPlayDialog .dialogContentInner { padding-block-end: 1.5em; }
 .privateSyncPlayDialog .privateSyncPlayClose { margin-inline-start: auto; }
 .privateSyncPlayDialog .listItemBody { min-inline-size: 0; overflow-wrap: anywhere; }
-.privateSyncPlayDialog .privateSyncPlayTableScroll { overflow-x: auto; }
-.privateSyncPlayDialog .privateSyncPlayParticipants { min-inline-size: 34em; }
-.privateSyncPlayDialog .privateSyncPlayParticipants td, .privateSyncPlayDialog .privateSyncPlayParticipants th { vertical-align: top; }
-.privateSyncPlayDialog .privateSyncPlayParticipants .checkboxContainer { margin-block: .5em; }
+.privateSyncPlayDialog .privateSyncPlayTableScroll { max-block-size: min(50vh, 24em); overflow: auto; }
+:is(.privateSyncPlayWorkspace, .privateSyncPlayCompactConfirm)[open] {
+    --psp-surface: var(--jf-palette-background-default, var(--theme-background-color, Canvas));
+    --psp-panel: var(--jf-palette-background-paper, var(--psp-surface));
+    --psp-line: var(--jf-palette-divider, var(--theme-border-color, color-mix(in srgb, currentColor 22%, transparent)));
+    --psp-accent: var(--jf-palette-primary-main, var(--theme-primary-color, currentColor));
+    --psp-focus: var(--jf-palette-secondary-main, var(--psp-accent));
+}
+.privateSyncPlayWorkspace[open] {
+    inline-size: min(38em, calc(100vw - 1em));
+    padding: 0;
+    --psp-row: color-mix(in srgb, currentColor 5%, transparent);
+    --psp-switch-on: var(--jf-palette-success-main, #367b51);
+    --psp-switch-on-text: var(--jf-palette-success-contrastText, #fff);
+    --psp-switch-off: var(--jf-palette-action-disabledBackground, color-mix(in srgb, currentColor 15%, transparent));
+    background-color: var(--psp-panel);
+    color: var(--jf-palette-text-primary, inherit);
+    border: 1px solid var(--psp-line);
+    border-radius: 1em;
+    box-shadow: 0 1em 3.5em rgb(0 0 0 / .24);
+}
+.privateSyncPlayWorkspace[open]:has(.privateSyncPlayGuestConfirm:not([hidden])) {
+    --psp-guest-confirm-inset: min(var(--psp-guest-confirm-top), max(.5em, 100dvh - 15em));
+    top: var(--psp-guest-confirm-inset);
+    bottom: auto;
+    margin-block: 0;
+    max-block-size: calc(100dvh - var(--psp-guest-confirm-inset) - .5em);
+}
+html:has(.privateSyncPlayWorkspace[open]) { overflow: hidden; overscroll-behavior: none; }
+.privateSyncPlayWorkspace::backdrop { background: var(--jf-palette-Backdrop-background, rgb(0 0 0 / .52)); }
+.privateSyncPlayWorkspace [hidden] { display: none !important; }
+.privateSyncPlayWorkspace .formDialogHeader {
+    justify-content: space-between;
+    align-items: start;
+    gap: .75em;
+    padding: .65em .7em .65em 1.15em;
+    border-block-end: 1px solid var(--psp-line);
+}
+.privateSyncPlayHeading { min-inline-size: 0; align-self: center; }
+.privateSyncPlayWorkspace .formDialogHeaderTitle { margin: 0; overflow-wrap: anywhere; font-size: 1.25em; font-weight: 650; line-height: 1.2; }
+.privateSyncPlayPartyMeta { display: flex; flex-wrap: wrap; align-items: center; gap: .4em .65em; margin-block-start: .45em; }
+.privateSyncPlayHeading > .privateSyncPlayBadge { margin-block-start: .4em; }
+.privateSyncPlayWorkspace .privateSyncPlayClose { display: inline-grid; flex: none; place-items: center; min-inline-size: 2.75rem; min-block-size: 2.75rem; padding: 0; margin: 0; }
+.privateSyncPlayWorkspace .pspCloseLabel { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
+.privateSyncPlayWorkspace .dialogContentInner { gap: .75em; padding: 1em 1.15em 1.15em; }
+.privateSyncPlayWorkspaceBody { display: flex; flex-direction: column; gap: .75em; min-inline-size: 0; }
+.privateSyncPlayPartyBrowser { padding-block-start: .65em; border-block-start: 1px solid var(--psp-line); }
+.privateSyncPlayPartyBrowser .sectionTitle { margin: 0 0 .5em; font-size: 1em; font-weight: 600; }
+.privateSyncPlayWorkspace .privateSyncPlayDisclosure {
+    padding: 0 .8em;
+    border: 1px solid var(--psp-line);
+    border-radius: .6em;
+    background-color: var(--psp-row);
+}
+.privateSyncPlayWorkspace .privateSyncPlayDisclosure[open] { padding-block-end: .8em; }
+.privateSyncPlayWorkspace .privateSyncPlayDisclosure > summary { padding: .65em 0; min-block-size: 1.2em; }
+.privateSyncPlayWorkspace .privateSyncPlayDisclosure[open] > summary { margin-block-end: .35em; }
+.privateSyncPlayWorkspace .privateSyncPlaySection { display: flex; flex-direction: column; gap: .45em; padding: 0; }
+.privateSyncPlayWorkspace .privateSyncPlayActionRow { gap: .45em; align-items: end; }
+.privateSyncPlayWorkspace .inputContainer, .privateSyncPlayWorkspace .selectContainer { margin-block: 0; }
+.privateSyncPlayWorkspace .emby-select { inline-size: 100%; }
+.privateSyncPlayWorkspace .selectArrowContainer { inset-block: 0; display: flex; align-items: center; }
+.privateSyncPlayWorkspace .selectArrow { margin-block-start: 0; }
+.privateSyncPlayWorkspace .emby-button { flex: 0 0 auto; align-self: start; inline-size: auto; margin: 0; padding: .42em .65em; min-block-size: 2.25em; border-radius: .45em; }
+.privateSyncPlayWorkspace .formDialogHeader > .emby-button { align-self: center; font-size: .87em; }
+.privateSyncPlayWorkspace .privateSyncPlayNativeSettings { align-self: center; padding-inline: .65em; font-size: .85em; text-transform: none; white-space: nowrap; }
+.privateSyncPlayWorkspace .privateSyncPlayActionRow > .emby-button { align-self: end; }
+.privateSyncPlayWorkspace .privateSyncPlayActionRow > .inputContainer { flex: 1 1 8em; margin: 0; }
+.privateSyncPlayWorkspace :is(button, summary, [role="region"]):focus-visible { outline: 2px solid var(--psp-focus); outline-offset: 2px; }
+.privateSyncPlayWorkspace .privateSyncPlayCode > .emby-button,
+.privateSyncPlayWorkspace .privateSyncPlayCreateActions > .emby-button { flex: 0 0 auto; min-block-size: 2.65rem; }
+.privateSyncPlayWorkspace .privateSyncPlayInviteRow .inputLabel { position: absolute; inline-size: 1px; block-size: 1px; clip-path: inset(50%); overflow: hidden; }
+.privateSyncPlayWorkspace .privateSyncPlayFieldGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5em .65em; align-items: start; }
+.privateSyncPlayWorkspace .privateSyncPlayCreateGrid { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.privateSyncPlayCreateGrid > :only-child { grid-column: 1 / -1; }
+.privateSyncPlayCreateActions { justify-content: space-between; margin-block-start: .65em; }
+.privateSyncPlayWorkspace .privateSyncPlayCreateActions > .inputContainer { flex: 0 1 9em; }
+.privateSyncPlayWorkspace .privateSyncPlayShareCode input { font-variant-numeric: tabular-nums; letter-spacing: .12em; }
+.privateSyncPlayInviteOptions { position: relative; }
+.privateSyncPlayWorkspace .privateSyncPlayInviteOptions summary { padding-inline-end: 9em; }
+.privateSyncPlayWorkspace .privateSyncPlayInviteOptions > .emby-button { position: absolute; inset-block-start: .3em; inset-inline-end: .45em; min-block-size: 1.95em; padding: .25em .55em; font-size: .84em; }
+.privateSyncPlayInviteFields { display: flex; flex-wrap: wrap; align-items: end; gap: .3em .45em; }
+.privateSyncPlayInviteFields > * { flex: 1 1 5em; }
+.privateSyncPlayInviteFields > .privateSyncPlaySwitch { align-self: stretch; justify-content: center; min-block-size: 2.65em; }
+.privateSyncPlayInviteFields .privateSyncPlaySwitchTrack { --psp-switch-track-height: 1.3em; inline-size: 2.4em; }
+.privateSyncPlayWorkspace .privateSyncPlayInviteResult:not(:empty) { display: grid; gap: .2em; padding: .4em; border: 1px solid var(--psp-line); border-radius: .6em; }
+.privateSyncPlayInviteRow { display: grid; grid-template-columns: minmax(0, 4fr) repeat(2, minmax(0, 1fr)); align-items: end; gap: .25em; }
+.privateSyncPlayWorkspace .privateSyncPlayInviteRow > .emby-button { display: grid; place-items: center; text-align: center; align-self: stretch; min-inline-size: 0; inline-size: 100%; padding: .2em .1em; font-size: .84em; text-transform: none; overflow-wrap: anywhere; }
+.privateSyncPlayWorkspace .privateSyncPlayInviteResult .fieldDescription { margin: 0; }
+.privateSyncPlayWorkspace .privateSyncPlayInviteDone { display: grid; place-items: center; justify-self: center; inline-size: 8em; min-block-size: 2.65em; font-size: .84em; padding: .2em .6em; }
+.privateSyncPlayFooter { display: flex; flex-wrap: wrap; justify-content: center; gap: .45em; padding-block-start: .2em; }
+.privateSyncPlayWorkspace :is(.privateSyncPlayFooter, .privateSyncPlayGuestConfirm) > .emby-button { font-size: .84em; padding: .25em .45em; text-transform: none; }
+.privateSyncPlayWorkspace .privateSyncPlayFooter > .emby-button { display: flex; justify-content: center; align-items: center; text-align: center; inline-size: 7.5em; max-inline-size: 100%; }
+.privateSyncPlayCompactConfirm[open] {
+    inline-size: min(22em, calc(100vw - 2em));
+    background: var(--psp-panel);
+    border: 1px solid var(--psp-line);
+    border-radius: .8em;
+    box-shadow: 0 .75em 2.5em rgb(0 0 0 / .24);
+}
+.privateSyncPlayCompactConfirm .formDialogHeader { padding: .85em 1em 0; }
+.privateSyncPlayCompactConfirm .formDialogHeaderTitle { margin: 0; font-size: 1.15em; font-weight: 650; }
+.privateSyncPlayCompactConfirm .dialogContentInner { gap: .75em; padding: .55em 1em 1em; }
+.privateSyncPlayCompactConfirm .fieldDescription { margin: 0; }
+.privateSyncPlayConfirmActions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5em; }
+.privateSyncPlayConfirmActions > .emby-button { margin: 0; min-inline-size: 0; padding: .4em .6em; border-radius: .45em; text-align: center; text-transform: none; }
+.privateSyncPlayCompactConfirm button:focus-visible { outline: 2px solid var(--psp-focus); outline-offset: 2px; }
+.privateSyncPlayWorkspace [data-psp-status]:not(:empty) { border-inline-start: .2em solid var(--psp-accent); padding: .35em .6em; margin: 0; }
+.privateSyncPlaySwitch { display: flex; align-items: center; position: relative; gap: .45em; min-block-size: 2em; cursor: pointer; }
+.privateSyncPlaySwitch input { position: absolute; opacity: 0; }
+.privateSyncPlaySwitchTrack {
+    --psp-switch-track-height: 1.05em;
+    position: relative;
+    flex: none;
+    box-sizing: content-box;
+    inline-size: 2em;
+    block-size: var(--psp-switch-track-height);
+    background: var(--psp-switch-off);
+    border: 1px solid var(--psp-line);
+    border-radius: 1em;
+}
+.privateSyncPlaySwitchTrack::after {
+    content: '';
+    position: absolute;
+    inset-block: .18em;
+    inset-inline-start: .18em;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: currentColor;
+}
+.privateSyncPlaySwitch input:checked ~ .privateSyncPlaySwitchTrack { color: var(--psp-switch-on-text); background: var(--psp-switch-on); border-color: var(--psp-switch-on); }
+.privateSyncPlaySwitch input:checked ~ .privateSyncPlaySwitchTrack::after { inset-inline-start: calc(100% - var(--psp-switch-track-height) + .18em); }
+.privateSyncPlaySwitch input:focus-visible ~ .privateSyncPlaySwitchTrack { outline: 2px solid var(--psp-focus); outline-offset: 2px; }
+.privateSyncPlayGuestAccess { display: grid; min-inline-size: 0; }
+.privateSyncPlayGuestAccess > * { grid-area: 1 / 1; align-self: start; }
+.privateSyncPlayGuestAccess > [inert] { visibility: hidden; }
+.privateSyncPlayGuestConfirm { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .3em; }
+.privateSyncPlayWorkspace .privateSyncPlayGuestConfirm > .emby-button { align-self: stretch; min-inline-size: 0; white-space: normal; overflow-wrap: anywhere; }
+.privateSyncPlayGuestWarning { grid-column: 1 / -1; font-size: .92em; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: no-preference) {
+    :is(.privateSyncPlayWorkspace, .privateSyncPlayCompactConfirm) .emby-button > .emby-button-foreground { display: inline-block; transition: translate .14s ease-out, opacity .14s ease-out; }
+    :is(.privateSyncPlayWorkspace, .privateSyncPlayCompactConfirm) .emby-button:enabled:active > .emby-button-foreground { translate: 0 .08em; opacity: .78; }
+    .privateSyncPlayWorkspace .privateSyncPlaySwitchTrack { transition: background-color .16s ease-out, border-color .16s ease-out, color .16s ease-out; }
+    .privateSyncPlayWorkspace .privateSyncPlaySwitchTrack::after { transition: inset-inline-start .16s ease-out, scale .14s ease-out; }
+    .privateSyncPlayWorkspace .privateSyncPlaySwitch:active input:enabled ~ .privateSyncPlaySwitchTrack::after { scale: .87; }
+    .privateSyncPlayGuestConfirm > :is(.button-delete, .privateSyncPlayGuestWarning) { animation: privateSyncPlayGuestPromptIn .16s ease-out .12s both; }
+    @keyframes privateSyncPlayGuestPromptIn {
+        from { opacity: 0; visibility: hidden; }
+        to { opacity: 1; visibility: visible; }
+    }
+}
+.privateSyncPlayWorkspace .privateSyncPlayTableScroll { max-block-size: min(27vh, 12em); border: 1px solid var(--psp-line); border-radius: .45em; background: var(--psp-surface); }
+.privateSyncPlayWorkspace .privateSyncPlayTable { inline-size: 100%; border-collapse: separate; border-spacing: 0; margin: 0; font-size: .92em; }
+.privateSyncPlayTable :is(th, td) { padding: .38em .5em; text-align: start; vertical-align: middle; border-block-end: 1px solid var(--psp-line); overflow-wrap: anywhere; }
+.privateSyncPlayTable thead th { position: sticky; inset-block-start: 0; z-index: 1; background: var(--psp-panel); font-size: .87em; }
+.privateSyncPlayTable tbody tr:last-child > * { border-block-end: 0; }
+.privateSyncPlayTable tbody tr:nth-child(even) { background: var(--psp-row); }
+.privateSyncPlayTable tbody .privateSyncPlayOwned { background: color-mix(in srgb, var(--psp-accent) 13%, transparent); }
+.privateSyncPlayTable .privateSyncPlayOwned > th { border-inline-start: .2em solid var(--psp-accent); }
+.privateSyncPlayWorkspace .privateSyncPlayBadge, .privateSyncPlayState {
+    display: inline-block;
+    padding: .14em .45em;
+    border-radius: 1em;
+    border: 1px solid var(--psp-line);
+    background: var(--psp-row);
+    font-size: .85em;
+    font-weight: 500;
+    white-space: nowrap;
+}
+.privateSyncPlayPartyMeta .privateSyncPlayBadge[data-mode="Private"] { background: color-mix(in srgb, currentColor 12%, var(--psp-panel)); }
+.privateSyncPlayWorkspace .privateSyncPlayBadge[data-mode="Public"] { background: var(--psp-switch-on); color: var(--psp-switch-on-text); border-color: var(--psp-switch-on); }
+.privateSyncPlayState, .privateSyncPlayRowStatus { font-size: .84em; }
+.privateSyncPlayTable td:last-child { min-inline-size: 4.5em; }
+.privateSyncPlayTable td:last-child button { display: block; margin-block: .15em; }
+.privateSyncPlayViewerCount { font-variant-numeric: tabular-nums; font-size: .9em; white-space: nowrap; }
+.privateSyncPlayAvatars { display: flex; align-items: center; margin-block-start: .16em; }
+.privateSyncPlayAvatars:empty { display: none; }
+.privateSyncPlayAvatar {
+    position: relative;
+    display: grid;
+    flex: 0 0 1.4em;
+    block-size: 1.4em;
+    place-items: center;
+    border: 1px solid var(--psp-line);
+    border-radius: 50%;
+    background: var(--psp-panel);
+    font-size: .85em;
+    overflow: hidden;
+}
+.privateSyncPlayAvatar + .privateSyncPlayAvatar { margin-inline-start: -.14em; }
+.privateSyncPlayAvatar .material-icons { font-size: .95em; }
+.privateSyncPlayAvatar img { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; object-fit: cover; }
+.privateSyncPlayMedia { display: flex; gap: .35em; align-items: center; min-inline-size: 7em; }
+.privateSyncPlayThumb { position: relative; flex: none; inline-size: 2.65em; block-size: 2em; background: var(--psp-row); border-radius: .25em; }
+.privateSyncPlayThumb img { inline-size: 100%; block-size: 100%; object-fit: cover; border-radius: inherit; }
+.privateSyncPlayThumb span { position: absolute; inset: auto 0 0 auto; padding-inline: .25em; border: 1px solid currentColor; border-radius: .3em; font-size: .82em; background: var(--psp-surface); }
+.privateSyncPlayWorkspace [data-state="Playing"] { color: color-mix(in srgb, var(--jf-palette-success-main, #388e3c) 55%, var(--jf-palette-text-primary, currentColor)); }
+.privateSyncPlayWorkspace [data-state="Paused"] { color: color-mix(in srgb, var(--jf-palette-warning-main, #e67e22) 55%, var(--jf-palette-text-primary, currentColor)); }
+.privateSyncPlayMediaTitle, .privateSyncPlayMedia small { display: block; line-height: 1.2; }
+.privateSyncPlayMedia progress { display: block; inline-size: 100%; block-size: .3em; margin-block-start: .2em; accent-color: var(--psp-accent); }
+.privateSyncPlaySavedLink { display: flex; align-items: center; justify-content: space-between; gap: .5em; border-block-end: 1px solid var(--psp-line); padding: .2em 0; }
+.privateSyncPlaySavedLink span { min-inline-size: 0; overflow-wrap: anywhere; }
+@media (max-width: 30em) {
+    .privateSyncPlayWorkspace .dialogContentInner { padding-inline: .85em; }
+    .privateSyncPlayWorkspace .formDialogHeader { padding-inline-start: .85em; }
+    .privateSyncPlayWorkspace :is(.privateSyncPlayCode, .privateSyncPlayInviteRow, .privateSyncPlayFooter) > .emby-button { min-block-size: 2.75rem; }
+    .privateSyncPlayWorkspace .privateSyncPlayInviteRow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .privateSyncPlayWorkspace .privateSyncPlayInviteRow > .inputContainer { grid-column: 1 / -1; }
+    .privateSyncPlayWorkspace .privateSyncPlayDisclosure > summary { min-block-size: 2.5rem; box-sizing: border-box; align-content: center; }
+    .privateSyncPlayPartyMeta { column-gap: .4em; }
+    .privateSyncPlayWorkspace .privateSyncPlayPartyMeta > :is(.privateSyncPlayBadge, .privateSyncPlayNativeSettings) { font-size: .78em; padding-inline: .4em; }
+    .privateSyncPlayTable :is(th, td) { padding-inline: .35em; }
+}
 .privateSyncPlayGuest { margin: 0; }
 .privateSyncPlayGuest .privateSyncPlayContent { max-inline-size: none; margin: 0; padding: 0; }
 .privateSyncPlayGuest:not(.privateSyncPlayWatching):not(.privateSyncPlayPreview) .privateSyncPlayContent { padding: 1.5em; }
+.privateSyncPlayGuest.privateSyncPlayInvitation .privateSyncPlayContent,
+.privateSyncPlayGuest:not(.privateSyncPlayWatching):not(.privateSyncPlayPreview) .privateSyncPlayContent { max-inline-size: 32em; margin-inline: auto; }
 .privateSyncPlayGuest.privateSyncPlayWatching { overflow: hidden; }
 .privateSyncPlayWatching .privateSyncPlayContent > p { display: none; }
 .privateSyncPlayGuest #videoOsdPage { position: fixed; inset: 0; margin: 0; padding: 0; box-sizing: border-box; inline-size: 100%; block-size: 100dvh; min-block-size: 0; overflow: hidden; }
 .privateSyncPlayGuest .privateSyncPlayVideo { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; object-fit: contain; }
 .privateSyncPlayPlayer .videoOsdBottom { position: absolute; inset-block-end: 0; inset-inline: 0; box-sizing: border-box; padding-block-start: clamp(.5em, 5vh, 2em); padding-block-end: .5em; max-block-size: calc(100% - 3em); overflow-y: auto; }
 .privateSyncPlayPlayer .privateSyncPlayPlayerHeader { position: absolute; inset-block-start: 0; inset-inline: 0; display: flex; align-items: center; padding: .5em; }
+.privateSyncPlayPlayer #playerStatus:empty, .privateSyncPlayPlayer #mediaTitle:empty, .privateSyncPlayPlayer #subtitleStatus:empty { display: none; }
 .privateSyncPlayPlayer .osdControls { padding: .5em 1em; }
 .privateSyncPlayPlayer .privateSyncPlayPlayerButtons, .privateSyncPlayPlayer .volumeButtons, .privateSyncPlayPositionRow { display: flex; align-items: center; gap: .5em; }
 .privateSyncPlayPlayer .privateSyncPlayPlayerButtons { flex-wrap: wrap; justify-content: flex-end; }
@@ -58,9 +276,8 @@
 .privateSyncPlaySettings .privateSyncPlayUserToolbar > .emby-button { inline-size: auto; }
 .privateSyncPlaySettings .privateSyncPlayBulkPanel { padding: 1em; }
 .privateSyncPlaySettings .privateSyncPlayBulkField { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16em), 1fr)); gap: 1em; align-items: center; }
-.privateSyncPlaySettings .privateSyncPlayTableScroll { overflow-x: auto; margin-block: 1em; }
+.privateSyncPlaySettings .privateSyncPlayTableScroll { max-block-size: min(55vh, 32em); overflow: auto; margin-block: 1em; }
 .privateSyncPlaySettings .privateSyncPlayUserTable { min-inline-size: 52em; }
-.privateSyncPlaySettings .privateSyncPlayUserTable caption { text-align: start; padding-block: .5em; }
 .privateSyncPlaySettings .privateSyncPlayUserTable td, .privateSyncPlaySettings .privateSyncPlayUserTable th { vertical-align: middle; }
 .privateSyncPlaySettings .privateSyncPlayUserTable .selectContainer { margin: .4em 0; }
 .privateSyncPlaySettings .privateSyncPlayUserTable .emby-select { min-inline-size: 6.5em; }
@@ -71,6 +288,20 @@
 .privateSyncPlaySettings .privateSyncPlayVisuallyHidden, .privateSyncPlaySettings .privateSyncPlaySelectCell .checkboxLabel,
 .privateSyncPlaySettings .privateSyncPlayUserTable .selectLabel { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
 .privateSyncPlaySettings [hidden] { display: none !important; }
+@media (max-width: 56rem) {
+    .privateSyncPlaySettings .privateSyncPlayTableScroll { max-block-size: none; overflow: visible; }
+    .privateSyncPlaySettings .privateSyncPlayUserTable { display: block; min-inline-size: 0; }
+    .privateSyncPlaySettings .privateSyncPlayUserTable :is(thead, tbody, thead tr) { display: block; }
+    .privateSyncPlaySettings .privateSyncPlayUserTable thead th:not(:first-child) { position: absolute; inline-size: 1px; block-size: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
+    .privateSyncPlaySettings .privateSyncPlayUserTable thead .privateSyncPlaySelectCell { width: auto; }
+    .privateSyncPlaySettings .privateSyncPlayUserTable :is(.selectLabel, thead .checkboxLabel) { position: static; inline-size: auto; block-size: auto; clip-path: none; overflow: visible; }
+    .privateSyncPlaySettings .privateSyncPlayUserTable tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem; align-items: center; padding: .65rem; margin-block-end: .65rem; border: 1px solid var(--suite-line); border-radius: .6rem; }
+    .privateSyncPlaySettings .privateSyncPlayUserTable tbody :is(th, td) { display: block; border: 0; padding: 0; min-inline-size: 0; overflow-wrap: anywhere; }
+    .privateSyncPlaySettings .privateSyncPlayUserTable .privateSyncPlaySelectCell { justify-self: start; }
+    .privateSyncPlaySettings .privateSyncPlayUserTable tbody :is(th, td):nth-child(n + 3) { grid-column: 1 / -1; }
+    .privateSyncPlaySettings .privateSyncPlayUserTable .emby-select { min-inline-size: 0; }
+    .privateSyncPlaySettings .privateSyncPlayUserToolbar button { min-block-size: 2.75rem; white-space: normal; }
+}
 .privateSyncPlayDesigner .content-primary { max-inline-size: none; container-type: inline-size; }
 .privateSyncPlayDesigner #pspPlayerForm { max-inline-size: none; }
 /* Size against the settings content, not the window (dashboard navigation takes space too). */
@@ -89,3 +320,4 @@
 @container (min-width: 100em) {
     .privateSyncPlayDesigner .privateSyncPlayDesignerGrid { grid-template-columns: minmax(0, 1fr) 20em; }
 }
+#pspResult { min-block-size: 1.5em; }

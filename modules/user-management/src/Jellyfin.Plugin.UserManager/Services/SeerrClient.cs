@@ -30,6 +30,9 @@ public sealed class SeerrUser
     [JsonPropertyName("jellyfinUserId")]
     public string? JellyfinUserId { get; set; }
 
+    [JsonPropertyName("userType")]
+    public int? UserType { get; set; }
+
     [JsonPropertyName("permissions")]
     public long Permissions { get; set; }
 
@@ -219,6 +222,24 @@ public sealed class SeerrClient
     {
         if (path is not ("/status?checkUpdateAvailable=false" or "/settings/main") && !System.Text.RegularExpressions.Regex.IsMatch(path, @"^/user/[1-9][0-9]*(/settings/main|/requests\?take=[0-9]+&skip=[0-9]+)?$"))
             throw new ArgumentException("Unsupported lifecycle read");
+        return await GetDocumentAsync(path, ct);
+    }
+
+    public Task<JsonElement> ReadRequesterMediaAsync(bool series, int tmdbId, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(tmdbId);
+        return GetDocumentAsync($"/{(series ? "tv" : "movie")}/{tmdbId}", ct);
+    }
+
+    public async Task<string?> ReadJellyfinServerIdAsync(CancellationToken ct)
+    {
+        var settings = await GetDocumentAsync("/settings/jellyfin", ct);
+        return settings.ValueKind == JsonValueKind.Object && settings.TryGetProperty("serverId", out var id) &&
+            id.ValueKind == JsonValueKind.String ? id.GetString() : null;
+    }
+
+    private async Task<JsonElement> GetDocumentAsync(string path, CancellationToken ct)
+    {
         using var response = await SendAsync(HttpMethod.Get, path, null, false, ct);
         return await ReadAsync<JsonElement>(response, ct);
     }

@@ -22,7 +22,7 @@ Do not introduce HTML/CSS/script or external-image-URL inputs as designer featur
 
 ## References
 
-- [Producer and host contract](../../docs/notification-producer-api.md)
+- [Producer and host contract](../../docs/main/notification-producer-api.md)
 - [Installation/migration](../../plugins/notifications/README.md)
-- [Security ingress](../../docs/security-recovery-integration.md)
-- [Storage recovery](../../docs/plugin-storage-recovery.md) · [Testing](../../docs/testing.md)
+- [Security ingress](../../docs/main/security-recovery-integration.md)
+- [Storage recovery](../../docs/main/plugin-storage-recovery.md) · [Testing](../../docs/dev/testing.md)

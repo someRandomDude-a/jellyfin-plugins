@@ -1,26 +1,35 @@
+using System.Collections.Frozen;
+
 namespace Jellyfin.Plugin.AutomaticDeletionRequests;
 
 public sealed record MetadataField(string Id,string Source,string Label,string Type,string[] Operators,string? Unit=null)
 {
+    public string Default => Type switch
+    {
+        "boolean" => "false", "number" => Unit is null ? "0" : $"0 {Unit}",
+        "text" => "empty text", "list" => "empty list", _ => "Unknown"
+    };
     public string[] Conversions => Type switch {
         "date" => ["age-days","age-hours","difference-days","difference-hours","unix-seconds"],
         "list" => ["count"], "text" => ["text-number"], "boolean" => ["boolean-number"], _ => []
     };
-    public string? ElementType => Type!="list"?null:Id is "seerr.requesters" or "jellyfin.seenBy" or "jellyfin.favoritedBy" or "jellyfin.allEpisodesSeenBy" or "jellyfin.watchers" or "jellyfin.partiallyWatchedBy" or "jellyfin.collectionSiblingSeenBy" or "jellyfin.seenSinceAddedBy"?"user":"text";
+    public string? ElementType => Type!="list"?null:Id is "seerr.requesters" or "jellyfin.seenBy" or "jellyfin.favoritedBy" or "jellyfin.allEpisodesSeenBy" or "jellyfin.watchers" or "jellyfin.partiallyWatchedBy" or "jellyfin.collectionSiblingSeenBy" or "jellyfin.seenSinceAddedBy" or "jellyfin.allEpisodesSeenSinceAddedBy"?"user":"text";
 }
 public static class MetadataCatalog
 {
     public static readonly string[] Sources=["jellyfin","seerr","sonarr","radarr"];
     public static string[] Operators(string type) => [..ValueOperators(type),"exists","not-exists"];
     private static string[] ValueOperators(string type)=>type switch {
-        "boolean" or "user" => ["equals","not-equals"],
+        "boolean" => ["equals","not-equals"],
+        "user" => ["equals","not-equals","is-unknown"],
         "text" => ["equals","not-equals","contains","not-contains"],
         "list" => ["contains","not-contains","contains-partial","not-contains-partial","contains-any","contains-all","not-contains-all","contains-none","count-equals","count-not-equals","count-greater","count-less"],
-        "date" => ["before","after","equals","not-equals","older-days","newer-days","older-hours","newer-hours","in-last-days","in-next-days"],
+        "date" => ["before","after","equals","not-equals","older-days","newer-days","older-hours","newer-hours","in-last-days","in-next-days","is-unknown"],
         _ => ["equals","not-equals","greater","less"]
     };
     public static readonly MetadataField[] Fields=Build().ToArray();
-    public static MetadataField? Find(string id)=>Fields.FirstOrDefault(f=>f.Id==id);
+    private static readonly FrozenDictionary<string, MetadataField> FieldsById = Fields.ToFrozenDictionary(f => f.Id, StringComparer.Ordinal);
+    public static MetadataField? Find(string? id) => id is null ? null : FieldsById.GetValueOrDefault(id);
     private static IEnumerable<MetadataField> Build() {
         MetadataField F(string id,string source,string label,string type,string? unit=null)=>new(id,source,label,type,Operators(type),unit);
         foreach(var f in new[]{F("title","jellyfin","Title","text"),F("year","jellyfin","Release year","number"),F("added","jellyfin","Added","date"),F("rating","jellyfin","Audience rating","number"),F("kind","jellyfin","Media kind","text"),

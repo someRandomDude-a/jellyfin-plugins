@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using DeletionQueue.Core;
+using DeletionQueue.Core.Workflows;
 using Jellyfin.Data.Enums;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Collections;
@@ -8,16 +9,47 @@ using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Model.Entities;
+using Jellyfin.Plugin.AutomaticDeletionRequests;
 
 namespace Jellyfin.Plugin.DeletionQueue;
 
 public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManager library, ICollectionManager collections,
-    IItemPersistenceService persistence, IApplicationPaths paths, ArtworkRenderer renderer, TimeProvider clock)
+    IItemPersistenceService persistence, IApplicationPaths paths, ArtworkRenderer renderer, TimeProvider clock,
+    TargetResolver? targets = null, LiveIdentity? identity = null, RuleStore? ruleStore = null)
 {
     private readonly SemaphoreSlim gate = new(1);
+    private readonly Dictionary<string, (string Input, string Output)> renderedArtwork = [];
     private readonly string root = Path.Combine(paths.DataPath, "deletion-queue", "artwork");
     private static readonly ImageType[] Types = [ImageType.Primary, ImageType.Thumb, ImageType.Backdrop, ImageType.Banner];
     public string Status { get; private set; } = "idle";
+    public sealed record CollectionChoice(Guid Id, string Name);
+    public (CollectionChoice[] Items, bool Truncated) CollectionChoices(string? search = null, int skip = 0, int limit = 500) {
+        var available = library.GetItemList(new InternalItemsQuery { IncludeItemTypes = [BaseItemKind.BoxSet], Recursive = true,
+            SearchTerm = string.IsNullOrWhiteSpace(search) ? null : search.Trim(), StartIndex = skip, Limit = limit + 1,
+            OrderBy = [(ItemSortBy.SortName, Jellyfin.Database.Implementations.Enums.SortOrder.Ascending)] });
+        return (available.Take(limit).Select(item => new CollectionChoice(item.Id, item.Name)).ToArray(), available.Count > limit);
+    }
+    public bool CollectionExists(Guid id) => library.GetItemById(id) is BoxSet;
+    public async Task<CollectionChoice> CreateCollectionAsync(string? name, Action authorize, CancellationToken ct)
+    {
+        name = name?.Trim();
+        if (name is not { Length: > 0 and <= 100 } || name.Any(char.IsControl))
+            throw new QueueException("InvalidCollectionName");
+        await gate.WaitAsync(ct);
+        try
+        {
+            authorize();
+            var inventory = library.GetItemList(new InternalItemsQuery
+                { IncludeItemTypes = [BaseItemKind.BoxSet], Recursive = true, SearchTerm = name, Limit = 501 });
+            if (inventory.Count > 500) throw new QueueException("CollectionInventoryIncomplete");
+            if (inventory.Any(item => string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase)))
+                throw new QueueException("CollectionNameExists");
+            ct.ThrowIfCancellationRequested();
+            var created = await collections.CreateCollectionAsync(new CollectionCreationOptions { Name = name, ItemIdList = [] });
+            return new(created.Id, created.Name);
+        }
+        finally { gate.Release(); }
+    }
     private static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
     private static byte[] ReadImage(string path) {
         using var stream = File.OpenRead(path);
@@ -60,10 +92,11 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
         return true;
     }
     private static bool Same(string a, string b) => string.Equals(a, b, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
-    private void Change(string kind, Action<MediaPresentationState> change) => runtime.Write(Guid.NewGuid(), "media-presentation", kind, state => {
+    private void Change(string kind, Action<MediaPresentationState> change, Action<QueueState>? verify = null) => runtime.Write(Guid.NewGuid(), "media-presentation", kind, state => {
+        verify?.Invoke(state);
         change(state.Presentation);
         // Reserve room for domain state; presentation capacity must not freeze deletion authorization.
-        if (kind is "ArtworkPrepared" or "CollectionMembershipPrepared" or "CollectionCreationPrepared" or "CollectionCreated" &&
+        if (kind is "ArtworkPrepared" or "CollectionMembershipPrepared" or "CollectionCreationPrepared" or "CollectionCreated" or "RulePresentationQueued" &&
             System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(state).Length > 3 * 1024 * 1024) throw new QueueException("PresentationStorageLimit");
         return true;
     });
@@ -72,37 +105,233 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
         settings.Validate(); await gate.WaitAsync(ct);
         try {
             authorize();
-            if (settings.CollectionEnabled && settings.CollectionId is { } id && library.GetItemById(id) is not BoxSet) throw new QueueException("CollectionUnavailable");
             return runtime.Write(Guid.NewGuid(), "administrator", "MediaPresentationConfigured", state => {
                 authorize(); if (state.Presentation.Settings.Revision != settings.Revision) throw new QueueException("RevisionChanged");
-                state.Presentation.Settings = settings with { Revision = settings.Revision + 1 }; return state.Presentation.Settings;
+                var old = state.Presentation.Settings;
+                if (settings.CollectionEnabled && settings.CollectionId is { } id &&
+                    (!old.CollectionEnabled || old.CollectionId != id) && !CollectionExists(id))
+                    throw new QueueException("CollectionUnavailable");
+                if (settings.CollectionPresets?.Any(preset => old.CollectionPresets?.Any(previous =>
+                        previous.Id == preset.Id && previous.CollectionId == preset.CollectionId) != true && !CollectionExists(preset.CollectionId)) == true)
+                    throw new QueueException("CollectionUnavailable");
+                state.Presentation.UpdateSettings(settings with { Revision = checked(settings.Revision + 1), HandlerArtwork = old.HandlerArtwork,
+                    ArtworkPresets = settings.ArtworkPresets ?? old.ArtworkPresets,
+                    CollectionPresets = settings.CollectionPresets ?? old.CollectionPresets });
+                if (System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(state).Length > 3 * 1024 * 1024)
+                    throw new QueueException("PresentationStorageLimit");
+                return state.Presentation.Settings;
             });
         } finally { gate.Release(); }
     }
 
-    public async Task SyncAsync(CancellationToken ct, bool syncCollections = true, bool syncArtwork = true, int maximumChanges = 20)
+    public MediaPresentationSettings SaveHandlerArtwork(string handlerId, long revision, HandlerArtworkSettings? artwork, Action authorize) =>
+        runtime.Write(Guid.NewGuid(), "administrator", "HandlerArtworkConfigured", state => {
+            authorize();
+            var current = state.Presentation.Settings;
+            if (current.Revision != revision) throw new QueueException("RevisionChanged");
+            if (!(state.RequestWorkflows ?? WorkflowPresets.FromPolicy(state.Policy)).Handlers.Any(h => h.Id == handlerId))
+                throw new QueueException("WorkflowHandlerUnavailable");
+            var profiles = new Dictionary<string, HandlerArtworkSettings>(current.HandlerArtwork ?? [], StringComparer.Ordinal);
+            if (artwork is null) profiles.Remove(handlerId);
+            else profiles[handlerId] = artwork;
+            var next = current with { Revision = checked(revision + 1), HandlerArtwork = profiles.Count == 0 ? null : profiles };
+            next.Validate();
+            state.Presentation.UpdateSettings(next);
+            if (System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(state).Length > 3 * 1024 * 1024)
+                throw new QueueException("PresentationStorageLimit");
+            return next;
+        });
+
+    private RequestHandler? ActiveHandler(QueueState state, Proposal proposal)
+    {
+        if (proposal.Workflow is not { } binding) return null;
+        var selection = RequestContributions.Selection(state, proposal);
+        return selection.Problem is not null || selection.Origin is { } origin && origin.HandlerId != binding.HandlerId
+            ? null : state.RequestWorkflows?.Handlers.SingleOrDefault(h => h.Id == binding.HandlerId && h.Enabled);
+    }
+
+    private WorkflowNode[] PresentationActions(QueueState state, Proposal proposal, RequestHandler? handler)
+    {
+        if (handler is null || state.Policy.Suspended || !RequestWorkflowService.Mutable(proposal) ||
+            proposal.Workflow is not { PresentationNodes: { Length: > 0 } ids } binding ||
+            binding.ConfigurationRevision != state.RequestWorkflows?.Revision ||
+            binding.Runtime.ExecutionFingerprint != WorkflowGraphRules.ExecutionFingerprint(handler.Graph) ||
+            QueueRules.HistoricalMediaNeedsReview(proposal) || !VisibleToOwner(proposal)) return [];
+        return handler.Graph.Nodes.Where(n => n.Kind == WorkflowNodeKind.Action && ids.Contains(n.Id)).ToArray();
+    }
+
+    private bool VisibleToOwner(Proposal proposal) =>
+        identity?.Account(proposal.OwnerId).Enabled == true && targets?.Accessible(proposal.OwnerId, proposal.Target) == true;
+
+    private bool CurrentRule(RulePresentationIntent intent, Configuration? configuration)
+    {
+        if (intent.Version != 1 || configuration is not { Enabled: true } || configuration.ActorId != intent.ActorId ||
+            configuration.Revision != intent.RuleRevision || !configuration.Rules.Any(rule => rule.Id == intent.RuleId && rule.Enabled) ||
+            intent.LibraryId == Guid.Empty ||
+            identity?.Account(intent.ActorId) is not { Enabled: true, Administrator: true } ||
+            targets?.Accessible(intent.ActorId, intent.ItemId) != true ||
+            !library.GetItemList(new InternalItemsQuery { ParentId = intent.LibraryId, Recursive = true, ItemIds = [intent.ItemId],
+                IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series], Limit = 2 }).Any(item => item.Id == intent.ItemId)) return false;
+        return true;
+    }
+
+    public bool QueueRulePresentation(string ruleId, Guid item, Guid actor, Guid libraryId, long revision, long presetRevision, RulePresentationAction[] actions)
+    {
+        var key = $"{ruleId}:{item:N}";
+        var observed = runtime.Read();
+        var prior = observed.Presentation.RulePresentation?.GetValueOrDefault(key);
+        if (actions.Length == 0 && prior is null) return false;
+        var intent = new RulePresentationIntent(ruleId, item, actor, libraryId, revision, presetRevision, actions);
+        if (!CurrentRule(intent, ruleStore?.ReadForQueue(s => s.Configuration)) || observed.Presentation.Settings.Revision != presetRevision || observed.Policy.Suspended)
+            throw new QueueException("PresentationChanged");
+        if (prior is not null && System.Text.Json.JsonSerializer.Serialize(prior) == System.Text.Json.JsonSerializer.Serialize(intent))
+            return false;
+        Change("RulePresentationQueued", state =>
+        {
+            state.RulePresentation ??= [];
+            foreach (var stale in state.RulePresentation.Where(pair => pair.Value.RuleRevision != revision ||
+                pair.Value.PresetRevision != presetRevision).Select(pair => pair.Key).ToArray())
+                state.RulePresentation.Remove(stale);
+            if (actions.Length == 0) state.RulePresentation.Remove(key);
+            else
+            {
+                if (state.RulePresentation.Count >= 500 && !state.RulePresentation.ContainsKey(key))
+                    throw new QueueException("PresentationStorageLimit");
+                state.RulePresentation[key] = intent;
+            }
+        }, state =>
+        {
+            if (state.Policy.Suspended || state.Presentation.Settings.Revision != presetRevision ||
+                !CurrentRule(intent, ruleStore?.ReadForQueue(s => s.Configuration)))
+                throw new QueueException("PresentationChanged");
+        });
+        return true;
+    }
+
+    private RulePresentationIntent[] ActiveRuleIntents(QueueState state)
+    {
+        if (state.Policy.Suspended || state.Presentation.RulePresentation is not { Count: > 0 } intents) return [];
+        var configuration = ruleStore?.ReadForQueue(s => s.Configuration);
+        return intents.Values.Where(intent => intent.PresetRevision == state.Presentation.Settings.Revision && CurrentRule(intent, configuration)).ToArray();
+    }
+
+    private sealed record ArtworkPlan(OverlayTemplate Portrait, OverlayTemplate Landscape, DateTimeOffset? Date, bool Is4K,
+        string Handler, string Status, Guid TargetId, Proposal[] Requests)
+    {
+        public IReadOnlyDictionary<string, string>? Values { get; init; }
+        public RulePresentationIntent[] RuleIntents { get; init; } = [];
+    }
+
+    private void CheckArtworkScope(QueueState current, QueueState observed, ArtworkPlan plan)
+    {
+        var requests = current.Proposals.Where(p => !p.Terminal && p.Target.JellyfinItemId == plan.TargetId).ToArray();
+        if (current.Policy.Suspended || current.Policy.Revision != observed.Policy.Revision ||
+            current.Presentation.Settings.Revision != observed.Presentation.Settings.Revision ||
+            current.RequestWorkflows?.Revision != observed.RequestWorkflows?.Revision ||
+            !SameRuleIntents(current, plan.TargetId, plan.RuleIntents) ||
+            requests.Length != plan.Requests.Length || requests.Any(p => !VisibleToOwner(p) ||
+                !plan.Requests.Any(old => old.Id == p.Id && old.Revision == p.Revision && old.Workflow?.EvaluatedAt == p.Workflow?.EvaluatedAt)))
+            throw new QueueException("PresentationChanged");
+    }
+
+    private static bool SameRuleIntent(QueueState state, RulePresentationIntent intent)
+    {
+        var current = state.Presentation.RulePresentation?.GetValueOrDefault($"{intent.RuleId}:{intent.ItemId:N}");
+        return current is not null && System.Text.Json.JsonSerializer.Serialize(current) == System.Text.Json.JsonSerializer.Serialize(intent);
+    }
+
+    private bool SameRuleIntents(QueueState state, Guid item, RulePresentationIntent[] expected)
+    {
+        if (state.Presentation.RulePresentation is not { Count: > 0 } intents) return expected.Length == 0;
+        var candidates = intents.Values.Where(intent => intent.ItemId == item && intent.PresetRevision == state.Presentation.Settings.Revision).ToArray();
+        if (candidates.Length == 0) return expected.Length == 0;
+        var configuration = ruleStore?.ReadForQueue(s => s.Configuration);
+        var current = candidates.Where(intent => CurrentRule(intent, configuration)).ToArray();
+        return current.Length == expected.Length && expected.All(intent =>
+            current.Any(candidate => candidate.RuleId == intent.RuleId) && SameRuleIntent(state, intent));
+    }
+
+    public async Task SyncAsync(CancellationToken ct, bool syncCollections = true, bool syncArtwork = true, int maximumChanges = 20, Action? authorize = null)
     {
         if (maximumChanges is < 1 or > 1000) throw new QueueException("InvalidPresentationBudget");
         await gate.WaitAsync(ct);
         try {
+            authorize?.Invoke();
             Status = "syncing";
             var state = runtime.Read(); state.Presentation.Settings.Validate();
+            var settings = state.Presentation.Settings;
+            if (!settings.OverlaysEnabled && !settings.CollectionEnabled && settings.HandlerArtwork is null &&
+                settings.ArtworkPresets is not { Length: > 0 } && state.Presentation.RulePresentation is not { Count: > 0 } &&
+                state.Presentation.AddedMembers.Values.All(members => members.Count == 0) &&
+                !state.Presentation.Artwork.Values.Any(receipt => receipt.Status is "prepared" or "applied" or "restoring") &&
+                !state.Proposals.Any(proposal => RequestWorkflowService.Mutable(proposal) && proposal.Workflow?.PresentationNodes is { Length: > 0 }))
+            {
+                Status = "ready";
+                return;
+            }
+            var ruleIntents = ActiveRuleIntents(state).GroupBy(intent => intent.ItemId).ToDictionary(group => group.Key, group => group.ToArray());
             var requests = state.Proposals.Where(p => !p.Terminal && p.Target.JellyfinItemId != Guid.Empty)
                 .GroupBy(p => p.Target.JellyfinItemId).ToDictionary(g => g.Key, g => g.ToArray());
-            try { if (syncCollections) await SyncCollectionAsync(state.Presentation.Settings, requests.Keys.ToHashSet(), ct); }
+            var presentation = requests.Values.SelectMany(group => group).ToDictionary(p => p.Id, p => {
+                var handler = ActiveHandler(state, p);
+                return (Handler: handler, Actions: PresentationActions(state, p, handler));
+            });
+            try { if (syncCollections) await SyncCollectionAsync(state, requests, presentation.ToDictionary(pair => pair.Key, pair => pair.Value.Actions), ruleIntents, ct); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception) { Status = "Collection unavailable; artwork restoration remains active"; if (!syncArtwork) throw; }
             if (!syncArtwork) { if (Status == "syncing") Status = "ready"; return; }
-            var wanted = new Dictionary<Guid, (DateTimeOffset? Date, bool Is4K)>();
-            if (state.Presentation.Settings.OverlaysEnabled) foreach (var (id, proposals) in requests) {
+            var wanted = new Dictionary<Guid, ArtworkPlan>();
+            var defaultArtwork = new HandlerArtworkSettings(settings.OverlaysEnabled, settings.Portrait, settings.Landscape);
+            var now = clock.GetUtcNow();
+            foreach (var id in state.Policy.Suspended ? [] : requests.Keys.Union(ruleIntents.Keys)) {
+                var proposals = requests.GetValueOrDefault(id) ?? [];
+                if (proposals.Any(proposal => !VisibleToOwner(proposal))) continue;
+                var rulePlans = ruleIntents.GetValueOrDefault(id) ?? [];
+                var handlerBlocks = proposals.SelectMany(proposal => presentation[proposal.Id].Actions
+                    .Where(action => action.ActionKind == WorkflowActionKind.UpdateArtwork)
+                    .Select(action => (PresetId: action.PresetId, Values: proposal.Workflow?.ArtworkValues?.GetValueOrDefault(action.Id),
+                        Inputs: (ArtworkInput[]?)(action.ArtworkInputs ?? []), Handler: presentation[proposal.Id].Handler?.Name)));
+                var explicitBlocks = rulePlans.SelectMany(intent => intent.Actions.Where(action => action.Kind == WorkflowActionKind.UpdateArtwork)
+                    .Select(action => (PresetId: (string?)action.PresetId, action.Values, Inputs: (ArtworkInput[]?)null, Handler: (string?)"Automatic rule")))
+                    .Concat(handlerBlocks).ToArray();
+                if (explicitBlocks.Length > 0)
+                {
+                    if (proposals.Any(proposal => presentation[proposal.Id].Actions.Any(action => action.ActionKind == WorkflowActionKind.RestoreArtwork))) continue;
+                    var first = explicitBlocks[0];
+                    var preset = settings.ArtworkPresets?.FirstOrDefault(p => p.Id == first.PresetId);
+                    if (preset is null || explicitBlocks.Any(block => block.PresetId != first.PresetId ||
+                        block.Inputs is not null && !settings.MatchesArtwork(block.PresetId, block.Inputs) ||
+                        !EqualValues(first.Values, block.Values))) continue;
+                    wanted[id] = new(preset.Portrait, preset.Landscape, null, proposals.Length > 0 && proposals.All(p => p.Target.Is4K),
+                        explicitBlocks.Select(block => block.Handler).Distinct().Count() == 1 ? first.Handler ?? "Handler" : "Multiple workflows",
+                         "Matched", id, proposals) { Values = first.Values, RuleIntents = rulePlans };
+                    continue;
+                }
+                if (proposals.Length == 0) continue;
+                var styles = proposals.Select(proposal => {
+                    var (handler, actions) = presentation[proposal.Id];
+                    if (proposal.Workflow is not null && handler is null) return null;
+                    if (actions.Any(a => a.ActionKind == WorkflowActionKind.RestoreArtwork) ||
+                        handler?.Graph.Nodes.Any(n => n.ActionKind == WorkflowActionKind.ApplyArtwork) == true &&
+                        !actions.Any(a => a.ActionKind == WorkflowActionKind.ApplyArtwork)) return null;
+                    if (handler is not null && settings.HandlerArtwork?.GetValueOrDefault(handler.Id) is { } profile)
+                        return profile;
+                    return defaultArtwork;
+                }).Distinct().ToArray();
+                // A shared image must never advertise one request's design for an item with conflicting requests.
+                if (styles.Length != 1 || styles[0] is not { Enabled: true } style) continue;
                 // A shared item never advertises a firm date while any edition is blocked.
-                var dates = proposals.Select(p => QueueRules.Project(state, p, p.OwnerId, clock.GetUtcNow()).ScheduledFor).ToArray();
+                var dates = proposals.Select(p => QueueRules.Project(state, p, p.OwnerId, now).ScheduledFor).ToArray();
                 var date = dates.All(d => d is not null) ? dates.Min() : null;
-                wanted[id] = (date, proposals.All(p => p.Target.Is4K));
+                var handlerNames = proposals.Select(p => presentation[p.Id].Handler?.Name ?? "Default").Distinct().ToArray();
+                var status = proposals.Any(p => p.Status == ProposalStatus.Uncertain) ? "Outcome uncertain" : date is null ? "Pending" : "Scheduled";
+                var plan = new ArtworkPlan(style.Portrait, style.Landscape, date, proposals.All(p => p.Target.Is4K),
+                    handlerNames.Length == 1 ? handlerNames[0] : "Multiple handlers", status, id, proposals) { RuleIntents = rulePlans };
+                wanted[id] = plan;
                 if (proposals.Any(p => p.Target.Kind == MediaKind.Series)) {
                     var children = library.GetItemList(new InternalItemsQuery { ParentId = id, Recursive = true, IncludeItemTypes = [BaseItemKind.Season, BaseItemKind.Episode], Limit = 1001 });
                     if (children.Count > 1000) { Status = "Series artwork scope exceeds 1000 items; no descendant artwork changed"; continue; }
-                    foreach (var child in children) wanted.TryAdd(child.Id, (date, proposals.All(p => p.Target.Is4K)));
+                    foreach (var child in children) if (!requests.ContainsKey(child.Id)) wanted.TryAdd(child.Id, plan);
                 }
             }
             var changed = 0;
@@ -110,6 +339,7 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
                 ct.ThrowIfCancellationRequested();
                 if (wanted.ContainsKey(receipt.ItemId) || receipt.Status is "restored" or "conflict" or "missing") continue;
                 if (changed >= maximumChanges) { Status = "More artwork restoration pending"; break; }
+                renderedArtwork.Remove(key);
                 await RestoreSafelyAsync(key, receipt, ct); changed++;
             }
             foreach (var (id, schedule) in wanted) {
@@ -117,8 +347,9 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
                 foreach (var type in Types) for (var index = 0; index < item.ImageInfos.Count(i => i.Type == type); index++) {
                     ct.ThrowIfCancellationRequested();
                     if (changed >= maximumChanges) { Status = "More artwork pending"; return; }
-                    try { if (await ApplyAsync(item, type, index, state.Presentation.Settings, schedule.Date, schedule.Is4K, ct)) changed++; }
+                    try { if (await ApplyAsync(item, type, index, schedule, state, now, ct)) changed++; }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                    catch (QueueException ex) when (ex.Code == "PresentationChanged") { Status = "Presentation changed; sync again"; }
                     catch (Exception) {
                         var key = $"{item.Id:N}:{(int)type}:{index}";
                         var receipt = runtime.Read().Presentation.Artwork.GetValueOrDefault(key);
@@ -132,10 +363,18 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
         finally { gate.Release(); }
     }
 
-    private async Task SyncCollectionAsync(MediaPresentationSettings settings, HashSet<Guid> wanted, CancellationToken ct)
+    private static bool EqualValues(IReadOnlyDictionary<string, string>? a, IReadOnlyDictionary<string, string>? b) =>
+        (a?.Count ?? 0) == (b?.Count ?? 0) && (a is null || a.All(pair => b?.GetValueOrDefault(pair.Key) == pair.Value));
+
+    private static Guid? CollectionId(MediaPresentationSettings settings, string? preset) =>
+        settings.CollectionPresets?.FirstOrDefault(p => p.Id == preset)?.CollectionId;
+
+    private async Task SyncCollectionAsync(QueueState state, Dictionary<Guid, Proposal[]> requests, Dictionary<Guid, WorkflowNode[]> actionsByRequest,
+        Dictionary<Guid, RulePresentationIntent[]> ruleIntents, CancellationToken ct)
     {
+        var settings = state.Presentation.Settings;
         Guid? selected = null;
-        if (settings.CollectionEnabled) {
+        if (settings.CollectionEnabled && !state.Policy.Suspended) {
             selected = settings.CollectionId ?? runtime.Read().Presentation.CreatedCollectionId;
             if (selected is null) {
                 var token = runtime.Read().Presentation.CreationToken;
@@ -147,31 +386,94 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
                 var created = found.SingleOrDefault() ?? await collections.CreateCollectionAsync(new CollectionCreationOptions { Name = settings.CollectionName, ProviderIds = new() { ["DeletionQueue"] = token.ToString("N") }, ItemIdList = [] });
                 selected = created.Id; Change("CollectionCreated", s => s.CreatedCollectionId = created.Id);
             }
-            if (library.GetItemById(selected.Value) is not BoxSet) throw new QueueException("CollectionUnavailable");
+            if (library.GetItemById(selected.Value) is not BoxSet) { Status = "Default collection unavailable"; selected = null; }
         }
-        foreach (var (collection, owned) in runtime.Read().Presentation.AddedMembers) foreach (var id in owned.ToArray()) {
+        var wanted = new HashSet<(Guid Collection, Guid Item)>();
+        if (selected is { } defaultId)
+            foreach (var (item, proposals) in requests)
+                if (proposals.Any(VisibleToOwner)) wanted.Add((defaultId, item));
+        var removals = new HashSet<(Guid Collection, Guid Item)>();
+        foreach (var (item, proposals) in requests) foreach (var proposal in proposals) {
+            foreach (var action in actionsByRequest[proposal.Id]) {
+                if ((action.CollectionId ?? CollectionId(settings, action.PresetId)) is not { } collection) continue;
+                if (action.ActionKind == WorkflowActionKind.AddToCollection) wanted.Add((collection, item));
+                else if (action.ActionKind == WorkflowActionKind.RemoveFromCollection) removals.Add((collection, item));
+            }
+        }
+        foreach (var (item, intents) in ruleIntents)
+            foreach (var action in intents.SelectMany(intent => intent.Actions))
+            {
+                if ((action.CollectionId ?? CollectionId(settings, action.PresetId)) is not { } collection) continue;
+                if (action.Kind == WorkflowActionKind.AddToCollection) wanted.Add((collection, item));
+                if (action.Kind == WorkflowActionKind.RemoveFromCollection) removals.Add((collection, item));
+            }
+        wanted.ExceptWith(removals);
+        var changes = 0;
+        foreach (var (collection, owned) in state.Presentation.AddedMembers) foreach (var id in owned.ToArray()) {
             ct.ThrowIfCancellationRequested();
-            if (collection == selected && wanted.Contains(id)) continue;
+            if (wanted.Contains((collection, id))) continue;
+            if (changes++ >= 1000) { Status = "More collection changes pending"; return; }
             if (library.GetItemById(collection) is BoxSet) await collections.RemoveFromCollectionAsync(collection, [id]);
             Change("CollectionMembershipRestored", s => s.AddedMembers[collection].Remove(id));
         }
-        if (selected is not { } selectedId) return;
-        foreach (var id in wanted) {
+        foreach (var (collection, id) in wanted.OrderBy(pair => pair.Collection).ThenBy(pair => pair.Item)) {
             ct.ThrowIfCancellationRequested();
+            if (library.GetItemById(collection) is not BoxSet box) { Status = "A workflow collection is unavailable"; continue; }
             if (library.GetItemById(id) is null) continue;
-            var alreadyPresent = collections.GetCollectionsContainingItem(null!, id).Any(c => c.Id == selectedId);
-            if (alreadyPresent) continue;
+            if (box.ContainsLinkedChildByItemId(id)) continue;
+            if (changes++ >= 1000) { Status = "More collection changes pending"; return; }
             // Durable intent precedes the native write; recovery only owns these additions.
-            Change("CollectionMembershipPrepared", s => { if (!s.AddedMembers.TryGetValue(selectedId, out var members)) s.AddedMembers[selectedId] = members = []; members.Add(id); });
-            await collections.AddToCollectionAsync(selectedId, [id]);
+            var pending = ruleIntents.GetValueOrDefault(id) ?? [];
+            ChangeCollectionMembership(state, selected, collection, id, pending);
+            if (!SameRuleIntents(runtime.Read(), id, pending)) throw new QueueException("PresentationChanged");
+            await collections.AddToCollectionAsync(collection, [id]);
         }
     }
 
-    private async Task<bool> ApplyAsync(BaseItem item, ImageType type, int index, MediaPresentationSettings settings, DateTimeOffset? date, bool is4K, CancellationToken ct)
+    private void ChangeCollectionMembership(QueueState observed, Guid? defaultCollection, Guid collection, Guid item,
+        RulePresentationIntent[] ruleIntents) =>
+        runtime.Write(Guid.NewGuid(), "media-presentation", "CollectionMembershipPrepared", state => {
+            var current = state.Proposals.Where(p => !p.Terminal && p.Target.JellyfinItemId == item).ToArray();
+            if (state.Policy.Suspended || observed.Presentation.Settings.Revision != state.Presentation.Settings.Revision ||
+                observed.RequestWorkflows?.Revision != state.RequestWorkflows?.Revision || !SameRuleIntents(state, item, ruleIntents))
+                throw new QueueException("PresentationChanged");
+            var settings = state.Presentation.Settings;
+            var actions = current.SelectMany(p => PresentationActions(state, p, ActiveHandler(state, p)))
+                .Where(n => (n.CollectionId ?? CollectionId(settings, n.PresetId)) == collection).Select(n => n.ActionKind)
+                .Concat(ruleIntents.SelectMany(intent => intent.Actions).Where(a => (a.CollectionId ?? CollectionId(settings, a.PresetId)) == collection)
+                    .Select(a => (WorkflowActionKind?)a.Kind)).ToArray();
+            if (actions.Contains(WorkflowActionKind.RemoveFromCollection) ||
+                !(collection == defaultCollection && current.Any(VisibleToOwner)) && !actions.Contains(WorkflowActionKind.AddToCollection))
+                throw new QueueException("PresentationChanged");
+            if (!state.Presentation.AddedMembers.TryGetValue(collection, out var members)) state.Presentation.AddedMembers[collection] = members = [];
+            members.Add(item);
+            if (System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(state).Length > 3 * 1024 * 1024)
+                throw new QueueException("PresentationStorageLimit");
+            return true;
+        });
+
+    private async Task<bool> ApplyAsync(BaseItem item, ImageType type, int index, ArtworkPlan plan, QueueState observed,
+        DateTimeOffset now, CancellationToken ct)
     {
         var key = $"{item.Id:N}:{(int)type}:{index}";
         var info = item.GetImageInfo(type, index); if (info is null || !info.IsLocalFile || !File.Exists(info.Path)) return false;
-        var receipt = runtime.Read().Presentation.Artwork.GetValueOrDefault(key);
+        var variables = new OverlayVariables(item.Name, plan.Handler, plan.Status) { Inputs = plan.Values };
+        string Signature(OverlayTemplate template) => Hash(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new {
+            Template = template,
+            Text = template.Layers is { } layers
+                ? layers.Where(layer => layer.Kind == "text").Select(layer => layer.Format(plan.Date, plan.Is4K, now, variables)).ToArray()
+                : [template.Format(plan.Date, plan.Is4K, now, variables)]
+        }));
+        var stamp = Signature(plan.Portrait) + Signature(plan.Landscape);
+        var known = observed.Presentation.Artwork.GetValueOrDefault(key);
+        if (known is { Status: "applied" } && renderedArtwork.TryGetValue(key, out var rendered) &&
+            rendered == (stamp, known.OverlayHash) && Same(info.Path, known.OverlayPath) &&
+            MatchesReceipt(info.Path, known) && OwnedPath(known.BackupPath) && Hash(ReadImage(known.BackupPath)) == known.OriginalHash)
+            return false;
+
+        var current = runtime.Read();
+        CheckArtworkScope(current, observed, plan);
+        var receipt = current.Presentation.Artwork.GetValueOrDefault(key);
         if (receipt is not null && receipt.Status is "conflict" or "missing") return false;
         byte[] original;
         if (receipt is null || receipt.Status == "restored") {
@@ -180,7 +482,7 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
             using var probe = SkiaSharp.SKCodec.Create(probeStream) ?? throw new QueueException("UnsupportedArtwork");
             var extension = probe.EncodedFormat.ToString().ToLowerInvariant() switch { "jpeg" => ".jpg", "png" => ".png", "webp" => ".webp", "gif" => ".gif", "bmp" => ".bmp", _ => throw new QueueException("UnsupportedArtwork") };
             var hash = Hash(original); var backup = Path.Combine(root, "originals", hash + extension);
-            if (runtime.Read().Presentation.Artwork.Count >= 1000 && receipt is null) { Status = "Artwork receipt capacity exceeds limit"; return false; }
+            if (current.Presentation.Artwork.Count >= 1000 && receipt is null) { Status = "Artwork receipt capacity exceeds limit"; return false; }
             if (!HasFileCapacity(backup, original.Length)) { Status = "Artwork storage exceeds limit"; return false; }
             DurableFile(backup, original);
             receipt = new() { ItemId = item.Id, ImageType = (int)type, Index = index, OriginalPath = info.Path, OriginalHash = hash, BackupPath = backup };
@@ -191,8 +493,9 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
         }
         using var input = new SkiaSharp.SKMemoryStream(original);
         using var bitmap = SkiaSharp.SKCodec.Create(input) ?? throw new QueueException("UnsupportedArtwork");
-        var template = bitmap.Info.Height >= bitmap.Info.Width ? settings.Portrait : settings.Landscape;
-        var bytes = renderer.Render(original, template, template.Format(date, is4K), date, is4K); var renderedHash = Hash(bytes);
+        var template = bitmap.Info.Height >= bitmap.Info.Width ? plan.Portrait : plan.Landscape;
+        var bytes = renderer.Render(original, template, template.Format(plan.Date, plan.Is4K, now, variables), plan.Date, plan.Is4K, now, variables);
+        var renderedHash = Hash(bytes);
         var output = Path.Combine(root, "rendered", item.Id.ToString("N"), $"{(int)type}-{index}-{renderedHash}.png");
         if (Same(info.Path, output) && receipt.OverlayHash == renderedHash && Hash(ReadImage(output)) == renderedHash) {
             if (receipt.Status != "applied") {
@@ -200,6 +503,7 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
                 await persistence.SaveImagesAsync(item, ct);
                 Change("ArtworkAppliedRecovered", s => s.Artwork[key].Status = "applied");
             }
+            renderedArtwork[key] = (stamp, renderedHash);
             return false;
         }
         if (!HasFileCapacity(output, bytes.Length)) { Status = "Artwork storage exceeds limit"; return false; }
@@ -208,10 +512,12 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
         receipt.PreviousOverlayPath = OwnedPath(info.Path) && !Same(info.Path, receipt.BackupPath) ? info.Path : null;
         receipt.PreviousOverlayHash = receipt.PreviousOverlayPath is null ? null : Hash(ReadImage(info.Path));
         receipt.OverlayPath = output; receipt.OverlayHash = renderedHash; receipt.Status = "prepared";
-        Change("ArtworkPrepared", s => s.Artwork[key] = receipt);
+        Change("ArtworkPrepared", s => s.Artwork[key] = receipt, state => CheckArtworkScope(state, observed, plan));
+        CheckArtworkScope(runtime.Read(), observed, plan);
         info.Path = output; info.DateModified = File.GetLastWriteTimeUtc(output); info.BlurHash = null!;
         await persistence.SaveImagesAsync(item, ct);
         Change("ArtworkApplied", s => s.Artwork[key].Status = "applied");
+        renderedArtwork[key] = (stamp, renderedHash);
         return true;
     }
     private bool MatchesReceipt(string current, ArtworkReceipt receipt)

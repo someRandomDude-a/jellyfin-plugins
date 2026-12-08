@@ -3,19 +3,22 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using DeletionQueue.Core;
+using DeletionQueue.Infrastructure;
 
 namespace Jellyfin.Plugin.DeletionQueue;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record HubPolicyPatch(ProposalAuthority? DefaultAuthority = null, int? ActivityDays = null, int? DelayHours = null,
     bool? AutomaticDeletion = null, bool? RequireAdministratorApproval = null, bool? SeerrManagedDeletionAcknowledged = null, bool? Suspended = null,
-    bool? ActivityWaitTimeoutEnabled = null, int? ActivityWaitTimeoutDays = null,int? RecentHistoryDays=null)
+    bool? ActivityWaitTimeoutEnabled = null, int? ActivityWaitTimeoutDays = null,int? RecentHistoryDays=null,
+    bool? FilterDisplayedRequestsByUserActivity = null, int? RejectionDays = null)
 {
     public Policy Apply(Policy p) => new() { Accounts = new(p.Accounts), DefaultAuthority = DefaultAuthority ?? p.DefaultAuthority,
         ActivityDays = ActivityDays ?? p.ActivityDays, DelayHours = DelayHours ?? p.DelayHours, AdministratorApprovalDays = p.AdministratorApprovalDays, AutomaticDeletion = AutomaticDeletion ?? p.AutomaticDeletion,
         RequireAdministratorApproval = RequireAdministratorApproval ?? p.RequireAdministratorApproval,
         ActivityWaitTimeoutEnabled = ActivityWaitTimeoutEnabled ?? p.ActivityWaitTimeoutEnabled, ActivityWaitTimeoutDays = ActivityWaitTimeoutDays ?? p.ActivityWaitTimeoutDays,
         RecentHistoryDays=RecentHistoryDays??p.RecentHistoryDays,
+        FilterDisplayedRequestsByUserActivity=FilterDisplayedRequestsByUserActivity??p.FilterDisplayedRequestsByUserActivity, RejectionDays=RejectionDays??p.RejectionDays,
         SeerrManagedDeletionAcknowledged = SeerrManagedDeletionAcknowledged ?? p.SeerrManagedDeletionAcknowledged, Suspended = Suspended ?? p.Suspended };
 }
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -66,6 +69,7 @@ public static class HubAdapter
     public static object Defaults(Policy p) => new { p.DefaultAuthority, p.ActivityDays, p.DelayHours, p.AutomaticDeletion,
         p.ActivityWaitTimeoutEnabled, p.ActivityWaitTimeoutDays,
         p.RecentHistoryDays,
+        p.FilterDisplayedRequestsByUserActivity, p.RejectionDays,
         p.RequireAdministratorApproval, p.SeerrManagedDeletionAcknowledged, p.Suspended };
     public static object Effective(QueueState s, Guid id) => new { userId = id, authority = QueueRules.Authority(s, id),
         source = s.Policy.Accounts.ContainsKey(id) ? "override" : "default", notificationPreferences = new {
@@ -198,11 +202,12 @@ public static class HubAdapter
                 uri.UserInfo.Length > 0 || uri.Fragment.Length > 0 || uri.Query.Length > 0 || key.Length > 512 || key.Any(c => c < 33 || c > 126) ||
                 seerr.ClearApiKey && (!seerr.ConfirmClear || seerr.ApiKey is not null)) throw new QueueException("invalid_request");
             var normalizedUrl = uri.AbsoluteUri.TrimEnd('/'); var replacementKey = seerr.ClearApiKey ? "" : key;
+            if(!seerr.ClearApiKey&&seerr.ApiKey is null&&key.Length>0&&!EndpointSafety.SameEndpoint(s.Seerr.BaseUrl,uri))
+                throw new QueueException("invalid_request");
             if (s.Seerr.BaseUrl != normalizedUrl || s.Seerr.ApiKey != replacementKey || s.Seerr.JellyfinServerId != serverId)
             {
                 s.Seerr.BaseUrl = normalizedUrl; s.Seerr.ApiKey = replacementKey;
                 s.Seerr.JellyfinServerId = serverId; s.Seerr.Revision++;
-                QueueRules.BreakCoverage(s, "IntegrationChanged", now);
             }
         }
         // Retain the legacy request field for wire compatibility, not as a setting.

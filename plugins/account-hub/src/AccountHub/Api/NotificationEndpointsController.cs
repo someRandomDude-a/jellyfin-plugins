@@ -34,7 +34,7 @@ public sealed class NotificationEndpointAdapter(IServiceProvider services)
     private readonly Lazy<RouteEndpoint[]> endpoints = new(() =>
     {
         var builder = new ModuleRoutes(services);
-        builder.MapAccountHubNotifications(mapSecurityReceiver: false);
+        builder.MapAccountHubNotifications();
         return builder.DataSources.SelectMany(source => source.Endpoints).Cast<RouteEndpoint>().ToArray();
     });
     public async Task ExecuteAsync(HttpContext context)

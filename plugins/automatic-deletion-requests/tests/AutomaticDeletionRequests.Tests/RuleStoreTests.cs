@@ -16,6 +16,49 @@ public sealed class RuleStoreTests : IDisposable
     }
     private void Seed() => Store().Write(s => { s.Submitted["old-rule"] = [Guid.NewGuid()]; return true; });
 
+    [Theory][InlineData(999)][InlineData(-1)]
+    public void UnsupportedSchemaNeverAdoptsOrOverwritesState(int version) {
+        Seed();var document=System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(FilePath))!;
+        document["SchemaVersion"]=version;var original=document.ToJsonString();File.WriteAllText(FilePath,original);
+        Assert.Throws<InvalidOperationException>(()=>Store().Read(s=>s.Configuration));
+        Assert.Throws<InvalidOperationException>(()=>Store().Write(s=>true));
+        Assert.Equal(original,File.ReadAllText(FilePath));
+    }
+    [Fact]public void UnversionedPublishedShapeKeepsReceiptsDuringAtomicUpgrade(){
+        Seed();var document=System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(FilePath))!.AsObject();
+        document.Remove("SchemaVersion");File.WriteAllText(FilePath,document.ToJsonString());
+        var receipt=Assert.Single(Store().Read(s=>s.Submitted["old-rule"]));
+        Store().Write(s=>true);
+        Assert.Equal(1,JsonDocument.Parse(File.ReadAllText(FilePath)).RootElement.GetProperty("SchemaVersion").GetInt32());
+        Assert.Equal(receipt,Assert.Single(Store().Read(s=>s.Submitted["old-rule"])));
+    }
+    [Fact]public void CutoverPreservesPublishedEnablementAndResumesFromAnUncommittedTemporaryFile(){
+        Seed();var document=System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(FilePath))!.AsObject();
+        document.Remove("SchemaVersion");
+        var config=document["Configuration"]!.AsObject();
+        var actor=Guid.NewGuid();var library=Guid.NewGuid();var time=DateTimeOffset.UtcNow;
+        config["Enabled"]=true;config["ActorId"]=actor;config["LibraryId"]=library;config["Revision"]=7;
+        document["LastRun"]=JsonSerializer.SerializeToNode(time);
+        File.WriteAllText(FilePath,document.ToJsonString());
+        File.WriteAllText(FilePath+".pending","{");
+
+        var loaded=Store().Read(s=>s);
+        Assert.Equal(1,loaded.SchemaVersion);
+        Assert.True(loaded.Configuration.Enabled);
+        Assert.Equal((actor,library,7L),(loaded.Configuration.ActorId,loaded.Configuration.LibraryId,loaded.Configuration.Revision));
+        Assert.Equal(time,loaded.LastRun);
+        Assert.Single(loaded.Submitted["old-rule"]);
+        Assert.False(File.Exists(FilePath+".pending"));
+        var committed=File.ReadAllBytes(FilePath);
+        Assert.True(Store().Read(s=>s.Configuration.Enabled));
+        Assert.Equal(committed,File.ReadAllBytes(FilePath));
+    }
+    [Fact]public void LowercaseFutureSchemaCannotBeSilentlyTreatedAsLegacy(){
+        Seed();var document=System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(FilePath))!.AsObject();
+        document.Remove("SchemaVersion");document["schemaVersion"]=999;File.WriteAllText(FilePath,document.ToJsonString());
+        Assert.Throws<InvalidOperationException>(()=>Store().Read(s=>s.Configuration));
+    }
+
     [Fact] public void MissingEstablishedStateFailsClosedAcrossNewStoreInstances() {
         Seed(); File.Delete(FilePath);
         Assert.Throws<InvalidOperationException>(() => Store().Read(s => s.Configuration));
@@ -51,6 +94,21 @@ public sealed class RuleStoreTests : IDisposable
         var config = Store().Read(s => s.Configuration);
         Assert.Throws<InvalidOperationException>(() => RuleEngine.Validate(config with { Rules = [null!] }));
         Assert.Throws<InvalidOperationException>(() => RuleEngine.Validate(config with { Rules = [new("r", "Rule", false, "all", [null!])] }));
+    }
+    [Fact] public void RuleHandlerSelectionPersistsAndHistoricalMissingSelectionUsesTheDefaultWithoutLosingReceipts() {
+        Seed(); var receipt = Assert.Single(Store().Read(s => s.Submitted["old-rule"]));
+        Store().Write(s => { s.Configuration = s.Configuration with { Rules = [new("r", "Rule", false, "all", [new("title", "contains", JsonSerializer.SerializeToElement(""))]) { HandlerId = "chosen" }] }; return true; });
+        Assert.Equal("chosen", Assert.Single(Store().Read(s => s.Configuration.Rules)).HandlerId);
+        var document = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(FilePath))!;
+        document["Configuration"]!["Rules"]![0]!.AsObject().Remove("HandlerId"); File.WriteAllText(FilePath, document.ToJsonString());
+        Assert.Equal("default", Assert.Single(Store().Read(s => s.Configuration.Rules)).HandlerId);
+        Assert.Equal(receipt, Assert.Single(Store().Read(s => s.Submitted["old-rule"])));
+    }
+    [Theory] [InlineData(null)] [InlineData("")] [InlineData("../handler")] [InlineData("handler\nother")]
+    public void InvalidHandlerSelectionCannotOverwriteSavedConfiguration(string? handler) {
+        Seed(); var before = File.ReadAllBytes(FilePath);
+        Assert.Throws<InvalidOperationException>(() => Store().Write(s => { s.Configuration = s.Configuration with { Rules = [new("r", "Rule", false, "all", [new("title", "contains", JsonSerializer.SerializeToElement(""))]) { HandlerId = handler! }] }; return true; }));
+        Assert.Equal(before, File.ReadAllBytes(FilePath));
     }
     public void Dispose() { if (Directory.Exists(root)) Directory.Delete(root, true); }
 }

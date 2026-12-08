@@ -12,26 +12,35 @@ namespace AccountHub.Api;
 [Authorize(Policy = Policies.RequiresElevation)]
 [Route("AccountHub/api/v1")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-public sealed class AdminController(HubStore store, IAuthorizationContext authorization, HubWorkerHealth workers) : ControllerBase
+public sealed class AdminController(HubStore store, IAuthorizationContext authorization, HubWorkerHealth workers, HubIntegrationStatus integrations) : ControllerBase
 {
     [HttpGet("health")]
     public Task<IActionResult> Health() => ForAdministratorAsync(() => Task.FromResult<IActionResult>(Envelope(
         ApiResponse.Success(new { ready = store.Ready, database = store.Ready ? "ok" : "unavailable", errorCode = store.FailureCode,
-            backgroundWorkReady = workers.Healthy, workers = workers.Snapshot() }),
+            backgroundWorkReady = workers.Healthy, backgroundWorkScope = "hub-local-only", workers = workers.Snapshot() }),
         store.Ready ? 200 : 503)));
 
     [HttpGet("status")]
-    public Task<IActionResult> Status() => ForAdministratorAsync(() => Task.FromResult<IActionResult>(Envelope(ApiResponse.Success(new
+    public Task<IActionResult> Status(CancellationToken ct) => ForAdministratorAsync(async () =>
     {
+        var observed = await integrations.ReadAsync(ct);
+        return Envelope(ApiResponse.Success(new
+        {
         hostVersion = ProducerDispatcher.HostVersion,
         targetAbi = typeof(MediaBrowser.Controller.Library.IUserManager).Assembly.GetName().Version?.ToString(),
         stage = "integration-preview",
-        backgroundWorkReady = workers.Healthy, workers = workers.Snapshot(),
-        features = new { audit = store.Ready, managementWrites = store.Ready, notifications = store.Ready && workers.IsRunning("notifications"), bell = true,
-            invites = false, discord = true, seerr = false, security = true, domains = true }
-    }))));
+        backgroundWorkReady = workers.Healthy, backgroundWorkScope = "hub-local-only", workers = workers.Snapshot(),
+        capabilities = new[] { "audit", "managementWrites", "notifications", "bell", "invites", "discord", "seerr", "security", "domains" },
+        integrations = observed,
+        features = new { audit = store.Ready, managementWrites = store.Ready, notifications = store.Ready && observed["notifications"].Available,
+            bell = store.Ready && observed["notifications"].Available, invites = store.Ready,
+            discord = observed["discord"].Available, seerr = observed["seerr"].Available,
+            security = observed["security"].Available, domains = observed["deletionQueue"].Available || observed["privateSyncPlay"].Available }
+        }));
+    });
 
-    // Audit query/export is deliberately not exposed before P2's Everything proof-body gate.
+    // WorkspaceController owns audit query/export under live administrator and
+    // CommandRisk.Audit authorization (no fresh-proof requirement for operational reads).
     private async Task<IActionResult> ForAdministratorAsync(Func<Task<IActionResult>> action)
     {
         var info = await authorization.GetAuthorizationInfo(HttpContext);

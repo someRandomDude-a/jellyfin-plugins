@@ -67,7 +67,7 @@ public sealed class DomainsController(HubHost host, ExternalCommandGate commands
                     var reply = await Send(token);
                     using var document = JsonDocument.Parse(reply.Body);
                     return JsonSerializer.SerializeToElement(new { httpStatus = reply.Status, body = document.RootElement }, Contracts.Wire.Options);
-                }, ct: ct);
+                }, ct: ct, classify: DomainCommandResult.Classify);
             if (!result.TryGetProperty("httpStatus", out var status)) return Failure("remediation_pending", 409);
             return new ContentResult { StatusCode = status.GetInt32(), ContentType = "application/json", Content = result.GetProperty("body").GetRawText() };
         }

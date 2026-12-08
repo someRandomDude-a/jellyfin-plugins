@@ -6,6 +6,8 @@ public sealed record Condition(string Field, string Operator, JsonElement Value)
 {
     public string? ReferenceField{get;init;}
     public string? Conversion { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? UsersField { get; init; }
 }
 public sealed record Rule(string Id, string Name, bool Enabled, string Match, Condition[] Conditions)
 {
@@ -14,6 +16,9 @@ public sealed record Rule(string Id, string Name, bool Enabled, string Match, Co
     public float CanvasX { get; init; } = 540;
     public float CanvasY { get; init; }
     public string Description { get; init; } = "";
+    public string HandlerId { get; init; } = "default";
+    public bool ReviewBeforeSubmission { get; init; }
+    public int NoMatchDays { get; init; } = 30;
 }
 public sealed record LibraryFilter(string Id, string Name, Guid LibraryId, Rule Predicate, string[] Outputs)
 {
@@ -37,14 +42,17 @@ public static class RuleEngine
             config.Enabled && (config.ActorId == Guid.Empty || config.Filters is null && config.LibraryId == Guid.Empty) ||
             config.Rules.Select(r => r.Id).Distinct().Count() != config.Rules.Length) throw new InvalidOperationException("Invalid rule configuration");
         foreach (var r in config.Rules) {
+            if (r.NoMatchDays is < 1 or > 365) throw new InvalidOperationException("Invalid no-match expiry");
+            if (r.HandlerId is not { Length: > 0 and <= 100 } || !r.HandlerId.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')) throw new InvalidOperationException("Invalid request handler");
             if (r.LibraryId == Guid.Empty) throw new InvalidOperationException("Invalid library scope");
             if(r.Description is null || r.Description.Length>1000)throw new InvalidOperationException("Invalid card description");
             if(!float.IsFinite(r.CanvasX)||!float.IsFinite(r.CanvasY)||Math.Abs(r.CanvasX)>10000||Math.Abs(r.CanvasY)>10000)throw new InvalidOperationException("Invalid canvas position");
             if (r.Id is not { Length: > 0 and <= 100 } || !r.Id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') || r.Name is not { Length: > 0 and <= 100 } ||
                 r.Match is not ("all" or "any") || r.Conditions is null || r.Conditions.Length is < 1 or > 50) throw new InvalidOperationException("Invalid rule");
             foreach (var c in r.Conditions) {
-                if (c is null || !Fields.Contains(c.Field) || c.Value.ValueKind == JsonValueKind.Undefined || c.Value.GetRawText().Length > 500) throw new InvalidOperationException("Unsupported field");
-                var field=MetadataCatalog.Find(c.Field)!;
+                 if (c is null || MetadataCatalog.Find(c.Field) is not { } field || c.Value.ValueKind == JsonValueKind.Undefined || c.Value.GetRawText().Length > 500) throw new InvalidOperationException("Unsupported field");
+                if (c.UsersField is not null && (c.Field != "jellyfin.lastPlayedAt" || c.ReferenceField is not null || c.Conversion is not null ||
+                    !MetadataEvidence.IsUserField(c.UsersField))) throw new InvalidOperationException("Invalid playback user source");
                 if(c.Conversion is {} conversion){
                     if(!field.Conversions.Contains(conversion)||c.Operator is not ("equals" or "not-equals" or "greater" or "less")||
                         c.Value.ValueKind!=JsonValueKind.Number||!c.Value.TryGetDouble(out var threshold)||!double.IsFinite(threshold))throw new InvalidOperationException("Invalid metadata conversion");
@@ -61,7 +69,7 @@ public static class RuleEngine
                     var target=MetadataCatalog.Find(reference);if(target is null||target.Type!=field.Type||target.Unit!=field.Unit||c.Operator is not ("equals" or "not-equals" or "greater" or "less" or "before" or "after")||field.Type=="list")throw new InvalidOperationException("Incompatible metadata comparison");
                     continue;
                 }
-                if(c.Operator is "exists" or "not-exists"){if(c.Value.ValueKind!=JsonValueKind.Null)throw new InvalidOperationException("Existence comparisons have no value");continue;}
+                if(c.Operator is "exists" or "not-exists" or "is-unknown"){if(c.Value.ValueKind!=JsonValueKind.Null)throw new InvalidOperationException("Presence comparisons have no value");continue;}
                 var valid=field.Type switch {
                     "text"=>c.Value.ValueKind==JsonValueKind.String,
                     "user"=>c.Value.ValueKind==JsonValueKind.String&&Guid.TryParse(c.Value.GetString(),out var uid)&&uid!=Guid.Empty,
@@ -83,26 +91,56 @@ public static class RuleEngine
                 if(config.Rules.Any(r=>r.Id==filter.Id))throw new InvalidOperationException("Card types must have distinct identities");
                 if(filter.Id is not {Length:>0 and <=100} || !filter.Id.All(c=>char.IsAsciiLetterOrDigit(c)||c is '-' or '_') || filter.Name is not {Length:>0 and <=100} || filter.LibraryId==Guid.Empty || filter.Predicate is null || filter.Outputs is null || filter.Outputs.Length>50 || filter.Outputs.Distinct().Count()!=filter.Outputs.Length || filter.Outputs.Any(id=>!config.Rules.Any(r=>r.Id==id)) || !float.IsFinite(filter.X) || !float.IsFinite(filter.Y) || Math.Abs(filter.X)>10000 || Math.Abs(filter.Y)>10000)throw new InvalidOperationException("Invalid library filter");
                 if(filter.Description is null || filter.Description.Length>1000)throw new InvalidOperationException("Invalid card description");
+                if (filter.Predicate.Circuit?.Nodes.Any(CircuitRules.Presentation) == true)
+                    throw new InvalidOperationException("Library filters cannot change media presentation");
                 Validate(new(0,false,Guid.Empty,Guid.Empty,24,[filter.Predicate]));
             }
         }
     }
     public static bool Matches(Rule rule, IReadOnlyDictionary<string, JsonElement> evidence, DateTimeOffset now)
     {
-        // Unavailable facts invalidate the whole evaluation, even under OR/NOT.
+        return Evaluate(rule, evidence, now) == true;
+    }
+    public static bool? Evaluate(Rule rule, IReadOnlyDictionary<string, JsonElement> evidence, DateTimeOffset now)
+    {
+        // Unavailable is not false. A known true OR branch is independent evidence;
+        // NOT of an unavailable read remains unavailable rather than granting a match.
         try {
-            if (GetConditions(rule).Any(c => TestCondition(c,evidence,now) is null)) return false;
-            if (rule.Circuit is not null) return CircuitRules.Evaluate(rule.Circuit, c => TestCondition(c,evidence,now)==true);
-            var results = rule.Conditions.Select(c => TestCondition(c,evidence,now)==true).ToArray();
-            return rule.Match == "all" ? results.All(x => x) : results.Any(x => x);
-        } catch (Exception e) when (e is InvalidOperationException or FormatException or OverflowException) { return false; }
+            if (rule.Circuit is not null) return CircuitRules.Trace(rule.Circuit, c => TestCondition(c,evidence,now))[rule.Circuit.Nodes.Single(n=>n.Kind=="delete").Id];
+            var results = rule.Conditions.Select(c => TestCondition(c,evidence,now)).ToArray();
+            return rule.Match == "all" ? results.Contains(false) ? false : results.Contains(null) ? null : true
+                : results.Contains(true) ? true : results.Contains(null) ? null : false;
+        } catch (Exception e) when (e is InvalidOperationException or FormatException or OverflowException) { return null; }
     }
     public static IEnumerable<Condition> GetConditions(Rule rule) => rule.Circuit is null ? rule.Conditions : CircuitRules.Conditions(rule.Circuit);
     public static bool? TestCondition(Condition c, IReadOnlyDictionary<string, JsonElement> evidence, DateTimeOffset now) {
         try {
+            if (c.UsersField is { } usersField)
+            {
+                var users = MetadataEvidence.SelectedUsers(evidence, usersField);
+                if (users is null) return null;
+                if (users.Length == 0) return false;
+                if (!evidence.TryGetValue(MetadataEvidence.PlaybackDates, out var dates) || dates.ValueKind != JsonValueKind.Object) return null;
+                var scoped = new Dictionary<string, JsonElement>();
+                var comparison = c with { UsersField = null };
+                var unavailable = false;
+                foreach (var user in users)
+                {
+                    if (!dates.TryGetProperty(user.ToString("D"), out var date)) { unavailable = true; continue; }
+                    scoped[c.Field] = date;
+                    var result = TestCondition(comparison, scoped, now);
+                    if (result == false) return false;
+                    if (result is null) unavailable = true;
+                }
+                return unavailable ? null : true;
+            }
             if(!evidence.TryGetValue(c.Field,out var value))return null;
-            if(c.Operator is "exists" or "not-exists"){
-                if(MetadataEvidence.IsAbsent(value))return c.Operator=="not-exists";
+            if (c.Operator == "is-unknown" && (MetadataCatalog.Find(c.Field)?.Type is not ("date" or "user") ||
+                c.Value.ValueKind != JsonValueKind.Null || c.ReferenceField is not null || c.Conversion is not null)) return null;
+            if(c.Operator is "exists" or "not-exists" or "is-unknown"){
+                // A completed read may confirm absence. An unavailable provider,
+                // incomplete evidence or untyped null never qualifies this test.
+                if(MetadataEvidence.IsAbsent(value))return c.Operator!="exists";
                 return ValidEvidence(c,value)?c.Operator=="exists":null;
             }
             if(!ValidEvidence(c,value))return null;

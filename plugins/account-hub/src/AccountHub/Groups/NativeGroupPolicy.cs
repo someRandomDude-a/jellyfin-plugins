@@ -1,6 +1,7 @@
 using System.Text.Json;
 using AccountHub.Api;
 using AccountHub.Core;
+using AccountHub.Core.Seerr;
 using Jellyfin.Plugin.UserManager.Services;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Users;
@@ -17,10 +18,10 @@ public sealed class NativeGroupPolicy(IServiceProvider services) : IGroupPolicyN
         var user = Manager.GetUserById(id) ?? throw new HubException("not_found", "User no longer exists");
         return PolicyTools.Normalize(Manager.GetUserDto(user).Policy);
     }
-    public Task WriteManagedAsync(Guid id, JsonElement patch, CancellationToken ct)
+    public Task WriteManagedAsync(Guid actor, Guid id, JsonElement patch, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        return services.GetRequiredService<NativeUserWrites>().ApplyManagedAsync(id, patch, requireDisabled: false, enable: false, ct);
+        return services.GetRequiredService<NativeUserWrites>().ApplyManagedAsAdministratorAsync(actor, id, patch, ct);
     }
 }
 
@@ -49,19 +50,14 @@ public sealed class GroupDriftObserver(IServiceProvider services, GroupPolicySer
                 await Task.Delay(250, stoppingToken);
                 try
                 {
-                    await policies.GroupsAsync(0, 1, stoppingToken);
-                    await using var db = policies.Open();
                     var skip = 0; long total = 0, drifted = 0;
                     while (true)
                     {
-                        var ids = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.ToArrayAsync(db.Assignments.OrderBy(x => x.UserId).Skip(skip).Take(100).Select(x => x.UserId), stoppingToken);
-                        if (ids.Length == 0) break;
-                        foreach (var id in ids)
-                        {
-                            try { var view = await policies.DriftAsync(id, stoppingToken); total++; if (view.ChangedFields.Length > 0) drifted++; }
-                            catch (HubException ex) when (ex.Code == "not_found") { }
-                        }
-                        skip += ids.Length;
+                        var page = await policies.ObserveDriftPageAsync(skip, stoppingToken);
+                        total += page.Checked;
+                        drifted += page.Drifted;
+                        if (page.Scanned < 100) break;
+                        skip += page.Scanned;
                     }
                     CheckedUsers = total; DriftedUsers = drifted; State = "ready";
                 }
@@ -78,8 +74,46 @@ public static class GroupPolicyRegistration
     {
         services.AddSingleton<IGroupPolicyNative, NativeGroupPolicy>();
         services.AddSingleton<GroupPolicyService>();
+        services.AddSingleton<ISeerrTemplateAuthority, SeerrTemplateAuthority>();
         services.AddSingleton<GroupDriftObserver>();
         services.AddHostedService(sp => sp.GetRequiredService<GroupDriftObserver>());
+        services.AddHostedService<AccessTemplateWorker>();
         return services;
+    }
+}
+
+public sealed class SeerrTemplateAuthority(IServiceProvider services) : ISeerrTemplateAuthority
+{
+    public Task<bool> MatchesAsync(Guid templateId, Guid userId, SeerrDesired desired, CancellationToken ct)
+        => services.GetRequiredService<GroupPolicyService>().MatchesSeerrTemplateAsync(templateId, userId, desired, ct);
+}
+
+public sealed class AccessTemplateWorker(GroupPolicyService templates, HubStore store,
+    MediaBrowser.Controller.IServerApplicationHost server, HubWorkerHealth health, TimeProvider clock) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            while (!server.CoreStartupHasCompleted || !store.Ready)
+                await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                var wait = Timeout.InfiniteTimeSpan;
+                try
+                {
+                    while (await templates.ProcessTemplateUpdateAsync(stoppingToken)) { }
+                    if (await templates.NextTemplateUpdateAsync(stoppingToken) is { } due)
+                        wait = TimeSpan.FromMilliseconds(Math.Clamp(due - clock.GetUtcNow().ToUnixTimeMilliseconds(), 1, 900_000));
+                    health.Set("access-template-updates", "waiting");
+                }
+                catch (Exception) when (!stoppingToken.IsCancellationRequested)
+                {
+                    health.Set("access-template-updates", "unavailable");
+                }
+                await templates.TemplateChanged.WaitAsync(wait, stoppingToken);
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
     }
 }

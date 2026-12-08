@@ -14,8 +14,8 @@ test('a dialog bubbling guard alone cannot stop native window capture shortcuts'
         assert(muted);assert.equal(volume,0.6);
     }finally{dom.window.close();}
 });
-test('early guard blocks native window capture listeners, including events outside the modal, without cancelling browser defaults',()=>{
-    const dom=new JSDOM('<dialog class="privateSyncPlayDialog"><input><button>Close</button></dialog>',{runScripts:'outside-only'});
+test('early guard blocks native shortcuts and outside scrolling while preserving dialog input and scrolling',()=>{
+    const dom=new JSDOM('<dialog class="privateSyncPlayDialog"><div class="formDialogContent"><input><button>Close</button></div></dialog>',{runScripts:'outside-only'});
     const w=dom.window,d=w.document.querySelector('dialog'),input=d.querySelector('input');
     try{
         w.eval(source);w.eval(source);
@@ -29,7 +29,9 @@ test('early guard blocks native window capture listeners, including events outsi
             for(const key of ['m','ArrowUp',' ','Tab','Escape']){
                 const e=new w.KeyboardEvent('keydown',{key,bubbles:true,cancelable:true});target.dispatchEvent(e);assert(!e.defaultPrevented);
             }
-            const wheel=new w.WheelEvent('wheel',{bubbles:true,cancelable:true,deltaY:100});target.dispatchEvent(wheel);assert(!wheel.defaultPrevented);
+            const wheel=new w.WheelEvent('wheel',{bubbles:true,cancelable:true,deltaY:100});
+            target.dispatchEvent(wheel);
+            assert.equal(wheel.defaultPrevented,target!==input);
             const command=new w.CustomEvent('command',{bubbles:true,cancelable:true});target.dispatchEvent(command);assert(command.defaultPrevented);
         }
         assert.equal(captures,0);assert(muted);assert.equal(volume,0.5);

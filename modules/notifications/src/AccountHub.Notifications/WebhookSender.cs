@@ -56,11 +56,7 @@ public sealed class WebhookSender(TimeProvider time)
                 ConnectCallback = async (context, token) =>
                 {
                     var addresses = await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, token);
-                    if (addresses.Length == 0 || addresses.Any(a => !AllowedAddress(a, route.AllowPrivate)))
-                        throw new NotificationException("rejected", "Destination blocked");
-                    var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
-                    try { await socket.ConnectAsync(addresses[0], context.DnsEndPoint.Port, token); return new NetworkStream(socket, ownsSocket: true); }
-                    catch { socket.Dispose(); throw; }
+                    return await ConnectPinnedAsync(addresses, context.DnsEndPoint.Port, route.AllowPrivate, token);
                 }
             };
             using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
@@ -73,14 +69,53 @@ public sealed class WebhookSender(TimeProvider time)
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
             var status = (int)response.StatusCode;
             if (status is >= 200 and < 300) return new(true);
-            return new(false, status == 429 || status >= 500, "http_" + status, RetryAfter(response.Headers.RetryAfter));
+            // A server failure can occur after accepting the effect. Only an
+            // explicit rate-limit rejection is eligible for automatic resend.
+            return status >= 500 ? new(false, false, "delivery_uncertain") : new(false, status == 429, "http_" + status, RetryAfter(response.Headers.RetryAfter));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (NotificationException) { return new(false, false, "destination_blocked"); }
         catch (HttpRequestException ex) when (HasPolicyFailure(ex)) { return new(false, false, "destination_blocked"); }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or SocketException)
-        { return new(false, true, "network_failure"); }
+        { return new(false, false, "delivery_uncertain"); }
     }
+
+    internal static async Task<Stream> ConnectPinnedAsync(IPAddress[] addresses, int port, bool allowPrivate, CancellationToken ct)
+    {
+        if (addresses.Length == 0 || addresses.Any(address => !AllowedAddress(address, allowPrivate)))
+            throw new NotificationException("rejected", "Destination blocked");
+
+        // Only try other validated addresses from this lookup, and only before
+        // a TCP connection exists. TLS and the POST are outside this fallback.
+        Exception? failure = null;
+        foreach (var resolved in addresses.Take(8))
+        {
+            ct.ThrowIfCancellationRequested();
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            attempt.CancelAfter(TimeSpan.FromSeconds(2));
+            var address = resolved.IsIPv4MappedToIPv6 ? resolved.MapToIPv4() : resolved;
+            Socket? socket = null;
+            try
+            {
+                socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+                await socket.ConnectAsync(address, port, attempt.Token);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && ex is (SocketException or OperationCanceledException))
+            {
+                socket?.Dispose();
+                failure = ex;
+                continue;
+            }
+            catch
+            {
+                socket?.Dispose();
+                throw;
+            }
+            return new NetworkStream(socket, ownsSocket: true);
+        }
+        throw new HttpRequestException(HttpRequestError.ConnectionError, "Webhook TCP connection failed.", failure);
+    }
+
     private static bool HasPolicyFailure(Exception ex)
     {
         for (Exception? current = ex; current is not null; current = current.InnerException)

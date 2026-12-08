@@ -27,11 +27,11 @@ export function classifySecurityResponse(status, body) {
 // No retry, proof cache, email/passkey acquisition UI or deep-link-as-proof behavior.
 export async function securityRequest(apiClient, path, { method = 'GET', body, signal, pending2fa, query } = {}) {
     const guid = '[a-fA-F0-9-]{36}';
-    const route = new RegExp(`^security/(?:(?:status|users|devices|settings|webhook-test)|users/${guid}/(?:summary|force-logout)|devices/${guid}/[A-Za-z0-9_-]{1,256}/revoke)$`);
+    const route = new RegExp(`^security/(?:(?:status|users|devices|settings|webhook-test|verification)|users/${guid}/(?:summary|force-logout)|devices/${guid}/[A-Za-z0-9_-]{1,256}/revoke)$`);
     if (!route.test(path)) throw failure('invalid_route',400);
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query || {})) {
-        if (!['skip', 'limit', 'refresh'].includes(key)) throw failure('invalid_query',400);
+        if (path === 'security/verification' ? key !== 'risk' || !['Destructive', 'Configuration', 'Audit', 'Operational'].includes(value) : !['skip', 'limit', 'refresh'].includes(key)) throw failure('invalid_query',400);
         params.set(key, String(value));
     }
     const proof = body?.stepUp;

@@ -14,7 +14,7 @@ export const compare = (a, b) => {
     return 0;
 };
 const latest = values => values.filter(v => /^v?\d+(?:\.\d+){1,3}$/.test(v)).sort(compare).at(-1);
-const databasePackages = new Set(['Jellyfin.Controller', 'Jellyfin.Model', 'Jellyfin.Common', 'Microsoft.Data.Sqlite', 'Microsoft.Data.Sqlite.Core', 'Microsoft.EntityFrameworkCore.Sqlite', 'Microsoft.EntityFrameworkCore.Design', 'SkiaSharp', 'SkiaSharp.NativeAssets.Linux.NoDependencies']);
+const databasePackages = new Set(['Jellyfin.Controller', 'Jellyfin.Model', 'Jellyfin.Common', 'Microsoft.Data.Sqlite', 'Microsoft.Data.Sqlite.Core', 'Microsoft.EntityFrameworkCore.Sqlite', 'Microsoft.EntityFrameworkCore.Design', 'SkiaSharp', 'SkiaSharp.NativeAssets.Linux.NoDependencies', 'Microsoft.AspNetCore.TestHost']);
 export function declarations(path, text) {
     // Old-version examples and reviewed safety fingerprints are not dependencies.
     if (path === 'Jellyfin.Target.props' || /(?:^|\/)(?:artifacts|node_modules|obj|bin|dist)\/|\.test\.|(?:^|\/)tests\//.test(path) && !path.endsWith('.csproj')) return [];

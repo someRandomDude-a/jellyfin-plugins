@@ -7,6 +7,7 @@
     <JellyfinTargetAbi>$(JellyfinVersion).0</JellyfinTargetAbi>
     <JellyfinDatabasePackageVersion>10.0.11</JellyfinDatabasePackageVersion>
     <JellyfinSkiaPackageVersion>3.119.1</JellyfinSkiaPackageVersion>
+    <JellyfinAspNetCorePackageVersion>10.0.11</JellyfinAspNetCorePackageVersion>
   </PropertyGroup>
   <Import Project="$(SUITE_JELLYFIN_PROPS)" Condition="'$(SUITE_JELLYFIN_PROPS)' != ''" />
 </Project>

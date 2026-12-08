@@ -44,8 +44,11 @@ test('published metadata rejects inconsistent platforms, duplicate identities an
     for(const mutate of [c=>c['win-x64'][0].versions[0].version='0.8.0.0',c=>c['win-x64'][0].versions[0].targetAbi='12.3.0.0',c=>c['linux-x64'].push(c['linux-x64'][0]),c=>c['linux-x64'][0].versions[0].sourceUrl='https://example.test/plugin.zip']){const catalogs=fixtureCatalogs();mutate(catalogs);assert.throws(()=>publishedSummary(catalogs,'owner/repository'));}
     assert.deepEqual(publishedSummary(Object.fromEntries(publishedRuntimes.map(r=>[r,[]])),'owner/repository'),{});
 });
-test('README release badges query version and ABI for every published plugin without positional catalog indexes',async()=>{
+test('README release badges query version and ABI for the five current plugins',async()=>{
     const text=await readFile(new URL('../README.md',import.meta.url),'utf8');const badges=[...text.matchAll(/^\[[^\]]+\]: (https:\/\/img\.shields\.io\/badge\/dynamic\/json\?\S+)/gm)].map(m=>new URL(m[1]));
-    assert.equal(badges.length,12);for(const name of Object.keys(publishedPlugins))for(const field of ['version','targetAbi'])assert(badges.some(url=>url.searchParams.get('query')==='$.'+name+'.'+field));
+    const currentPlugins = Object.keys(publishedPlugins).filter(name => name !== 'AutomaticDeletionRequests');
+    assert.equal(badges.length, currentPlugins.length * 2);
+    for (const name of currentPlugins) for (const field of ['version', 'targetAbi'])
+        assert(badges.some(url => url.searchParams.get('query') === '$.' + name + '.' + field));
     for(const url of badges)assert.equal(url.searchParams.get('url'),'https://raw.githubusercontent.com/someRandomDude-a/jellyfin-plugins/catalog/releases.json');
 });

@@ -1,8 +1,8 @@
 using System.Net.WebSockets;
 using System.Security.Claims;
 using System.Security.Cryptography;
-using System.Text;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Data.Sqlite;
 
 namespace AccountHub.Notifications;
 
@@ -30,21 +30,69 @@ public sealed class LiveNotifications(TimeProvider clock)
             if(active.Values.Sum()>=64||active.GetValueOrDefault(grant.User)>=4)return null;active[grant.User]=active.GetValueOrDefault(grant.User)+1;return grant;}
     }
     private static HttpContext Fresh(HttpContext current,Grant grant){var c=new DefaultHttpContext{RequestServices=current.RequestServices,User=grant.Principal};c.Request.Scheme=grant.Scheme;c.Request.Host=grant.Host;c.Request.Headers.Authorization=grant.Header;c.Request.Headers.Origin=grant.Scheme+"://"+grant.Host;return c;}
-    public async Task<IResult> ConnectAsync(HttpContext context,INotificationHost host,NotificationStore store){
-        if(!context.WebSockets.IsWebSocketRequest)return Results.StatusCode(400);
-        var grant=Redeem(context);if(grant is null)return Results.StatusCode(401);
-        try{
-            if(await host.CurrentUserAsync(Fresh(context,grant),context.RequestAborted)!=grant.User||!await host.UserExistsAsync(grant.User,context.RequestAborted))return Results.StatusCode(401);
-            using var socket=await context.WebSockets.AcceptWebSocketAsync("notifications.v1");
-            using var life=CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);life.CancelAfter(TimeSpan.FromMinutes(5));
-            var receive=socket.ReceiveAsync(new byte[128].AsMemory(),life.Token).AsTask();string? previous=null;
-            try{while(socket.State==WebSocketState.Open&&!life.IsCancellationRequested){
-                if(await host.CurrentUserAsync(Fresh(context,grant),life.Token)!=grant.User||!await host.UserExistsAsync(grant.User,life.Token))break;
-                var digest=store.LiveDigest(grant.User);if(digest!=previous){previous=digest;await socket.SendAsync(Encoding.UTF8.GetBytes("changed").AsMemory(),WebSocketMessageType.Text,true,life.Token);}
-                if(await Task.WhenAny(receive,Task.Delay(TimeSpan.FromSeconds(3),life.Token))==receive)break;
-            }}catch(OperationCanceledException){}catch(WebSocketException){}
-            finally{life.Cancel();try{await receive;}catch(OperationCanceledException){}catch(WebSocketException){}if(socket.State is WebSocketState.Open or WebSocketState.CloseReceived)try{await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure,"Refresh authentication",CancellationToken.None);}catch(WebSocketException){}}
+    private static readonly byte[] Invalidation = "changed"u8.ToArray();
+    private static async Task<bool> Authorized(HttpContext context, INotificationHost host, Grant grant, CancellationToken ct) =>
+        await host.CurrentUserAsync(Fresh(context, grant), ct) == grant.User &&
+        await host.UserExistsAsync(grant.User, ct);
+
+    public async Task<IResult> ConnectAsync(HttpContext context, INotificationHost host, NotificationStore store)
+    {
+        if (!context.WebSockets.IsWebSocketRequest) return Results.StatusCode(400);
+        var grant = Redeem(context);
+        if (grant is null) return Results.StatusCode(401);
+        try
+        {
+            if (!await Authorized(context, host, grant, context.RequestAborted)) return Results.StatusCode(401);
+            using var socket = await context.WebSockets.AcceptWebSocketAsync("notifications.v1");
+            using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(5), clock);
+            using var life = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, limit.Token);
+            var receive = socket.ReceiveAsync(new byte[128].AsMemory(), life.Token).AsTask();
+            var watch = store.WatchInbox(grant.User);
+            NotificationStore.InboxObservation? observation = null;
+            try
+            {
+                while (!receive.IsCompleted && socket.State == WebSocketState.Open && !life.IsCancellationRequested)
+                {
+                    if (!await Authorized(context, host, grant, life.Token)) break;
+                    // Keep revocation checks on their existing cadence. Each check
+                    // also consumes any coalesced commits and services a known
+                    // expiry deadline, bounding pushes even during a busy fanout.
+                    if (observation is not { } seen || seen.Revision != watch.Revision ||
+                        seen.Expires <= clock.GetUtcNow().ToUnixTimeSeconds())
+                    {
+                        var current = store.ObserveInbox(grant.User, watch);
+                        if (observation?.Revision != current.Revision)
+                            await socket.SendAsync(Invalidation.AsMemory(), WebSocketMessageType.Text, true, life.Token);
+                        observation = current;
+                    }
+                    if (await Task.WhenAny(receive, Task.Delay(TimeSpan.FromSeconds(3), clock, life.Token)) == receive) break;
+                }
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or SqliteException or IOException or UnauthorizedAccessException ||
+                ex is NotificationException { Status: 503 }) { }
+            finally
+            {
+                store.UnwatchInbox(grant.User);
+                life.Cancel();
+                try { await receive; }
+                catch (OperationCanceledException) { }
+                catch (WebSocketException) { }
+                if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                {
+                    using var close = new CancellationTokenSource(TimeSpan.FromSeconds(3), clock);
+                    try { await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Refresh authentication", close.Token); }
+                    catch (OperationCanceledException) { }
+                    catch (WebSocketException) { }
+                }
+            }
             return Results.Empty;
-        }finally{lock(gate){if(active.TryGetValue(grant.User,out var count)){if(count<=1)active.Remove(grant.User);else active[grant.User]=count-1;}}}
+        }
+        finally
+        {
+            lock (gate)
+            {
+                if (--active[grant.User] == 0) active.Remove(grant.User);
+            }
+        }
     }
 }

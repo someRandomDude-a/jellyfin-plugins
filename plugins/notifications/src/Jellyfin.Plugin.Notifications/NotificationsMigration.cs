@@ -12,7 +12,17 @@ public static class NotificationsMigration
 {
     private static readonly string[] Tables=["nh_schema","nh_events","nh_event_content","nh_logical","nh_inbox","nh_deliveries","nh_preferences","nh_settings","nh_tokens","nh_receipts"];
     private static readonly string[] OptionalTables=["nh_push_settings","nh_push_subscriptions","nh_push_jobs"];
-    private static IEnumerable<string> ExistingTables(SqliteConnection db)=>Tables.Concat(OptionalTables.Concat(new[]{"nh_suppressed"}).Where(t=>Has(db,t)));
+    // Reviewed shipped lazy tables. Never execute source-provided DDL or copy
+    // unrelated Hub tables; older releases may lack defaults/grouping tables.
+    private static readonly (string Name,string Sql,string Columns)[] RegistryTables=[
+        ("notification_registrations","CREATE TABLE notification_registrations(source TEXT PRIMARY KEY,revision INTEGER NOT NULL,json TEXT NOT NULL)","source:TEXT:0:1|revision:INTEGER:1:0|json:TEXT:1:0"),
+        ("notification_layouts","CREATE TABLE notification_layouts(source TEXT NOT NULL,type TEXT NOT NULL,json TEXT NOT NULL,PRIMARY KEY(source,type))","source:TEXT:1:1|type:TEXT:1:2|json:TEXT:1:0"),
+        ("notification_defaults","CREATE TABLE notification_defaults(source TEXT NOT NULL,type TEXT NOT NULL,json TEXT NOT NULL,PRIMARY KEY(source,type))","source:TEXT:1:1|type:TEXT:1:2|json:TEXT:1:0"),
+        ("notification_grouping","CREATE TABLE notification_grouping(source TEXT PRIMARY KEY,enabled INTEGER NOT NULL)","source:TEXT:0:1|enabled:INTEGER:1:0"),
+        ("notification_grouping_preferences","CREATE TABLE notification_grouping_preferences(user_id TEXT PRIMARY KEY,json TEXT NOT NULL)","user_id:TEXT:0:1|json:TEXT:1:0")
+    ];
+    private static IEnumerable<string> ExistingTables(SqliteConnection db)=>CoreTables(db).Concat(RegistryTables.Where(t=>Has(db,t.Name)).Select(t=>t.Name));
+    private static IEnumerable<string> CoreTables(SqliteConnection db)=>Tables.Concat(OptionalTables.Concat(new[]{"nh_suppressed"}).Where(t=>Has(db,t)));
     private const string Purpose="AccountHub.Notifications.v1";
     public static string Initialize(string configurations)=>Initialize(configurations,null);
     internal static string Initialize(string configurations,Action<string>? checkpoint)
@@ -77,12 +87,14 @@ public static class NotificationsMigration
                 if(Has(legacy,"nh_moved"))throw new InvalidDataException("Source was already migrated; restore the destination instead");
                 if(Has(legacy,"nh_schema"))
                 {
-                    using(var known=legacy.CreateCommand()){known.CommandText="SELECT count(*) FROM sqlite_master WHERE type='table' AND substr(name,1,3)='nh_'";if(Convert.ToInt32(known.ExecuteScalar())!=ExistingTables(legacy).Count())throw new InvalidDataException("Unknown legacy notification tables");}
-                    Validate(legacy);
+                    ValidateLegacyTables(legacy);
+                    Validate(legacy, publishedHubSource: true);
                     var oldRoot=Path.Combine(configurations,"AccountHub");RequireKeys(oldRoot);
                     var oldProtector=Provider(oldRoot,"AccountHub").CreateProtector(Purpose);
                     var newProtector=protection.CreateProtector(Purpose);
                     using var tx=destination.BeginTransaction();
+                    foreach(var table in RegistryTables.Where(t=>Has(legacy,t.Name)))Execute(destination,table.Sql);
+                    Execute(destination,"ALTER TABLE nh_push_jobs DROP COLUMN error; ALTER TABLE nh_push_jobs DROP COLUMN state");
                     foreach(var table in ExistingTables(legacy))
                     {
                         if(Columns(legacy,table)!=Columns(destination,table))throw new InvalidDataException("Legacy notification schema mismatch");
@@ -108,7 +120,7 @@ public static class NotificationsMigration
                 }
                 else
                 {
-                    using var known=legacy.CreateCommand();known.CommandText="SELECT count(*) FROM sqlite_master WHERE type='table' AND substr(name,1,3)='nh_'";
+                    using var known=legacy.CreateCommand();known.CommandText="SELECT count(*) FROM sqlite_master WHERE type='table' AND (name GLOB 'nh_*' OR name GLOB 'notification_*')";
                     if(Convert.ToInt32(known.ExecuteScalar())!=0)throw new InvalidDataException("Incomplete legacy notification schema");
                     Checkpoint(destination,"complete","");
                 }
@@ -117,6 +129,11 @@ public static class NotificationsMigration
             else Checkpoint(destination,"complete","");
             Validate(destination);
         }
+        // Upgrade only the owned stage, never the stopped legacy source. Its
+        // fingerprint/retirement checkpoint continues to refer to original bytes.
+        var upgraded=new NotificationStore(new(){DatabasePath=stage},protection,TimeProvider.System);
+        if(!upgraded.Ready)throw new InvalidDataException("Cannot upgrade staged notification schema");
+        SqliteConnection.ClearPool(new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=stage,DefaultTimeout=10}.ToString()));
         using(var file=new FileStream(stage,FileMode.Open,FileAccess.ReadWrite,FileShare.None))file.Flush(true);
         checkpoint?.Invoke("staged");
         File.Move(stage,database); // Atomic cutover; never overwrite an existing destination.
@@ -131,26 +148,51 @@ public static class NotificationsMigration
         using var source=Open(path,SqliteOpenMode.ReadWrite);using var tx=source.BeginTransaction(deferred:false);
         if(Has(source,"nh_moved"))
         {
+            using var remaining=source.CreateCommand();remaining.CommandText="SELECT count(*) FROM sqlite_master WHERE type='table' AND name GLOB 'notification_*'";
+            if(Convert.ToInt32(remaining.ExecuteScalar())!=0)throw new InvalidDataException("Earlier extraction left notification settings in the source; preserve both stopped databases and keys for explicit recovery review. Settings were not merged");
             using var check=source.CreateCommand();check.CommandText="SELECT hash FROM nh_moved WHERE id=1";
             if(check.ExecuteScalar() as string!=expected)throw new InvalidDataException("Source retirement marker mismatch");
         }
         else
         {
-            if(Fingerprint(source)!=expected)throw new InvalidDataException("Legacy data changed during cutover; no source data was removed");
+            ValidateLegacyTables(source);
+            Validate(source, publishedHubSource: true);
+            if(Fingerprint(source)!=expected)throw new InvalidDataException("Legacy data changed or this checkpoint predates complete settings transfer; preserve both stopped databases and keys for migration review. No source data was removed");
             foreach(var table in ExistingTables(source).ToArray())Execute(source,$"DROP TABLE {table}");
             Execute(source,"CREATE TABLE nh_moved(id INTEGER PRIMARY KEY CHECK(id=1),hash TEXT NOT NULL)");
             using var mark=source.CreateCommand();mark.CommandText="INSERT INTO nh_moved VALUES(1,$hash)";mark.Parameters.AddWithValue("$hash",expected);mark.ExecuteNonQuery();
         }
         tx.Commit();
     }
-    private static void Validate(SqliteConnection db)
+    private static void Validate(SqliteConnection db, bool publishedHubSource = false)
     {
         using var check=db.CreateCommand();check.CommandText="PRAGMA quick_check";
         if(check.ExecuteScalar() as string!="ok")throw new InvalidDataException("Notification database integrity failure");
         foreach(var table in Tables)if(!Has(db,table))throw new InvalidDataException("Notification table missing");
         var optional=OptionalTables.Count(t=>Has(db,t));if(optional!=0&&optional!=OptionalTables.Length)throw new InvalidDataException("Push table missing; restore original state");
+        check.CommandText="SELECT count(*) FROM nh_schema";
+        if(Convert.ToInt32(check.ExecuteScalar())!=1)throw new InvalidDataException("Notification schema identity is damaged; restore original state");
         check.CommandText="SELECT version FROM nh_schema";
-        if(Convert.ToInt32(check.ExecuteScalar())!=1)throw new InvalidDataException("Unsupported notification schema");
+        var schema=Convert.ToInt32(check.ExecuteScalar());
+        if(schema is not (1 or 2) || publishedHubSource && schema != 1)
+            throw new InvalidDataException("Unsupported notification schema");
+        if(schema>=2&&optional!=OptionalTables.Length)throw new InvalidDataException("Push claim storage missing; restore original state");
+        if(schema==2&&!Has(db,"nh_suppressed"))throw new InvalidDataException("Established notification suppression state missing; restore original state");
+        if(schema==2){check.CommandText="SELECT count(*) FROM pragma_table_info('nh_push_jobs') WHERE name IN ('state','error')";if(Convert.ToInt32(check.ExecuteScalar())!=2)throw new InvalidDataException("Unrecognized Push format; preserve the original stopped storage and keys");}
+        ValidateRegistry(db);
+    }
+    private static void ValidateRegistry(SqliteConnection db)
+    {
+        var registered=Has(db,"notification_registrations");
+        if(registered!=Has(db,"notification_layouts") || (!registered && (Has(db,"notification_defaults")||Has(db,"notification_grouping"))))
+            throw new InvalidDataException("Incomplete notification registry; restore original stopped storage, not empty replacement settings");
+        foreach(var table in RegistryTables.Where(t=>Has(db,t.Name)))
+            if(Columns(db,table.Name)!=table.Columns)throw new InvalidDataException("Unsupported notification settings shape; preserve original storage and use a compatible plugin");
+    }
+    private static void ValidateLegacyTables(SqliteConnection db)
+    {
+        using var known=db.CreateCommand();known.CommandText="SELECT count(*) FROM sqlite_master WHERE type='table' AND (name GLOB 'nh_*' OR name GLOB 'notification_*')";
+        if(Convert.ToInt32(known.ExecuteScalar())!=ExistingTables(db).Count())throw new InvalidDataException("Unknown legacy notification tables; preserve source and use a compatible migration");
     }
     private static void ValidateSecrets(SqliteConnection db,IDataProtector protector)
     {

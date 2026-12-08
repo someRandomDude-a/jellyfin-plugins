@@ -11,6 +11,74 @@ public sealed class ClientAndAuthorizationTests
     private static string MyStatus(string factor = "true") => $$"""{"userId":"{{Actor}}","totpEnabled":{{factor}},"emailOtpEnabled":false,"passkeyCount":0,"recoveryCodesRemaining":0}""";
 
     [Theory]
+    [InlineData("missing", "true", false)]
+    [InlineData("disabled", "true", false)]
+    [InlineData("incompatible", "true", false)]
+    [InlineData("ok", "false", false)]
+    [InlineData("ok", "true", true)]
+    public async Task PromptUsesOnlyCurrentAdministratorFactors(string state, string factor, bool expected)
+    {
+        var http = new HttpStub(_ => Task.FromResult(HttpStub.Json(MyStatus(factor))));
+        using var cache = new ReadModelCache();
+        var compat = new CompatibilityStub(state);
+        var gate = new CommandAuthorization(new SecurityClient(new HttpClient(http), compat, cache), compat, new FixedClock());
+        Assert.Equal(expected, await gate.ProofRequiredAsync(Caller, new(), CommandRisk.Destructive, default));
+        if (state == "ok") Assert.EndsWith("/MyStatus", Assert.Single(http.Requests).Url);
+        else Assert.Empty(http.Requests);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"userId\":\"00000000-0000-0000-0000-000000000001\",\"totpEnabled\":true,\"emailOtpEnabled\":false,\"passkeyCount\":0}")]
+    public async Task PromptRejectsUnknownOrOtherAccountStatus(string body)
+    {
+        var http = new HttpStub(_ => Task.FromResult(HttpStub.Json(body)));
+        using var cache = new ReadModelCache();
+        var compat = new CompatibilityStub();
+        var gate = new CommandAuthorization(new SecurityClient(new HttpClient(http), compat, cache), compat, new FixedClock());
+        await Assert.ThrowsAsync<SecurityFailure>(() => gate.ProofRequiredAsync(Caller, new(), CommandRisk.Destructive, default));
+    }
+
+    [Fact]
+    public async Task PromptIsNotAuthorizationAndStatusIsNotCached()
+    {
+        var calls = 0;
+        var http = new HttpStub(_ => Task.FromResult(HttpStub.Json(MyStatus(++calls == 1 ? "false" : "true"))));
+        using var cache = new ReadModelCache();
+        var compat = new CompatibilityStub();
+        var gate = new CommandAuthorization(new SecurityClient(new HttpClient(http), compat, cache), compat, new FixedClock());
+        Assert.False(await gate.ProofRequiredAsync(Caller, new(), CommandRisk.Destructive, default));
+        var failure = await Assert.ThrowsAsync<SecurityFailure>(() => gate.AuthorizeAsync(Caller, new(), CommandRisk.Destructive, false, "YES", "YES", null, default));
+        Assert.Equal("step_up_required", failure.Code);
+        Assert.Equal(2, calls);
+    }
+
+    [Theory]
+    [InlineData(CommandRisk.Operational)]
+    [InlineData(CommandRisk.Audit)]
+    public async Task OperationalPromptsNeverReadFactors(CommandRisk risk)
+    {
+        var http = new HttpStub(_ => throw new Exception("must not call"));
+        using var cache = new ReadModelCache();
+        var compat = new CompatibilityStub();
+        var gate = new CommandAuthorization(new SecurityClient(new HttpClient(http), compat, cache), compat, new FixedClock());
+        Assert.False(await gate.ProofRequiredAsync(Caller, new() { StepUpLevelMirror = StepUpLevel.Everything }, risk, default));
+        Assert.Empty(http.Requests);
+    }
+
+    [Fact]
+    public async Task UnavailableSecurityPromptDoesNotDowngradeToConfirmation()
+    {
+        var http = new HttpStub(_ => throw new Exception("must not call"));
+        using var cache = new ReadModelCache();
+        var compat = new CompatibilityStub("unavailable");
+        var gate = new CommandAuthorization(new SecurityClient(new HttpClient(http), compat, cache), compat, new FixedClock());
+        var failure = await Assert.ThrowsAsync<SecurityFailure>(() => gate.ProofRequiredAsync(Caller, new(), CommandRisk.Destructive, default));
+        Assert.Equal("step_up_unavailable", failure.Code);
+        Assert.Empty(http.Requests);
+    }
+
+    [Theory]
     [InlineData("missing")][InlineData("disabled")][InlineData("incompatible")][InlineData("unavailable")]
     public async Task NonOkMakesNoCalls(string state)
     {

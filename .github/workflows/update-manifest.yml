@@ -14,7 +14,7 @@ on:
         description: 'Published plugin to merge into catalogs'
         required: true
         type: choice
-        options: [private-syncplay, account-hub, discord-bridge, deletion-queue, notifications, automatic-deletion-requests, all]
+        options: [private-syncplay, account-hub, discord-bridge, deletion-queue, notifications, all]
       release_tag:
         description: 'Published version (v0.2.0) or full plugin/v0.2.0 tag'
         required: true
@@ -33,6 +33,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
       - name: Download and validate immutable published release
         shell: pwsh
         env:
@@ -41,7 +44,7 @@ jobs:
           PLUGIN: ${{ inputs.plugin }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          if ($env:PLUGIN -notin @('all','account-hub','discord-bridge','private-syncplay','deletion-queue','notifications','automatic-deletion-requests')) { throw 'Unknown plugin' }
+          if ($env:PLUGIN -notin @('all','account-hub','discord-bridge','private-syncplay','deletion-queue','notifications')) { throw 'Unknown plugin' }
           if ($env:PLUGIN -eq 'all') {
             if ($env:RELEASE_TAG -cnotmatch '^v\d+\.\d+\.\d+$') { throw 'Suite releases require vX.Y.Z' }
             $versionTag = $env:RELEASE_TAG

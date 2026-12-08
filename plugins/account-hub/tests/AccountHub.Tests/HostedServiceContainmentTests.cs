@@ -82,14 +82,12 @@ public sealed class HostedServiceContainmentTests
         await UntilAsync(() => health.Snapshot().TryGetValue("lifecycle-maintenance", out var state) && state == "unavailable");
         await work.Delivery.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(health.IsRunning("notifications"));
-        Assert.True(health.IsRunning("security-refresh"));
         Assert.False(health.Healthy);
         Assert.False(work.Delivery.ExecuteTask!.IsCompleted);
         Assert.False(host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.IsCancellationRequested);
 
         clock.Tick();
         await UntilAsync(() => health.IsRunning("lifecycle-maintenance"));
-        Assert.True(Volatile.Read(ref work.SecurityCalls) >= 2);
         Assert.Equal(2, Volatile.Read(ref work.LifecycleCalls));
         Assert.Equal(1, Volatile.Read(ref work.DeliveryCreates));
         Assert.False(work.Delivery.ExecuteTask!.IsCompleted);
@@ -117,11 +115,34 @@ public sealed class HostedServiceContainmentTests
         var health = host.Services.GetRequiredService<HubWorkerHealth>();
         await UntilAsync(() => health.IsRunning("lifecycle-maintenance"));
         Assert.Equal("unavailable", health.Snapshot()["notifications"]);
-        Assert.True(health.IsRunning("security-refresh"));
         clock.Tick();
         await UntilAsync(() => health.IsRunning("notifications"));
         Assert.Equal(2, Volatile.Read(ref work.DeliveryCreates));
         Assert.True(Volatile.Read(ref work.LifecycleCalls) >= 2);
+        await host.StopAsync();
+    }
+
+    [Theory]
+    [InlineData(false, "delegated")]
+    [InlineData(true, "unavailable")]
+    public async Task DelegatedOrUnreadableOwnershipNeverStartsAnotherWorkerAndMaintenanceContinues(bool unreadable, string expected)
+    {
+        await using var fixture = new StoreFixture(); await fixture.InitializeAsync();
+        var work = new MaintenanceFake { FailLifecycleOnce = false };
+        using var host = new HostBuilder().ConfigureServices(services =>
+        {
+            services.AddSingleton(fixture.Store); services.AddSingleton<TimeProvider>(new ManualClock());
+            services.AddSingleton<HubWorkerHealth>(); services.AddSingleton<IHubMaintenance>(work);
+            services.AddKeyedSingleton<Func<bool>>(AccountHub.Api.NotificationIntegration.OwnerKey,
+                (_, _) => () => unreadable ? throw new IOException("synthetic owner failure") : true);
+            services.AddHostedService<CompositeWorker>();
+        }).Build();
+        await host.StartAsync();
+        var health = host.Services.GetRequiredService<HubWorkerHealth>();
+        await UntilAsync(() => health.IsRunning("lifecycle-maintenance"));
+        Assert.Equal(expected, health.Snapshot()["notifications"]); Assert.False(health.IsRunning("notifications"));
+        Assert.Equal(0, work.DeliveryCreates); Assert.Equal(!unreadable, health.Healthy);
+        Assert.False(host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.IsCancellationRequested);
         await host.StopAsync();
     }
 
@@ -142,7 +163,7 @@ public sealed class HostedServiceContainmentTests
 
     private sealed class MaintenanceFake : IHubMaintenance
     {
-        public int SecurityCalls, LifecycleCalls, DeliveryCreates;
+        public int LifecycleCalls, DeliveryCreates;
         public bool FailDeliveryOnce;
         public bool FailLifecycleOnce = true;
         public readonly DeliveryFake Delivery = new();
@@ -151,7 +172,6 @@ public sealed class HostedServiceContainmentTests
             if (Interlocked.Increment(ref DeliveryCreates) == 1 && FailDeliveryOnce) throw new IOException("transient notification initialization failure");
             return Delivery;
         }
-        public Task RefreshSecurityAsync(CancellationToken ct) { Interlocked.Increment(ref SecurityCalls); return Task.CompletedTask; }
         public Task RevokePendingSessionsAsync(CancellationToken ct)
         {
             if (Interlocked.Increment(ref LifecycleCalls) == 1 && FailLifecycleOnce) throw new IOException("transient lifecycle query failure");

@@ -4,6 +4,9 @@ namespace DeletionQueue.Infrastructure;
 
 public static class EndpointSafety
 {
+    public static bool SameEndpoint(string saved, Uri candidate) =>
+        Uri.TryCreate(saved, UriKind.Absolute, out var previous) &&
+        string.Equals(previous.AbsoluteUri.TrimEnd('/'), candidate.AbsoluteUri.TrimEnd('/'), StringComparison.Ordinal);
     // Configured LAN/loopback Seerr is supported. Cloud metadata, multicast, scoped and unspecified endpoints are not.
     public static bool Allowed(IPAddress address)
     {

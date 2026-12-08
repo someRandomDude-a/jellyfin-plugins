@@ -23,18 +23,30 @@ async function click(w, label) { const b = find(w, label); assert(b, label); b.c
 async function seerr(t, request) {
     const w = environment(t), make = (tag, text) => { const n = w.document.createElement(tag); if (text) n.textContent = text; return n; };
     const button = (label, fn) => { const b = make('button', label); b.onclick = fn; return b; };
-    w.eval((await source(hub + 'seerr-panel.mjs')).replace('export async function mountSeerrPanel', 'window.mountSeerrPanel = async function'));
+    w.eval((await source(hub + 'seerr-panel.mjs')).replaceAll('export async function ', 'async function ') + '\nwindow.mountSeerrPanel = mountSeerrPanel;');
     const signal = new w.AbortController();
     await w.mountSeerrPanel(w.document.querySelector('main'), { request, signal: signal.signal, make, button, table: (_, rows) => { const div = make('div'); for (const row of rows) for (const item of row) div.append(item instanceof w.Node ? item : make('span', String(item))); return div; }, field: (_, value) => { const input = make('input'); input.value = value; return { input, root: input, value: () => input.value }; } });
     return { w, signal };
 }
 const connection = { baseUrl: 'https://seerr.test', keyConfigured: true, warnings: [] };
 const people = { items: [{ id: 'a', username: 'Alice' }, { id: 'b', username: 'Bob' }], total: 2 };
+test('effective Enhanced readiness enables discovery without exposing override credentials', async t => {
+    const { w } = await seerr(t, async path => path === 'seerr/connection' ? { effectiveConfigured: true, effectiveSource: 'enhanced', baseUrl: null, keyConfigured: false, warnings: [] } : path.startsWith('users?') ? people : { items: [] });
+    assert.equal(find(w, 'Test connection').disabled, false);
+    assert.equal(find(w, 'Manage Seerr for Alice').disabled, false);
+});
+test('effective transport denial overrides saved override markers', async t => {
+    const { w } = await seerr(t, async path => path === 'seerr/connection' ? { ...connection, effectiveConfigured: false } : path.startsWith('users?') ? people : { items: [] });
+    assert.equal(find(w, 'Test connection').disabled, true);
+    assert.equal(find(w, 'Manage Seerr for Alice').disabled, true);
+});
 async function workspace(t, respond) {
     const w = environment(t, '<main class="accountHubPage"><p class="hubMessage"></p><nav class="hubTabs"></nav><section class="hubContent"></section></main>'), calls = [];
     w.fetch = async (url, options) => {
+        if (url.endsWith('/Localization/ParentalRatings')) return { ok: true, status: 200, json: async () => [] };
+        if (url.endsWith('/Library/MediaFolders?IsHidden=false')) return { ok: true, status: 200, json: async () => ({ Items: [] }) };
         const path = url.split('/api/v1/')[1], body = options.body && JSON.parse(options.body); calls.push({ path, body });
-        return { ok: true, status: 200, json: async () => ({ ok: true, data: await respond(path, body) }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true, data: path.startsWith('security/verification?') ? { required: true } : await respond(path, body) }) };
     };
     w.eval((await source(hub + 'workspace.js')).replace(/^import[^\r\n]*\r?\n/, 'const mountSecurityPanel = () => () => {};\n').replace('export function mountWorkspace', 'window.mountWorkspace = function'));
     w.mountWorkspace(w.document.querySelector('main'), { getUrl: path => 'https://example.test/' + path, accessToken: () => 'disposable-token' });
@@ -55,32 +67,31 @@ test('account rollback uses the stored snapshot ID rather than its distinct even
     assert.equal(calls.find(call => call.path === 'commands/policy.rollback').body.payload.snapshotId, 'stored-snapshot');
 });
 test('individual permissions retain empty libraries and nullable ratings and show readable diffs', async t => {
-    const policy = { EnabledFolders: null, MaxParentalRating: null, EnableMediaPlayback: true };
+    const policy = { EnabledFolders: null, MaxParentalRating: null, MaxParentalSubRating: null, EnableMediaPlayback: true };
     const { w, calls } = await workspace(t, path => path === 'dependencies' ? { items: [] } : path.startsWith('users?') ? { items: [{ id: 'a', username: 'Alice', policy }], total: 1 } : path === 'policy/preview' ? { users: [{ userId: 'a', before: policy, after: { ...policy, EnabledFolders: [], EnableMediaPlayback: false } }] } : { revision: 0 });
     await click(w, 'Edit access'); const checkbox = w.document.querySelector('dialog input[type=checkbox]'); checkbox.checked = false; checkbox.dispatchEvent(new w.Event('change', { bubbles: true }));
     await click(w, 'Preview');
-    assert.deepEqual(calls.find(call => call.path === 'policy/preview').body.managedFields, { EnabledFolders: [], MaxParentalRating: null, EnableMediaPlayback: false });
-    assert.match(w.document.querySelector('dialog').textContent, /Enable Media PlaybackAllowDeny/);
+    assert.deepEqual(calls.find(call => call.path === 'policy/preview').body.managedFields, { EnabledFolders: [], MaxParentalRating: null, MaxParentalSubRating: null, EnableMediaPlayback: false });
+    assert.match(w.document.querySelector('dialog').textContent, /Allow media playbackAllowDeny/);
     assert(!w.document.querySelector('dialog').textContent.includes('"before"'));
 });
 test('simplified settings preserve native enum values and the existing authorization boundary', async t => {
     const state = { revision: 4, publicBaseUrl: 'https://example.test/suite', auditRetentionDays: 30, notificationRetentionDays: 30, stepUpLevelMirror: 'AllConfigChanges', securityAlertMode: 'both', passwordLoginPolicy: 'auto' };
-    const { w, calls } = await workspace(t, path => path === 'dependencies' ? { items: [] } : path.startsWith('users?') ? { items: [], total: 0 } : path === 'user-creation' ? { owner: 'hub' } : state);
-    await click(w, 'Settings');
-    const advanced = [...w.document.querySelectorAll('details')].find(node => node.querySelector('summary')?.textContent === 'Advanced settings'); assert(advanced); assert.equal(advanced.open, false);
-    const labels = [...advanced.querySelectorAll('label')], select = name => w.document.getElementById(labels.find(label => label.textContent === name).htmlFor);
-    assert.equal(select('Extra verification level').value, 'AllConfigChanges'); assert.equal(select('Local password login').selectedOptions[0].textContent, 'Follow native sign-in policy');
+    const { w, calls } = await workspace(t, path => path === 'dependencies' ? { items: [] } : path.startsWith('users?') ? { items: [], total: 0 } : state);
+    await click(w, 'Security');
+    const labels = [...w.document.querySelectorAll('.hubContent label')], select = name => w.document.getElementById(labels.find(label => label.textContent === name).htmlFor);
+    assert.equal(select('Extra verification level').value, 'AllConfigChanges'); assert.equal(select('Local password login').selectedOptions[0].textContent, 'Follow Jellyfin sign-in policy');
     select('Security alerts').value = 'hub'; await click(w, 'Save Security integration settings'); assert(!calls.some(call => call.path === 'security/settings'));
     const dialog = w.document.querySelector('dialog');assert.equal(dialog.querySelector('input[type=text]'),null); dialog.querySelector('input[type=password]').value = 'fresh-proof'; dialog.querySelector('form').dispatchEvent(new w.Event('submit', { cancelable: true })); await turn();
     const saved = calls.find(call => call.path === 'security/settings'); assert.equal(saved.body.confirmation, 'CHANGE SECURITY SETTINGS'); assert.equal(saved.body.stepUp.code, 'fresh-proof');
     assert.deepEqual(saved.body.settings, { stepUpLevelMirror: 'AllConfigChanges', alertMode: 'hub', passwordLoginPolicy: 'auto' });
     assert.equal(find(w, 'Removal permissions'),undefined); assert.equal(find(w, 'Automatic request rules'),undefined);
 });
-test('removal and automation permissions link to their owning plugin without granting native access', async t => {
-    const { w, calls } = await workspace(t, path => path === 'dependencies' ? { items: [{ id: 'deletion-queue', available: true }, { id: 'automatic', available: true }] } : path.startsWith('users?') ? { items: [], total: 0 } : path === 'user-creation' ? { owner: 'hub' } : { revision: 0 });
-    await click(w, 'Settings'); await click(w, 'Removal permissions'); assert.equal(w.location.hash, '#/configurationpage?name=DeletionQueueAdmin');
-    await click(w, 'Automatic request rules'); assert.equal(w.location.hash, '#/configurationpage?name=AutomaticDeletionRequests');
-    assert(!calls.some(call => call.path.startsWith('commands/')));
+test('Settings omits the retired plugin-permissions placeholder without granting domain or native access', async t => {
+    const { w, calls } = await workspace(t, path => path === 'dependencies' ? { items: [{ id: 'deletion-queue', available: true }, { id: 'automatic', available: true }] } : path.startsWith('users?') ? { items: [], total: 0 } : { revision: 0 });
+    await click(w, 'Settings'); assert(!w.document.body.textContent.includes('Plugin permissions'));
+    assert.equal(find(w, 'Removal permissions'), undefined); assert.equal(find(w, 'Automatic request rules'), undefined);
+    assert(!calls.some(call => call.path.startsWith('commands/') || call.path.startsWith('domains/')));
 });
 nativeTest('private-syncplay: party errors keep technical detail behind hover and keyboard-accessible help',async t=>{
     const w=environment(t,'<script src="https://example.test/PrivateSyncPlay/assets/ui.js"></script><p role="status"></p>');
@@ -141,16 +152,48 @@ test('reset UI trusts the server session verdict, not a browser flag, and has no
 test('invite defaults preselect the template and save only explicit delegated creator permissions',async t=>{
     const w=environment(t),calls=[],group='11111111-1111-1111-1111-111111111111',user='22222222-2222-2222-2222-222222222222';
     w.eval(await source(hub+'invite-admin.js'));
-    await w.AccountHubInvites.mount(w.document.querySelector('main'),{discordAvailable:true,read:async path=>path==='invite-defaults'?{defaultGroupId:group,discordCreationEnabled:false,allowedCreators:[user],discordExpiryMinutes:60,dailyLimit:5}:path.startsWith('users?')?{items:[{id:user,username:'Linked user'}],total:1}:path.startsWith('group-policy/')?{items:[{id:group,name:'Standard access'}],total:1}:{items:[]},write:async(path,body)=>{calls.push({path,body});}});
+    await w.AccountHubInvites.mount(w.document.querySelector('main'),{view:'defaults',discordAvailable:true,read:async path=>path==='invite-defaults'?{defaultGroupId:group,discordCreationEnabled:false,allowedCreators:[user],discordExpiryMinutes:60,dailyLimit:5}:path.startsWith('users?')?{items:[{id:user,username:'Linked user'}],total:1}:path.startsWith('group-policy/')?{items:[{id:group,name:'Standard access'}],total:1}:{items:[]},write:async(path,body)=>{calls.push({path,body});}});
     const selects=w.document.querySelectorAll('select');assert.equal(selects[0].value,group);
     await click(w,'Save invitation defaults');assert.equal(calls[0].path,'invite-defaults');assert.equal(calls[0].body.settings.defaultGroupId,group);assert.equal(calls[0].body.settings.discordCreationEnabled,false);assert.deepEqual([...calls[0].body.settings.allowedCreators],[user]);
+});
+for (const state of ['active', 'pending_approval']) test('removing an ' + state + ' invitation sends one destructive command and detached controls cannot resend', async t => {
+    const w = environment(t), calls = [], pending = deferred();
+    const item = { id: 'owned-invite', status: state, completedUses: 0, reservedUses: 1, maxUses: 2, note: 'Synthetic invitation', createdBy: 'native-creator', createdAt: Date.now(), expiresAt: Date.now() + 3600000 };
+    w.eval(await source(hub + 'invite-admin.js'));
+    await w.AccountHubInvites.mount(w.document.querySelector('main'), {
+        view: 'dashboard',
+        read: async path => path === 'invite-defaults' ? {} : path.startsWith('invites?scope=' + (state === 'active' ? 'current' : 'pending'))
+            ? { items: [item], total: 1, skip: 0 } : { items: [], total: 0 },
+        write: async (path, body, risk) => { calls.push({ path, body, risk }); await pending.promise; return {}; }
+    });
+    const action = w.document.querySelector('button[aria-label="Archive invitation"]'); assert(action); action.click(); action.click(); await turn();
+    assert.equal(calls.length, 1); assert.equal(calls[0].path, 'invites/owned-invite/archive');
+    assert.equal(calls[0].risk, 'Destructive'); assert.deepEqual(Object.keys(calls[0].body), []);
+    pending.resolve(); await turn(); action.click(); await turn(); assert.equal(calls.length, 1);
+});
+test('disabled invitations expose removal without a pause/play dispatch path', async t => {
+    const w = environment(t), calls = [], pending = deferred(); let state = 'revoked';
+    w.eval(await source(hub + 'invite-admin.js'));
+    await w.AccountHubInvites.mount(w.document.querySelector('main'), {
+        view: 'dashboard',
+        read: async path => path === 'invite-defaults' ? {} : path.startsWith('invites?scope=closed') && state === 'revoked'
+            ? { items: [{ id: 'disabled-invite', status: state, maxUses: 1, reservedUses: 0, completedUses: 0, createdAt: Date.now(), expiresAt: Date.now() + 3600000 }], total: 1, skip: 0 } : { items: [], total: 0 },
+        write: async (path, body, risk) => { calls.push({ path, body, risk }); await pending.promise; state = 'archived'; return { result: { status: 'archived' } }; }
+    });
+    [...w.document.querySelectorAll('summary')].find(summary => summary.textContent === 'Closed invitations').click(); await turn();
+    assert(![...w.document.querySelectorAll('button')].some(b => ['Enable invitation', 'Disable invitation'].includes(b.getAttribute('aria-label'))));
+    const action = w.document.querySelector('button[aria-label="Archive invitation"]'); assert(action);
+    action.click(); action.click(); await turn(); assert.equal(calls.length, 1);
+    assert.equal(calls[0].path, 'invites/disabled-invite/archive'); assert.equal(calls[0].risk, 'Destructive');
+    pending.resolve(); await turn(); action.click(); await turn(); assert.equal(calls.length, 1);
+    assert(!calls.some(call => /\/(enable|revoke)$/.test(call.path)));
 });
 test('bulk account access previews only selected fields and invalidates the preview when edited', async t => {
     const w = environment(t, '<main class="accountHubPage"><p class="hubMessage"></p><nav class="hubTabs"></nav><section class="hubContent"></section></main>'), calls = [];
     const policy = { EnableMediaPlayback: true, EnableRemoteAccess: true, MaxActiveSessions: 3 };
     w.fetch = async (url, options) => {
         calls.push({ url, options });
-        const data = url.endsWith('/dependencies') ? { items: [] } : url.includes('/users?') ? {
+        const data = url.includes('/security/verification?') ? { required: true } : url.endsWith('/dependencies') ? { items: [] } : url.includes('/users?') ? {
             items: [{ id: 'a', username: 'Alice', discordLinked: true, policy }, { id: 'b', username: 'Bob', policy }, { id: 'admin', username: 'Administrator', administrator: true, policy }], total: 3
         } : url.endsWith('/policy/preview') ? { users: ['a', 'b'].map(userId => ({ userId, before: policy, after: { ...policy, MaxActiveSessions: 5 } })), skippedAdmins: [] } : { revision: 0 };
         return { ok: true, status: 200, json: async () => ({ ok: true, data }) };
@@ -169,8 +212,7 @@ test('bulk account access previews only selected fields and invalidates the prev
     for (const choice of [...choices].slice(0, 2)) { choice.checked = true; choice.dispatchEvent(new w.Event('change')); }
     await click(w, 'Edit selected access');
     const dialog = w.document.querySelector('dialog');
-    const include = [...dialog.querySelectorAll('label')].find(label => label.textContent === 'Change Max Active Sessions').querySelector('input');
-    const handle=dialog.querySelector('[data-drag-handle]');assert(handle);handle.dispatchEvent(new w.MouseEvent('pointerdown',{button:0,clientX:10,clientY:10}));handle.dispatchEvent(new w.MouseEvent('pointermove',{clientX:80,clientY:30}));handle.dispatchEvent(new w.MouseEvent('pointerup'));assert.equal(dialog.style.left,'70px');assert.equal(dialog.style.top,'20px');
+    const include = [...dialog.querySelectorAll('label')].find(label => label.textContent === 'Change Maximum number of simultaneous user sessions').querySelector('input');
     include.checked = true; include.dispatchEvent(new w.Event('change'));
     const sessions = dialog.querySelector('input[type=number]'); sessions.value = '5'; sessions.dispatchEvent(new w.Event('input', { bubbles: true }));
     await click(w, 'Preview');
@@ -186,14 +228,17 @@ test('bulk account access previews only selected fields and invalidates the prev
 test('template paging preserves off-page defaults and explicit native-default choices', async t => {
     const w = environment(t), saved = '11111111-1111-1111-1111-111111111111', other = '22222222-2222-2222-2222-222222222222';
     w.eval(await source(hub + 'invite-admin.js'));
-    await w.AccountHubInvites.mount(w.document.querySelector('main'), { read: async path => path === 'invite-defaults' ? { defaultGroupId: saved } : path.startsWith('users?') ? { items: [], total: 0 } : path.startsWith('group-policy/') ? { items: [{ id: other, name: 'Other template' }], total: 101 } : { items: [] } });
-    const [inviteTemplate, defaultTemplate] = w.document.querySelectorAll('select');
-    assert.equal(inviteTemplate.value, saved); assert.equal(defaultTemplate.value, saved);
-    await click(w, 'Next templates');
-    assert.equal(inviteTemplate.value, saved); assert.equal(defaultTemplate.value, saved);
-    inviteTemplate.value = ''; defaultTemplate.value = '';
-    await click(w, 'Previous templates');
-    assert.equal(inviteTemplate.value, ''); assert.equal(defaultTemplate.value, '');
+    for (const view of ['dashboard', 'defaults']) {
+        const panel = await w.AccountHubInvites.mount(w.document.querySelector('main'), { view, read: async path => path === 'invite-defaults' ? { defaultGroupId: saved } : path.startsWith('users?') ? { items: [], total: 0 } : path.startsWith('group-policy/') ? { items: [{ id: other, name: 'Other template' }], total: 101 } : { items: [] } });
+        const template = w.document.querySelector('select');
+        assert.equal(template.value, saved);
+        await click(w, 'Next templates');
+        assert.equal(template.value, saved);
+        template.value = '';
+        await click(w, 'Previous templates');
+        assert.equal(template.value, '');
+        panel.dispose();
+    }
 });
 test('Unconfigured Seerr greys dependent actions but retains local jobs and explains remediation', async t => {
     const calls = [];
@@ -227,48 +272,54 @@ test('Seerr detail response epochs reject an older selection and directory links
 });
 test('Aborting a pending Seerr mount prevents late content from returning', async t => {
     const w = environment(t), pending = deferred();
-    w.eval((await source(hub + 'seerr-panel.mjs')).replace('export async function mountSeerrPanel', 'window.mountSeerrPanel = async function'));
+    w.eval((await source(hub + 'seerr-panel.mjs')).replaceAll('export async function ', 'async function ') + '\nwindow.mountSeerrPanel = mountSeerrPanel;');
     const signal = new w.AbortController(), root = w.document.querySelector('main');
     const mounted = w.mountSeerrPanel(root, { signal: signal.signal, request: () => pending.promise, make: tag => w.document.createElement(tag) });
     signal.abort(); pending.resolve(connection); await mounted;
     assert.equal(root.children.length, 0);
 });
-test('Group subviews reject late lists and native selects expose arrow and focus contracts', async t => {
+test('Group subviews reject late lists and permission controls have accessible labels', async t => {
     const w = environment(t), pending = deferred(); let lists = 0;
-    w.eval((await source(hub + 'group-policy.mjs')).replace('export function mountGroupPolicy', 'window.mountGroupPolicy = function'));
+    w.eval((await source(hub + 'group-policy.mjs')).replaceAll('export function ', 'function ') + '\nwindow.mountGroupPolicy=mountGroupPolicy;');
     w.mountGroupPolicy(w.document.querySelector('main'), { request: async path => path.startsWith('group-policy/groups?') ? (++lists === 1 ? { items: [], total: 0 } : pending.promise) : { items: [], total: 0 } }); await turn();
-    await click(w, 'Members and assignments'); find(w, 'Groups').click(); await turn();
+    await click(w, 'Members and assignments'); find(w, 'Back to access templates').click(); await turn();
     await click(w, 'Search'); pending.resolve({ items: [{ name: 'Stale group', id: 'old' }], total: 1 }); await turn();
     assert(!w.document.body.textContent.includes('Stale group'));
-    await click(w, 'Groups'); await click(w, 'Create group');
-    for (const select of w.document.querySelectorAll('select')) { assert(select.parentNode.querySelector('.selectArrowContainer[aria-hidden=true]')); select.focus(); assert(select.labels[0].classList.contains('selectLabelFocused')); }
+    await click(w, 'Back to access templates'); await click(w, 'Create access template');
+    for (const select of w.document.querySelectorAll('select')) {
+        assert(select.labels[0]?.textContent.trim());
+        select.focus();
+        assert.equal(w.document.activeElement, select);
+    }
 });
-test('Invite pagination follows the no-total API through the end, browses templates, and exposes reservation reconciliation', async t => {
+test('Invite dashboard pages current results and exposes reservation reconciliation', async t => {
     const w = environment(t), calls = [];
     w.eval(await source(hub + 'invite-admin.js'));
-    const panel = await w.AccountHubInvites.mount(w.document.querySelector('main'), { read: async path => {
+    const panel = await w.AccountHubInvites.mount(w.document.querySelector('main'), { view: 'dashboard', read: async path => {
         calls.push(path);
-        if (path.startsWith('group-policy/groups?')) return { items: [], total: 101 };
-        if (path === 'invites?skip=0&limit=100') return { items: Array.from({ length: 100 }, (_, id) => ({ id: String(id), status: 'active', expiresAt: '2030-01-01' })) };
-        if (path === 'invites?skip=100&limit=100') return { items: [{ id: 'last', status: 'active', expiresAt: '2030-01-01' }] };
+        if (path === 'invitation-policy') return { configured: true, settings: { profiles: [] } };
+        if (path === 'invites?scope=current&skip=0&limit=25') return { items: Array.from({ length: 25 }, (_, id) => ({ id: String(id), status: 'active', expiresAt: Date.now() + 3600000 })), skip: 0, total: 26 };
+        if (path === 'invites?scope=current&skip=25&limit=25') return { items: [{ id: 'last', status: 'active', expiresAt: Date.now() + 3600000 }], skip: 25, total: 26 };
         return { reservations: [{ id: 'reservation', userId: 'native', username: 'User', state: 'ready_to_enable' }] };
     }, write: async (path, payload, risk) => { calls.push({ path, payload, risk }); return {}; } });
     assert(!find(w, 'Next invitations').disabled); await click(w, 'Next invitations');
     assert(find(w, 'Next invitations').disabled); assert(!find(w, 'Previous invitations').disabled);
-    await click(w, 'Next templates'); assert(calls.includes('group-policy/groups?skip=100&limit=100'));
-    await click(w, 'Provisioning history'); await click(w, 'Reconcile reservation (record verified completion; never create or enable)');
+    await click(w, 'Details'); await click(w, 'Reconcile reservation (record verified completion; never create or enable)');
     assert(calls.some(c => c.path === 'invite-reservations/reservation/reconcile' && c.risk === 'Configuration'));
-    const discord = [...w.document.querySelectorAll('input')].find(n => n.maxLength === 20); assert(discord.disabled); assert(discord.parentElement.hidden);
+    assert(find(w, 'Request invitation'));
+    assert(!calls.some(path => path === 'invite-defaults' || typeof path === 'string' && path.startsWith('users?')));
     panel.dispose(); assert.equal(w.document.querySelector('main').children.length, 0);
 });
 test('Invite disposal erases retained one-time link and ignores late issuance', async t => {
     const w = environment(t), pending = deferred(), signal = new w.AbortController();
     w.eval(await source(hub + 'invite-admin.js'));
     let count = 0;
-    await w.AccountHubInvites.mount(w.document.querySelector('main'), { signal: signal.signal, read: async path => path.startsWith('group-policy') ? { items: [], total: 0 } : { items: [{ id: 'one', status: 'active' }] }, write: async () => ++count === 1 ? { oneTimeLink: '/invite#first' } : pending.promise });
-    await click(w, 'Rotate link (invalidates old link)');
+    await w.AccountHubInvites.mount(w.document.querySelector('main'), { view: 'dashboard', signal: signal.signal,
+        read: async path => path.startsWith('invites?scope=current') ? { items: [{ id: 'one', status: 'active' }], skip: 0, total: 1 } : { items: [], total: 0 },
+        write: async () => ++count === 1 ? { oneTimeLink: '/invite#first' } : pending.promise });
+    await click(w, 'Rotate link');
     const secret = w.document.querySelector('input[readonly]'); assert.match(secret.value, /#first/);
-    find(w, 'Rotate link (invalidates old link)').click(); await turn(); assert.equal(secret.value, '');
+    find(w, 'Rotate link').click(); await turn(); assert.equal(secret.value, '');
     signal.abort(); pending.resolve({ oneTimeLink: '/invite#late' }); await turn();
     assert.equal(w.document.querySelector('main').children.length, 0);
 });
@@ -289,6 +340,6 @@ nativeTest('deletion-queue: Deletion Queue admin rejects late navigation respons
     w.eval(await source(dq + 'admin.js'));
     const key = w.document.getElementById('dqKey'), page = w.document.getElementById('deletionQueueAdmin'); key.value = 'unsaved-key';
     page.dispatchEvent(new w.Event('viewhide')); assert.equal(key.value, '');
-    pending.resolve({ mode: 'stale' }); await turn();
-    assert.notEqual(w.document.getElementById('dqMode').textContent, 'stale'); assert.equal(page.getAttribute('aria-busy'), 'false');
+    pending.resolve({ storageAvailable: true, seerr: { baseUrl: 'https://stale.example.test' } }); await turn();
+    assert.equal(w.document.getElementById('dqUrl').value, ''); assert.equal(page.getAttribute('aria-busy'), 'false');
 });

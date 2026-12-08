@@ -20,10 +20,10 @@ public sealed class DependenciesController(HubHost host, IPluginManager plugins,
             var baseline = security.Check();
             var items = new[] {
                 PluginDependency.Check(plugins, "deletion-queue", "Deletion Queue", new("3de88ba1-6d5c-49f5-854b-65a72f473f21")),
-                PluginDependency.Check(plugins, "automatic", "Automatic Deletion Requests", new("a6429fb2-c67c-459d-b6a7-579c4a05dace")),
+                PluginDependency.Check(plugins, "automatic", "Deletion Requests rules", new("3de88ba1-6d5c-49f5-854b-65a72f473f21")),
                 PluginDependency.Check(plugins, "private-syncplay", "Private SyncPlay", new("09514a9e-f7a0-4c5a-91bc-3a46338298ca")),
                 PluginDependency.Check(plugins, "discord", "Discord Bridge", new("4b047046-a550-4415-b204-4206f1f18201")),
-                new DependencyHealth("security", "Jellyfin Security", baseline.IsOk, baseline.State, baseline.IsOk ? "Native 2FA status and safe actions are available." : "Native Security status/actions require the supported optional Jellyfin Security plugin. Core account management remains available with explicitly confirmed fallback authorization.", "Install and enable the supported Jellyfin Security jf12 package (v2.6.4), restart, then match the step-up mirror. Never disable 2FA to repair an integration.")
+                new DependencyHealth("security", "Jellyfin Security", baseline.IsOk, baseline.State, baseline.IsOk ? "Native 2FA status and safe actions are available." : "Native Security status/actions require the supported optional Jellyfin Security plugin. Core account management remains available with explicitly confirmed fallback authorization.", "Install and enable the reviewed Jellyfin Security package matching the current server, restart, then match the step-up mirror. Never disable 2FA to repair an integration.")
             };
             return new JsonResult(new { apiVersion = "1", ok = true, data = new { items } }, Contracts.Wire.Options);
         }

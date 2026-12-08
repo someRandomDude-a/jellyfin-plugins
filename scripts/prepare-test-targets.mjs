@@ -49,7 +49,7 @@ if (targets.security) {
     targets.security.assemblyVersion = securityVersion;
 }
 // Read matching upstream dependency versions, not separately pinned EF/SQLite.
-if (!targets.jellyfin.databasePackageVersion || !targets.jellyfin.skiaPackageVersion) {
+if (!targets.jellyfin.databasePackageVersion || !targets.jellyfin.skiaPackageVersion || !targets.jellyfin.aspNetCorePackageVersion) {
     const content = await githubJson('repos/jellyfin/jellyfin/contents/Directory.Packages.props?ref=' + targets.jellyfin.sourceCommit);
     const props = Buffer.from(content.content, 'base64').toString('utf8');
     const sqlite = props.match(/Include="Microsoft.Data.Sqlite(?:.Core)?"\s+Version="([\d.]+)"/)?.[1];
@@ -59,10 +59,13 @@ if (!targets.jellyfin.databasePackageVersion || !targets.jellyfin.skiaPackageVer
     const skia = props.match(/Include="SkiaSharp"\s+Version="([\d.]+)"/)?.[1];
     if (!skia) throw Error('Latest Jellyfin renderer dependency contract unavailable');
     targets.jellyfin.skiaPackageVersion = skia;
+    const aspNetCore = props.match(/Include="Microsoft.AspNetCore.Mvc.Testing"\s+Version="([\d.]+)"/)?.[1];
+    if (!aspNetCore) throw Error('Latest Jellyfin ASP.NET Core test-host contract unavailable');
+    targets.jellyfin.aspNetCorePackageVersion = aspNetCore;
 }
 const buildProps = resolve(dirname(output), 'Jellyfin.Latest.props');
 await mkdir(dirname(buildProps), { recursive: true });
-await writeFile(buildProps, `<Project><PropertyGroup><JellyfinVersion>${target.version}</JellyfinVersion><JellyfinServerTag>${target.tag}</JellyfinServerTag><JellyfinTargetAbi>${target.abi}</JellyfinTargetAbi><JellyfinDatabasePackageVersion>${targets.jellyfin.databasePackageVersion}</JellyfinDatabasePackageVersion><JellyfinSkiaPackageVersion>${targets.jellyfin.skiaPackageVersion}</JellyfinSkiaPackageVersion><ReviewedNativeDatabaseAbi>${targets.jellyfin.contractReviewed ? target.abi : ''}</ReviewedNativeDatabaseAbi><ReviewedSecurityVersion>${securityVersion}</ReviewedSecurityVersion></PropertyGroup></Project>\n`);
+await writeFile(buildProps, `<Project><PropertyGroup><JellyfinVersion>${target.version}</JellyfinVersion><JellyfinServerTag>${target.tag}</JellyfinServerTag><JellyfinTargetAbi>${target.abi}</JellyfinTargetAbi><JellyfinDatabasePackageVersion>${targets.jellyfin.databasePackageVersion}</JellyfinDatabasePackageVersion><JellyfinSkiaPackageVersion>${targets.jellyfin.skiaPackageVersion}</JellyfinSkiaPackageVersion><JellyfinAspNetCorePackageVersion>${targets.jellyfin.aspNetCorePackageVersion}</JellyfinAspNetCorePackageVersion><ReviewedNativeDatabaseAbi>${targets.jellyfin.contractReviewed ? target.abi : ''}</ReviewedNativeDatabaseAbi><ReviewedSecurityVersion>${securityVersion}</ReviewedSecurityVersion></PropertyGroup></Project>\n`);
 if (process.argv.includes('--pull')) for (const name of names) if (targets[name].image && !targets[name].imageDigest) targets[name] = pullImage(targets[name], option('platform') || 'linux/amd64');
 if (process.argv.includes('--download-security')) {
     if (!targets.security) throw Error('Security discovery is required');

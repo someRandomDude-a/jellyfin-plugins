@@ -10,7 +10,7 @@ namespace AccountHub.Notifications.Tests;
 public sealed class IntakeTests
 {
     [Theory]
-    [InlineData("all",false,false,true)]
+    [InlineData("all",false,false,false)]
     [InlineData("all,requested",true,false,true)]
     [InlineData("all,favourite",false,true,true)]
     [InlineData("all",true,true,false)]
@@ -29,6 +29,16 @@ public sealed class IntakeTests
         var f=new Fixture();f.Store.Preferences(f.Host.Alice,[new("account-hub",master,"in-app",false),new("account-hub","category.library.requested","in-app",true),new("account-hub","library.movie.added","in-app",true)]);
         await f.Publish(f.Event() with{Source="account-hub",Type="library.movie.added",Metadata=new Dictionary<string,string>{["libraryCategories"]="all,requested"}});
         Assert.Empty(f.Store.Inbox(f.Host.Alice,0,100,null,false));
+    }
+    [Theory] [InlineData("notifications")] [InlineData("account-hub")]
+    public async Task LibraryMasterAndHistoricalAllCannotEnableUnselectedChildren(string source)
+    {
+        var f=new Fixture();f.Store.Preferences(f.Host.Alice,[new(source,"*","in-app",true),new(source,"category.library.*","in-app",true),new(source,"category.library.all","in-app",true)]);
+        var e=f.Event() with{Source=source,Type="library.movie.added",Metadata=new(){["libraryCategories"]="all,requested,favourite,watchlisted"}};
+        await f.Publish(e);Assert.Empty(f.Store.Inbox(f.Host.Alice,0,100,null,false));
+        f.Store.SetPreference(f.Host.Alice,new(source,"category.library.requested","in-app",true));
+        await f.Publish(e with{EventId=Guid.NewGuid()});Assert.Single(f.Store.Inbox(f.Host.Alice,0,100,null,false));
+        await f.Publish(e with{EventId=Guid.NewGuid(),Metadata=new(){["libraryCategories"]="all,favourite"}});Assert.Single(f.Store.Inbox(f.Host.Alice,0,100,null,false));
     }
     [Fact] public async Task Upsert_moves_to_top_even_when_updates_arrive_in_the_same_second()
     {
@@ -57,10 +67,10 @@ public sealed class IntakeTests
     [Fact]
     public async Task Library_audience_skips_deleted_or_inaccessible_users_and_respects_kind_preferences()
     {
-        var f = new Fixture(); f.Host.LibraryDenied.Add(f.Host.Bob);
-        var e = f.Event() with { Source = "account-hub", Type = "library.episode.added", Audience = [f.Host.Alice, f.Host.Bob, Guid.NewGuid()] };
+        var f = new Fixture(); f.Host.LibraryDenied.Add(f.Host.Bob);f.Store.SetPreference(f.Host.Alice,new("account-hub","category.library.requested","in-app",true));
+        var e = f.Event() with { Source = "account-hub", Type = "library.episode.added", Audience = [f.Host.Alice, f.Host.Bob, Guid.NewGuid()],Metadata=new(){["libraryCategories"]="requested"} };
         await f.Publish(e); Assert.Single(f.Store.Inbox(f.Host.Alice, 0, 100, null, false)); Assert.Empty(f.Store.Inbox(f.Host.Bob, 0, 100, null, false));
-        f.Store.Preferences(f.Host.Alice, [new("account-hub", "library.episode.added", "in-app", false)]);
+        f.Store.SetPreference(f.Host.Alice, new("account-hub", "library.episode.added", "in-app", false));
         await f.Publish(e with { EventId = Guid.NewGuid() }); Assert.Single(f.Store.Inbox(f.Host.Alice, 0, 100, null, false));
         await f.Publish(e with { EventId = Guid.NewGuid(), Type = "library.movie.added" }); Assert.Equal(2, f.Store.Inbox(f.Host.Alice, 0, 100, null, false).Count);
     }

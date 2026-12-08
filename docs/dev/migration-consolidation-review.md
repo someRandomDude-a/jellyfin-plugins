@@ -1,0 +1,108 @@
+# 1.0 published upgrade path
+
+The target is **v1.0.0**. The last published release is **v0.3.16**, commit
+`531538f7dffb7dc16c2b21ba5f70345f72bd5e48`, verified against the GitHub release
+inventory and immutable source. Local builds, unreleased tags and drafts are
+never upgrade sources.
+
+Each release implements one complete next step per changed persisted format
+from the preceding published format. Older published installs can upgrade
+directly when the current runtime can apply the retained published steps in
+order; a storage format shared by several releases needs no extra step.
+Migrations run automatically, commit the revision only after the step succeeds,
+and skip completed revisions on restart.
+
+| Storage | Published baseline → 1.0 |
+|---|---|
+| Account Hub core | Retain Foundation, Discord Link Challenges and `20261024170000_InviteOnboarding`; apply consolidated `202611040001_InvitationProfiles` once. It adds profiles, invitation approval notices, private requester link delivery and archive timestamps. |
+| Account Hub access templates | Retain `202610240001_GroupIntent`; automatically apply `202612020001_AccessTemplates` once. Preserve memberships, permissions and snapshots, and initialize invitation creation and Seerr management off for published templates. |
+| Account Hub Seerr | `1 → 2`; retain deletion attempts and conservatively fence previously started policy changes when a target was already selected. Existing link identities and job payloads are preserved. |
+| Account Hub managed policy | Implicit `1 → 2` for new writes; historical snapshots remain readable. A missing rating cannot be inferred for a replay or new grant. |
+| Notifications | Delivery `1 → 2`; extract published revision-1 Hub layouts if the store has not already moved. Preserve inbox state, protected settings and held delivery attempts. |
+| Library notices | `1 → 2`; retain scope and delivery claims. If the original scope was lost, the migration completes with capture disabled. |
+| Deletion Requests | Retain shipped `1 → 2`, then apply `2 → 3` to preserve claims, consent, approval and existing Keep decisions. Queue revision 3 includes workflow presentation blocks, optional named presets and revision-bound rule presentation intents. Previously configured collection and artwork defaults are preserved. Default intake routing projects published account overrides into disjoint manual entry points with unique priorities and unchanged match precedence. SQLite and checkpoint formats stay at `1`. |
+| Automatic rules | Adopt the published unversioned store in place as `1`. Retain saved enablement, scope, actor, rule data, receipts and last run. Published circuit formats remain readable. |
+| Arr metadata connections | Import the published unversioned source into Queue connection format `1` in the Queue `2 → 3` transaction. Preserve the endpoint, credential and revision with removal authorization off. Leave source files and key ring intact. |
+| Private SyncPlay integration outbox | Preserve the shipped `1 → 2` chain. |
+| Discord Bridge and shared Diagnostics | No new migration step. Discord Bridge's settings JSON can omit the optional `LibraryEmbedTemplateV1` value; existing data uses the default embed automatically. |
+
+## Upgrade operation
+
+Follow [installation and upgrades](../../README.md#installation-and-upgrades).
+Replace the standalone Automatic Deletion Requests runtime before starting
+Jellyfin with Deletion Requests, retaining its data and keys. Installing the
+replacement is the handoff; there is no settings action to adopt connections,
+restore previously enabled rules or advance the schema.
+
+Migration does not grant new permissions or replay uncertain operations.
+Historical removal requests without exact target proof stay in history with a
+safe withdrawal and recreation path. A library scope that was never retained
+and a provider's new removal permission require separate operational decisions;
+neither prevents migration from completing.
+
+Account Hub backfills archive timestamps only from completed `invite.archive`
+commands with a matching invitation ID. Archives without a provable timestamp
+are retained. The daily maintenance pass deletes eligible invitations 90 days
+after archive; it preserves unresolved provisioning and delivery effects and
+bound Discord verification evidence.
+
+Existing issued invites and legacy delivery claims retain their state. The
+migration does not create inbox links from old approvals or replay a disclosure.
+An explicit replacement invalidates the old link and queues a new one for the
+same requester.
+
+## Validation
+
+Keep the published binary fixtures and interruption tests. Earlier published
+Queue and rules-writer checks covered retained requests and receipts across
+published storage layouts. Installed Jellyfin 12.4.0 verified automatic Arr
+handoff, saved rule enablement and claims across restart from the published
+baseline. The dispatch-enabled Linux x64 package repeated the v0.3.16 upgrade
+and restart with the provider opt-in off and no new effect claim. The
+[Notifications binary fixture](../../tests/notifications-published-upgrade/README.md)
+checks extraction and restart using an immutable published writer. See
+[review status](review-status.md) for remaining evidence.
+
+The December dispatch audit repeated v0.3.16 journal and checkpoint reads and
+injected process exits before the Queue migration commit and after its commit
+but before its seal. The former resumed once; the latter failed closed with
+the original records intact. These storage checks did not change the published
+anchor or any migration revision.
+
+### Published storage samples (2026-12-08)
+
+| Published input | Storage evidence |
+|---|---|
+| `v0.1.0` (`9b79d859887a17dab60970d72b8d400381249874`) | The Account Hub archive wrote the embedded Notifications revision-1 layout, before Push or the layout registry. The Deletion Queue archive wrote Queue revision 1. |
+| `v0.1.7`, `v0.1.15`, `v0.2.0`, `v0.3.7` | For each tag, the Account Hub and Notifications archives wrote both the embedded and standalone revision-1 layouts. The samples include early summary settings and a later saved canvas. |
+| `v0.3.16` | The Deletion Queue archive wrote Queue revision 2. The six published packages were also installed on Jellyfin 12.4.0, upgraded to the five current packages, and opened across two boots. |
+
+The Linux x64 input archives matched their GitHub asset digests. The storage
+probes used published managed writers with the current runtime and synthetic data.
+All nine Notifications samples preserved inbox identity and read state, isolated
+the recipient, retained the original protection keys and protected route, and
+prevented an in-flight delivery from being claimed again. The two Queue samples
+retained the original Keep, approval snapshot and uncertain claim across the
+ordered migration and restart. The old unclaimed media request still requires
+review, and neither Arr effect opt-in was granted.
+
+The installed `v0.3.16` upgrade also preserved Hub retention, Discord settings
+and revision, Private SyncPlay configuration, Notifications History and read
+state, and single ownership of Queue and automatic rules. The installed upgrade
+and restart passed again with the updated 1.0 member UI packages and all six
+published input archive digests reverified. The UI changes did not change any
+stored format.
+
+Additional managed-writer probes used `v0.1.0` Account Hub for embedded library
+notices and `v0.3.16` Notifications for both a scoped standalone store and a
+completed published import that lost its original scope. The first two retained
+their authorized settings. The completed import disabled capture pending scope
+review. All three retained notice IDs and held Discord claims through a second
+open, without a new claim or edits to the legacy source. Private SyncPlay
+outbox writers from `v0.1.0` and `v0.3.16` retained original audit and
+notification IDs, honored the existing lease, and reopened with independent
+delivery receipts.
+
+These probes establish storage behavior for the sampled writers. They do not
+cover every historical plugin store, intermediate cutover state, or an
+installation on an older Jellyfin runtime.

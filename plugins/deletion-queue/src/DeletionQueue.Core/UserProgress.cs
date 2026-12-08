@@ -8,11 +8,75 @@ internal sealed record UserProgress(string Label, string Help, DateTimeOffset? S
     public static string PublicReason(string reason) => reason switch {
         "ActivityCoverageIncomplete" or "ConsentRequired" or "AdministratorApprovalRequired" or "PlaybackActive" or "Suspended" or "PolicyChanged" or
         "ClockUnverified" or "OwnerNotAuthorized" or "TargetVerificationRequired" or "AutomaticRuleVerificationRequired" or "VerificationRequired" or "LocalCheckpointRequired" or "SeerrDelegationRequired" or
-         "AdministratorApprovalExpired" or "ActivityWaitExpired" or "VerificationUnavailable" or "DelayRequired" or "Ready" or "Claimed" or "OutcomeUncertain" or "FilesDeleted" or "Completed" or "Cancelled" or "AdministratorDenied" or "RequestExpired" or "RemovedOutsideQueue" or "RequestClosedOutsideQueue" or "UpstreamTargetMissing" => reason,
+          "AdministratorApprovalExpired" or "ActivityWaitExpired" or "AutomaticRuleNoMatchExpired" or "VerificationUnavailable" or "DelayRequired" or "Ready" or "Claimed" or "OutcomeUncertain" or "FilesDeleted" or "Completed" or "Cancelled" or "HandlerCancelled" or "AdministratorDenied" or "RequestExpired" or "RemovedOutsideQueue" or "RequestClosedOutsideQueue" or "UpstreamTargetMissing" => reason,
         _ => "VerificationRequired"
     };
-    public static UserProgress For(QueueState state, Proposal p)
+    public static UserProgress For(QueueState state, Proposal p, bool handlerAuthorityIntegrated = false)
     {
+        if (QueueRules.HistoricalMediaNeedsReview(p))
+            return new("New request needed",
+                "The old request did not verify the exact files. The owner can use Undo, then request removal again from the media page. Earlier approvals won’t carry over.",
+                null, [new("requested", "Requested", "complete", p.CreatedAt), new("checks", "New request needed", "current")]);
+        if (!p.Terminal && p.Claim is null && p.Reason == "TargetVerificationRequired" && p.LastCheckEvidence?.TargetDifferences.Count > 0)
+            return new("Media needs review",
+                "The saved target doesn’t match the current media. Ask an administrator to check the media connection and file mapping.",
+                null, [new("requested", "Requested", "complete", p.CreatedAt), new("checks", "Media needs review", "current")]);
+        if (p.Status == ProposalStatus.Expired && p.Reason == "AutomaticRuleNoMatchExpired")
+            return new("Rule no longer matches", "The request expired without attempting removal.", null,
+                [new("requested", "Requested", "complete", p.CreatedAt), new("closed", "Expired", "complete", p.ClosedAt)]);
+        if (!p.Terminal && p.Claim is null && p.Workflow?.Problem == "AutomaticRuleVerificationRequired")
+            return new("Waiting for a rule match", "A rule no longer matches. The request can expire if a later check confirms it still does not match.", null,
+                [new("requested", "Requested", "complete", p.CreatedAt), new("workflow", "Waiting for a rule match", "current")]);
+        if (p.Workflow is { } closedWorkflow && p.Status == ProposalStatus.Cancelled && p.Reason == "HandlerCancelled")
+            return new("Cancelled by handler", "The configured handler cancelled this request. No media removal was authorized by this decision. Earlier answers and notices are retained.", null, [
+                new("requested", "Requested", "complete", p.CreatedAt),
+                new("workflow", "Handler cancelled request", "cancelled", closedWorkflow.EvaluatedAt),
+                new("closed", "Cancelled", "complete", p.ClosedAt)
+            ]);
+        if (p.Workflow is { } workflow && !p.Terminal && p.Claim is null && p.FilesDeletedAt is null)
+        {
+            var enabled = handlerAuthorityIntegrated && ArrRemovalRules.ExecutionEnabled(state, p.Target);
+            var workflowLabel = workflow.Problem is not null ? "Handler needs review" : workflow.Outcome switch
+            {
+                Workflows.WorkflowOutcome.Remove when !enabled => "Handler matched · removal unavailable",
+                Workflows.WorkflowOutcome.Remove when p.Status == ProposalStatus.Ready => "Ready for removal",
+                Workflows.WorkflowOutcome.Remove => CheckLabel(p.Reason),
+                Workflows.WorkflowOutcome.Cancel => "Handler cancellation pending",
+                _ => "Waiting for handler"
+            };
+            var workflowHelp = workflow.Problem == "WorkflowConsentScopeChanged"
+                ? "The handler's consent scope changed. Original answers and notices are retained, not reused as new consent. An administrator must replace the affected consent block to request fresh answers."
+                : workflow.Problem == "WorkflowHandlerUnavailable" ? "The selected handler is missing or disabled. Existing answers and history are retained. An administrator must review the handler; no replacement is selected automatically."
+                : !handlerAuthorityIntegrated ? "The handler result is not removal authority. Automatic removal is unavailable."
+                : !enabled ? "Removal is paused or the provider is not enabled for removal."
+                : p.Status == ProposalStatus.Ready ? "The handler is ready. The scheduled task will check again before attempting removal."
+                : p.Reason == "WorkflowPending" ? "The configured handler is waiting for its conditions."
+                : Reason(p.Reason);
+            var handler = state.RequestWorkflows?.Handlers.SingleOrDefault(h => h.Id == workflow.HandlerId);
+            return new(workflowLabel, workflowHelp, null, [
+                new("requested", "Requested", "complete", p.CreatedAt),
+                new("workflow", handler is null ? "Handler unavailable" : "Handler: " + handler.Name, "current", workflow.EvaluatedAt),
+                new("removing", enabled ? "Removal" : "Removal unavailable", "pending")
+            ]);
+        }
+        if (p.Workflow is not null)
+        {
+            var (handlerLabel, handlerHelp) = p.Status switch
+            {
+                ProposalStatus.Claimed => ("Removing", "A removal attempt has started. Its outcome is being checked."),
+                ProposalStatus.Uncertain => ("Needs review", "The removal outcome could not be verified. No automatic repeat attempt will be made."),
+                ProposalStatus.FilesDeleted or ProposalStatus.Completed => ("Provider confirmed removal", "The provider confirmed the recorded effects. This does not verify files on disk."),
+                ProposalStatus.Expired when p.Reason == "AdministratorDenied" => ("Denied", "This request was denied and closed."),
+                ProposalStatus.Expired => ("Expired", "The request closed without attempting removal."),
+                _ => ("Cancelled", "This request closed without attempting removal.")
+            };
+            return new(handlerLabel, handlerHelp, null, [
+                new("requested", "Requested", "complete", p.CreatedAt),
+                new("removing", "Removal started", p.Claim is null ? "stopped" : p.FilesDeletedAt is null ? "current" : "complete", p.Claim?.At),
+                new("confirmed", "Removal confirmed", p.FilesDeletedAt is null ? "pending" : "complete", p.FilesDeletedAt),
+                new("closed", handlerLabel, p.Terminal ? "complete" : "pending", p.ClosedAt)
+            ]);
+        }
         var queued = p.Status is ProposalStatus.Waiting or ProposalStatus.Ready;
         var automatic = state.Policy.AutomaticDeletion && state.Policy.SeerrManagedDeletionAcknowledged && !state.Policy.Suspended;
         var scheduled = queued && automatic ? p.NotBefore : null;
@@ -24,6 +88,7 @@ internal sealed record UserProgress(string Label, string Help, DateTimeOffset? S
             ProposalStatus.Ready => ("Ready for removal", "The delay has passed. Removal is waiting for the next successful safety check; no exact execution time is guaranteed."),
             ProposalStatus.Claimed => ("Removing", "A removal attempt has started. Its outcome is being checked."),
             ProposalStatus.Uncertain => ("Needs review", "The removal outcome could not be verified. No automatic repeat attempt will be made."),
+            ProposalStatus.FilesDeleted when p.Target.ArrTarget is not null => ("Provider confirmed removal", "The provider confirmed the recorded effects. This does not verify files on disk."),
             ProposalStatus.FilesDeleted => ("Removal confirmed", "Seerr confirmed the removal. The queue is recording completion; request history is retained."),
             ProposalStatus.Completed => ("Completed", "The removal was confirmed and recorded. Request history is retained."),
             ProposalStatus.Cancelled when p.Reason=="RemovedOutsideQueue" => ("Removed outside the queue", "Seerr reports this media edition was deleted outside this queue. The pending removal was closed without sending another deletion. The queue did not perform the removal."),
@@ -74,7 +139,7 @@ internal sealed record UserProgress(string Label, string Help, DateTimeOffset? S
         var lookback = state.Activity.Where(a=>a.Key==p.Target.ActivityKey).Select(a=>QueueRules.ActivityDays(state,a.UserId)).DefaultIfEmpty(state.Policy.ActivityDays).Max();
         steps[1] = steps[1] with { Paths = [
             new("activity", "All users inactive", inactive && checksComplete ? "complete" : checksComplete ? "skipped" : p.Terminal ? "stopped" : p.Reason == "ConsentRequired" ? "skipped" : "current") { DurationDays = lookback },
-            new("consent", "All active viewers consent", checksComplete ? inactive ? "skipped" : "complete" : p.Terminal ? "stopped" : p.Reason == "ConsentRequired" ? "current" : "pending")
+            new("consent", "Viewer decisions checked", checksComplete ? inactive ? "skipped" : "complete" : p.Terminal ? "stopped" : p.Reason == "ConsentRequired" ? "current" : "pending")
         ] };
         if(state.Policy.ActivityWaitTimeoutEnabled || p.Reason=="ActivityWaitExpired") {
             var expired=p.Reason=="ActivityWaitExpired";
@@ -109,12 +174,13 @@ internal sealed record UserProgress(string Label, string Help, DateTimeOffset? S
         "TargetVerificationRequired" => "Waiting for media verification",
         "LocalCheckpointRequired" => "Waiting for storage verification",
         "SeerrDelegationRequired" => "Waiting for removal-service verification",
+        "ArrEffectContractUnreviewed" => "Provider version needs review",
         _ => "Awaiting safety verification"
     };
     private static string Reason(string reason) => reason switch {
         "ActivityCoverageIncomplete" => "Jellyfin playback history could not be fully verified yet. Removal stays blocked until a complete media-history check and healthy activity collector are available.",
         "VerificationUnavailable" => "Fresh verification could not be completed. The queue will retry automatically; no removal is scheduled until checks succeed.",
-        "ConsentRequired" => "Required consent is missing or no longer current. Eligibility requires all relevant active/recent viewers to consent, or verified inactivity for all users. Retrying alone does not supply consent or skip the activity window.",
+        "ConsentRequired" => "Required viewer consent is missing or a temporary Keep block is active. Keep ends at its saved deadline or on that user's new activity; new activity then requires normal activity consent and safety-delay checks. Retrying alone does not supply consent or skip the activity window.",
         "AdministratorApprovalRequired" => "Administrator approval is required before this request can proceed.",
         "PlaybackActive" => "The media is currently in use. Removal will wait until safety checks can pass.",
         "Suspended" or "PolicyChanged" => "Removal is paused while the current policy and safety requirements are checked.",

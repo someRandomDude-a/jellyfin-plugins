@@ -20,7 +20,11 @@ public sealed class AdministratorApprovalTests
         var reminders=s.Outbox.Where(e=>e.Kind=="notification"&&e.PayloadJson.Contains("proposal.approval_required")).ToArray();var reminder=Assert.Single(reminders);
         using var doc=JsonDocument.Parse(reminder.PayloadJson);Assert.True(doc.RootElement.GetProperty("adminOnly").GetBoolean());Assert.Empty(doc.RootElement.GetProperty("audience").EnumerateArray());Assert.Equal("#/home?deletionQueueApprovals=1",doc.RootElement.GetProperty("link").GetString());
         HubIntegration.Capture(s,old,[],"test","EligibilityEvaluated",QueueRulesTests.Now,true);Assert.Single(s.Outbox,e=>e.Kind=="notification"&&e.PayloadJson.Contains("proposal.approval_required"));
-        Approve(s,p);HubIntegration.Capture(s,old,[],"test","AdministratorApprovalChanged",QueueRulesTests.Now,true);Assert.Null(p.LastApprovalNoticeSnapshot);Assert.Contains(s.Outbox,e=>e.Kind=="notification"&&e.PayloadJson.Contains("no longer awaiting administrator approval"));
+        Approve(s,p);HubIntegration.Capture(s,old,[],"test","AdministratorApprovalChanged",QueueRulesTests.Now,true);Assert.Null(p.LastApprovalNoticeSnapshot);
+        var resolved = Assert.Single(s.Outbox, e => e.Kind == "notification" && e.EventId != reminder.EventId && e.PayloadJson.Contains("proposal.approval_required"));
+        using var resolution = JsonDocument.Parse(resolved.PayloadJson);
+        Assert.Equal("No longer awaiting administrator approval.", resolution.RootElement.GetProperty("body").GetString());
+        Assert.Equal("#/configurationpage?name=DeletionQueueAdmin&deletionQueueSection=requests", resolution.RootElement.GetProperty("link").GetString());
     }
     private static readonly Account Administrator = new(Guid.NewGuid(), true, true);
     private static readonly EvaluationEvidence Good = QueueRulesTests.Good with { AdministratorAuthorized = true };

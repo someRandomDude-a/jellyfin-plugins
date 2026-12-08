@@ -17,7 +17,9 @@ public sealed partial class NotificationStore
         Execute(db, "INSERT INTO notification_registrations VALUES($0,1,$1) ON CONFLICT(source) DO UPDATE SET revision=revision+1,json=excluded.json", registration.Source, json);
         // Overrides remain inert while a type is absent, and survive producer
         // upgrades/reinstallation instead of silently resetting administrator work.
-        tx.Commit(); return 0;
+        tx.Commit();
+        SignalInboxSettings();
+        return 0;
     });
     public NotificationCatalogEntry[] NotificationTypes() => Run(db =>
     {
@@ -35,9 +37,23 @@ public sealed partial class NotificationStore
             var grouping = registration.Grouping;
             if (grouping is not null && Convert.ToInt32(Scalar(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='notification_grouping'")) != 0 && Scalar(db,"SELECT enabled FROM notification_grouping WHERE source=$0",registration.Source) is { } enabled)
                 grouping = grouping with { DefaultEnabled = enabled == "1" };
-            catalogs.Add(new(registration.Source, rows.GetInt64(1), registration.Version, types) { RequireAccess = registration.RequireAccess, Grouping = grouping });
+            catalogs.Add(new(registration.Source, rows.GetInt64(1), registration.Version, types) { RequireAccess = registration.RequireAccess, Grouping = grouping, PreferenceCategories = registration.PreferenceCategories });
         }
         return catalogs.ToArray();
+    });
+    // Project current declarative metadata together with persisted administrator
+    // overrides, without registering or advancing revisions during a read.
+    public NotificationCatalogEntry ProjectRegistration(NotificationRegistration registration,NotificationCatalogEntry? previous) => Run(db => {
+        bool Has(string table)=>Scalar(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name=$0",table)=="1";
+        var layouts=Has("notification_layouts");var defaults=Has("notification_defaults");var groups=Has("notification_grouping");
+        var types=registration.Types.Select(type=>{
+            var layout=layouts?Scalar(db,"SELECT json FROM notification_layouts WHERE source=$0 AND type=$1",registration.Source,type.Type):null;
+            var saved=defaults?Scalar(db,"SELECT json FROM notification_defaults WHERE source=$0 AND type=$1",registration.Source,type.Type):null;
+            return type with{Layout=layout is null?type.Layout:JsonSerializer.Deserialize<NotificationLayout>(layout,Contract.Json)!,Defaults=saved is null?type.Defaults:JsonSerializer.Deserialize<NotificationDefaults>(saved,Contract.Json)!};
+        }).ToArray();
+        var grouping=registration.Grouping;
+        if(grouping is not null&&groups&&Scalar(db,"SELECT enabled FROM notification_grouping WHERE source=$0",registration.Source) is {} enabled)grouping=grouping with{DefaultEnabled=enabled=="1"};
+        return new NotificationCatalogEntry(registration.Source,previous?.Revision??1,registration.Version,types){Grouping=grouping,RequireAccess=registration.RequireAccess||previous?.RequireAccess==true,PreferenceCategories=registration.PreferenceCategories};
     });
     public void SaveNotificationLayout(NotificationLayoutUpdate update) => Run(db =>
     {
@@ -49,7 +65,9 @@ public sealed partial class NotificationStore
         using var change = Command(db, "UPDATE notification_registrations SET revision=revision+1 WHERE source=$0 AND revision=$1", update.Source, update.Revision);
         if (change.ExecuteNonQuery() != 1) throw new NotificationException("revision_changed", "Reload notification types", 409);
         Execute(db, "INSERT INTO notification_layouts VALUES($0,$1,$2) ON CONFLICT(source,type) DO UPDATE SET json=excluded.json", update.Source, update.Type, Contract.Serialize(update.Layout));
-        tx.Commit(); return 0;
+        tx.Commit();
+        SignalInboxSettings();
+        return 0;
     });
     public void SaveNotificationDefaults(NotificationDefaultsUpdate update) => Run(db =>
     {
@@ -60,7 +78,9 @@ public sealed partial class NotificationStore
         if (Execute(db,"UPDATE notification_registrations SET revision=revision+1 WHERE source=$0 AND revision=$1",update.Source,update.Revision)!=1) throw new NotificationException("revision_changed","Reload notification types",409);
         Execute(db,"CREATE TABLE IF NOT EXISTS notification_defaults(source TEXT NOT NULL,type TEXT NOT NULL,json TEXT NOT NULL,PRIMARY KEY(source,type))");
         Execute(db,"INSERT INTO notification_defaults VALUES($0,$1,$2) ON CONFLICT(source,type) DO UPDATE SET json=excluded.json",update.Source,update.Type,Contract.Serialize(update.Defaults));
-        tx.Commit(); return 0;
+        tx.Commit();
+        SignalInboxSettings();
+        return 0;
     });
     public void SaveNotificationGrouping(NotificationGroupingUpdate update) => Run(db => {
         if (!RegistryExists(db)) throw new NotificationException("not_found", "Notification plugin unavailable",404);
@@ -70,7 +90,9 @@ public sealed partial class NotificationStore
         if(Execute(db,"UPDATE notification_registrations SET revision=revision+1 WHERE source=$0 AND revision=$1",update.Source,update.Revision)!=1) throw new NotificationException("revision_changed","Reload notification types",409);
         Execute(db,"CREATE TABLE IF NOT EXISTS notification_grouping(source TEXT PRIMARY KEY,enabled INTEGER NOT NULL)");
         Execute(db,"INSERT INTO notification_grouping VALUES($0,$1) ON CONFLICT(source) DO UPDATE SET enabled=excluded.enabled",update.Source,update.Enabled?1:0);
-        tx.Commit();return 0;
+        tx.Commit();
+        SignalInboxSettings();
+        return 0;
     });
     public NotificationGroupingPreference[] GroupingPreferences(Guid user) => Run(db => {
         if(Convert.ToInt32(Scalar(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='notification_grouping_preferences'"))==0)return [];
@@ -84,6 +106,8 @@ public sealed partial class NotificationStore
         var updated=current.Where(value=>value.Source!=preference.Source).Concat(preference.Enabled is null?[]:[preference]).ToArray();
         Validation.Require(updated.Length<=100,"Too many grouping preferences");
         Execute(db,"INSERT INTO notification_grouping_preferences VALUES($0,$1) ON CONFLICT(user_id) DO UPDATE SET json=excluded.json",user,Contract.Serialize(updated));
-        tx.Commit();return 0;
+        tx.Commit();
+        SignalInbox(user);
+        return 0;
     });
 }

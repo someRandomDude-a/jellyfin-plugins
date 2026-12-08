@@ -20,9 +20,11 @@ async function fixture(failure = false, data = {}) {
         const path = new URL(url).pathname; calls.push({ path, url: String(url), ...options });
         await data.beforeResponse?.(path);
         const preview = path.endsWith('/preview');
+        if(path.endsWith('/removal')&&data.removalStatus)return {ok:false,status:data.removalStatus,headers:{get:name=>name==='Retry-After'?'60':null},json:async()=>({code:'RateLimited'})};
         return { ok: !preview || !failure, status: preview && failure ? 409 : 200, headers: { get: () => null }, json: async () => preview ? failure ? { code: 'SeerrNotConfigured' } : { title: 'Fixture movie', kind: 'Movie', executionAvailable: true } : path.endsWith('/removal') ? data.removal || { canPropose: true, proposals: [] } : path.endsWith('/notices') ? [] : path.endsWith('/integration') ? data.integration || {} :path.endsWith('/approvals')?typeof data.approvals==='function'?data.approvals():data.approvals||[]: path.endsWith('/proposals') ? data.proposals || [] : data.detail || {} };
     };
-    w.eval(timelineScript);w.eval(script); await tick();
+    w.eval(timelineScript);w.eval(script);
+    await waitFor(() => d.querySelector(data.integration?.deviceBell === false ? '.dq-local-shortcut' : '.dq-bell'));
     return { dom, w, d, calls };
 }
 test('right-click supports itemAction metadata and menu removal without a close event', async () => {
@@ -49,7 +51,7 @@ test('administrator queue opens a focused approval view with revisioned Approve 
 test('queue shows a concise wait and last check with technical explanations retained in help',async()=>{
     const f=await fixture(false,{integration:{deviceBell:false},proposals:[{id:'pending',title:'Pending media',status:'Blocked',statusLabel:'Waiting for verified history',statusHelp:'Native history verification is incomplete.',lastCheckedAt:'2026-10-26T12:00:00Z',checkRefreshHelp:'Safety checks retry about every minute.',canConsent:false,canUndo:false}]});
     try{f.d.querySelector('.dq-local-shortcut').click();await tick();
-         assert.equal(f.d.querySelector('.dq-check-explanation').textContent,'Waiting for verified history');
+         assert.equal(f.d.querySelector('.dq-status').textContent,'Waiting for verified history');
          assert.match(f.d.querySelector('.dq-queue-row').textContent,/Native history verification is incomplete/);
          assert.match(f.d.querySelector('.dq-queue-row').textContent,/Last checked:/);
         assert.match(f.d.querySelector('.dq-queue-row').textContent,/retry about every minute/);
@@ -73,24 +75,49 @@ test('queue immediately shows pending UI and keeps rows stable during explicit r
         f.d.querySelector('.dq-local-shortcut').click();await tick();
         const rows=f.d.querySelector('.dq-queue-rows');assert.equal(rows.getAttribute('aria-busy'),'true');assert.match(rows.textContent,/Loading removal requests/);
         release();await tick();assert.equal(rows.getAttribute('aria-busy'),'false');const previous=rows.firstChild;
-        [...f.d.querySelectorAll('button')].find(b=>b.textContent==='Refresh requests').click();await tick();
+        f.d.querySelector('button[aria-label="Refresh requests"]').click();await tick();
         assert.equal(rows.getAttribute('aria-busy'),'true');assert.equal(rows.firstChild,previous);
         release();await tick();assert.equal(rows.firstChild,previous);
     }finally{f.dom.window.close();}
 });
-test('media controls and context menu show immediate pending UI and share the same lookup',async()=>{
+test('media controls and context menu share one lookup and stay hidden until eligible',async()=>{
     let release;const f=await fixture(false,{removal:{canPropose:true,proposals:[{id:'queued',status:'Blocked',reason:'TargetVerificationRequired',canUndo:true,canConsent:false}]},beforeResponse:path=>path.endsWith('/removal')?new Promise(resolve=>{release=resolve;}):undefined});
     try{
         f.w.history.replaceState(null,'','#/details?id=11111111111111111111111111111111');
         const host=f.d.createElement('div');host.innerHTML='<div class="mainDetailButtons"></div>';f.d.body.append(host);await waitFor(()=>host.querySelector('.dq-media-action'));
-        const control=host.querySelector('.dq-media-action');assert(control);assert(control.disabled);assert.equal(control.getAttribute('aria-busy'),'true');assert(!control.hidden);
+        const control=host.querySelector('.dq-media-action');assert(control.disabled);assert.equal(control.getAttribute('aria-busy'),'true');assert(control.hidden);
         f.d.querySelector('.itemAction').dispatchEvent(new f.w.MouseEvent('contextmenu',{bubbles:true}));
         const menu=f.d.createElement('div');menu.className='actionSheet';menu.getClientRects=()=>[{}];menu.innerHTML='<div class="actionSheetScroller"></div>';f.d.body.append(menu);await tick();
-        assert.match(menu.textContent,/Checking removal status/);assert(!menu.querySelector('.dq-context-section').hidden);
+        assert(menu.querySelector('.dq-context-section').hidden);assert.equal(menu.querySelector('.dq-context-action'),null);
         assert.equal(f.calls.filter(c=>c.path.endsWith('/removal')).length,1);
-        release();await tick();assert.equal(control.getAttribute('aria-busy'),null);assert(!control.disabled);
+        release();await tick();assert.equal(control.getAttribute('aria-busy'),null);assert(!control.disabled);assert(!control.hidden);
+        assert(!menu.querySelector('.dq-context-section').hidden);
         assert.equal(menu.querySelector('.actionSheetItemText').textContent,'Removal · Waiting for verification');assert.equal(menu.querySelector('.dq-timeline'),null);
     }finally{f.dom.window.close();}
+});
+test('rate-limited media lookups cache failure and cannot self-retry through DOM mutations',async()=>{
+    const f=await fixture(false,{removalStatus:429});try{
+        f.w.history.replaceState(null,'','#/details?id=11111111111111111111111111111111');
+        const host=f.d.createElement('div');host.innerHTML='<div class="mainDetailButtons"></div>';f.d.body.append(host);
+        await waitFor(()=>host.querySelector('.dq-media-action')?.textContent.includes('Too many requests'));
+        const original=host.querySelector('.dq-media-action').firstChild;
+        for(let i=0;i<8;i++){f.d.body.append(f.d.createElement('span'));await tick();}
+        assert.equal(f.calls.filter(c=>c.path.endsWith('/removal')).length,1);
+        assert.equal(host.querySelector('.dq-media-action').firstChild,original);
+        f.w.dispatchEvent(new f.w.Event('suite-removal-changed'));await tick();
+        assert.equal(f.calls.filter(c=>c.path.endsWith('/removal')).length,1,'Change events cannot bypass a server cooldown');
+        assert(!f.calls.some(c=>c.method==='POST'));
+    }finally{f.w.close();}
+});
+test('distinct media lookups are bounded while loading many request cards',async()=>{
+    let active=0,maximum=0;
+    const f=await fixture(false,{beforeResponse:async path=>{if(!path.endsWith('/removal'))return;active++;maximum=Math.max(maximum,active);await new Promise(resolve=>setTimeout(resolve,40));active--;}});
+    try{
+        const host=f.d.createElement('div');host.innerHTML=Array.from({length:12},(_,i)=>`<div class="je-request-card"><div class="je-request-info"><span data-media-id="${(i+10).toString(16).padStart(32,'0')}">Movie</span><div class="je-request-actions"></div></div></div>`).join('');f.d.body.append(host);
+        await waitFor(()=>f.calls.filter(c=>c.path.endsWith('/removal')).length===12&&active===0);
+        assert(maximum<=2,'Media lookups must reserve server capacity for consent and other operations');
+        assert.equal(f.calls.filter(c=>c.path.endsWith('/removal')).length,12);
+    }finally{f.w.close();}
 });
 test('queue has no periodic or pointer refresh and reopening does not duplicate change handlers',async()=>{
     const f=await fixture(false,{integration:{deviceBell:false,enhancedRequestsEnabled:true}});
@@ -98,13 +125,41 @@ test('queue has no periodic or pointer refresh and reopening does not duplicate 
         const timers=new Set(),set=f.w.setTimeout.bind(f.w),clear=f.w.clearTimeout.bind(f.w);
         f.w.setTimeout=(fn,ms,...args)=>{const id=set(fn,ms,...args);if(ms===15000)timers.add(id);return id;};
         f.w.clearTimeout=id=>{timers.delete(id);clear(id);};
-        const section=f.d.createElement('section');section.className='je-requests-section';section.innerHTML='<div class="je-requests-tabs"><button>All</button></div>';f.d.body.append(section);await tick();
+        const owner=f.d.createElement('div');owner.id='je-downloads-container';
+        const requestsSection='<section class="je-requests-section"><div class="je-requests-tabs"><button>All</button></div></section>';
+        const requestsState = { isLoading: false };
+        f.w.JellyfinEnhanced = { downloadsPage: { _state: requestsState } };
+        const app = f.d.createElement('main'); app.setAttribute('aria-hidden', 'true');
+        owner.innerHTML=requestsSection;app.append(owner);f.d.body.append(app);
+        await waitFor(() => owner.querySelector('.dq-deletion-tab'));
+        const section=owner.firstElementChild;
         const tab=section.querySelector('.dq-deletion-tab');tab.click();await tick();assert.equal(timers.size,0);
         const count=()=>f.calls.filter(c=>c.path.endsWith('/proposals')).length;
         const before=count();section.querySelector('.dq-queue-rows').dispatchEvent(new f.w.MouseEvent('pointerdown',{bubbles:true}));await tick();assert.equal(count(),before);
         tab.click();await tick();assert.equal(count(),before+1);
         f.w.dispatchEvent(new f.w.Event('suite-removal-changed'));await tick();assert.equal(count(),before+2);
-        section.remove();f.w.dispatchEvent(new f.w.Event('suite-removal-changed'));await tick();assert.equal(count(),before+2);
+        const queue=section.querySelector('.dq-enhanced-view');
+        owner.innerHTML=requestsSection;await waitFor(()=>queue.isConnected);
+        assert.equal(owner.querySelector('.dq-enhanced-view'),queue);
+        assert.equal(count(),before+2,'Enhanced redraws preserve the selected queue without another read');
+        assert.equal(queue.querySelector('button[aria-label="Refresh requests"]'), null);
+        queue.querySelector('[data-view=history]').click();
+        await waitFor(() => queue.querySelector('[data-view=history][aria-selected=true]'));
+        requestsState.isLoading = true;
+        owner.innerHTML = requestsSection;
+        await waitFor(() => queue.isConnected);
+        assert.equal(count(), before+3, 'The full refresh waits until Enhanced finishes loading');
+        requestsState.isLoading = false;
+        owner.innerHTML = requestsSection;
+        await waitFor(() => count() === before+4);
+        assert(f.calls.at(-1).url.includes('view=history'));
+        requestsState.isLoading = true;
+        owner.innerHTML = requestsSection;
+        await Promise.resolve();
+        requestsState.isLoading = false;
+        owner.innerHTML = requestsSection;
+        await waitFor(() => count() === before+5);
+        owner.remove();f.w.dispatchEvent(new f.w.Event('suite-removal-changed'));await tick();assert.equal(count(),before+5);
     }finally{f.dom.window.close();}
 });
 test('request-only cards show a disabled pending action before ownership lookup finishes',async()=>{
@@ -124,14 +179,7 @@ test('a delayed old tab response cannot replace the newly selected queue tab',as
         assert.equal(f.calls.filter(c=>c.path.endsWith('/proposals')).length,2);assert(f.calls.at(-1).url.includes('view=history'));
     }finally{f.dom.window.close();}
 });
-test('timeline maintains a readable scale floor, centres the current node and allows horizontal drag',async()=>{
-    const f=await fixture();try{const host=f.d.createElement('div');f.d.body.append(host);f.w.DeletionQueueTimeline.render({status:'Blocked',reason:'ConsentRequired',timeline:[{key:'requested',label:'Requested'},{key:'checks',label:'Checks',paths:[{key:'activity',label:'Inactive'},{key:'consent',label:'Consent',state:'current'}]},{key:'delay',label:'Delay'},{key:'removing',label:'Removal'}]},host);
-        const graph=host.querySelector('.dq-flow-timeline'),grid=graph.querySelector('.dq-flow-grid');Object.defineProperty(graph,'clientWidth',{value:300});Object.defineProperty(grid,'offsetWidth',{value:1200});Object.defineProperty(grid,'offsetHeight',{value:200});graph.getBoundingClientRect=()=>({left:0});graph.querySelector('[aria-current=step]').getBoundingClientRect=()=>({left:600,width:100});await tick();
-        assert.equal(graph.dataset.scale,'0.85');assert.equal(graph.scrollLeft,500);const before=graph.scrollLeft;
-        graph.dispatchEvent(new f.w.MouseEvent('pointerdown',{bubbles:true,button:0,clientX:150}));graph.dispatchEvent(new f.w.MouseEvent('pointermove',{bubbles:true,cancelable:true,clientX:50}));graph.dispatchEvent(new f.w.MouseEvent('pointerup',{bubbles:true}));assert.equal(graph.scrollLeft,before+100);
-    }finally{f.dom.window.close();}
-});
-test('menus omit non-actionable removal sections and unidentified Requests cards have no removal button', async () => {
+test('menus omit ineligible items and known collections do not trigger a removal lookup', async () => {
     const f = await fixture(false, { removal: { canPropose: false, reason: 'NotYourRequest', proposals: [] } });
     try {
         const card = f.d.createElement('div'); card.className = 'je-request-card'; card.innerHTML = '<div class="je-request-actions"></div>'; f.d.body.append(card); await tick();
@@ -139,6 +187,16 @@ test('menus omit non-actionable removal sections and unidentified Requests cards
         f.d.querySelector('.itemAction').dispatchEvent(new f.w.MouseEvent('contextmenu', { bubbles: true }));
         const menu = f.d.createElement('div'); menu.className = 'actionSheet'; menu.getClientRects = () => [{}]; menu.innerHTML = '<div class="actionSheetScroller"></div>'; f.d.body.append(menu); await tick();
         assert.equal(menu.querySelector('.dq-context-section'), null);
+        assert.equal(f.calls.filter(call => call.path.endsWith('/removal')).length, 1);
+        menu.remove();
+
+        const collection = f.d.querySelector('.itemAction');
+        collection.dataset.id = '33333333333333333333333333333333';
+        collection.dataset.type = 'BoxSet';
+        collection.dispatchEvent(new f.w.MouseEvent('contextmenu', { bubbles: true }));
+        f.d.body.append(menu); await tick();
+        assert.equal(menu.querySelector('.dq-context-section'), null);
+        assert.equal(f.calls.filter(call => call.path.endsWith('/removal')).length, 1);
     } finally { f.dom.window.close(); }
 });
 test('episode context removal explicitly previews the parent series, never an episode or season deletion', async () => {
@@ -165,7 +223,6 @@ test('thumbnails stay untouched and queued context menus show concise status and
         const section = menu.querySelector('.dq-context-section'); assert(section); assert.equal(section.querySelector('.dq-timeline'), null);
         assert.equal(section.querySelector('.actionSheetItemText').textContent, 'Removal · Scheduled');
         const actions = [...section.querySelectorAll('button')];
-        assert(actions.every(b => b.querySelector('.listItemIcon.material-icons[aria-hidden=true]')));
         assert(!actions.some(b => b.textContent.includes('Request removal')));
         assert(actions.some(b => b.textContent.includes('Undo removal request')));
         const keep = section.querySelector('[data-answer=keep]'); assert.equal(keep.getAttribute('aria-pressed'), 'true');
@@ -175,16 +232,13 @@ test('thumbnails stay untouched and queued context menus show concise status and
         assert(!f.calls.some(c => c.path.endsWith('/undo')));
     } finally { f.dom.window.close(); }
 });
-test('queue is an icon with inline selected actions, a small badge and no Load more button', async () => {
+test('queue consent choices reflect the saved personal answer', async () => {
     const f = await fixture(false, { integration: { deviceBell: false }, proposals: [{ id: 'request', title: 'Movie', status: 'Blocked', reason: 'ActivityCoverageIncomplete', ownAnswer: 0, canUndo: true, revision: 2, ownSnapshot: 's', stage: 'Consent' }] });
     try {
-        const shortcut = f.d.querySelector('.dq-local-shortcut'); assert(shortcut); assert.equal(shortcut.getAttribute('aria-label'), 'Deletion queue'); assert.equal(shortcut.textContent, 'auto_delete');
-        assert.equal(shortcut.nextElementSibling, f.d.querySelector('.headerUserButton'), 'Queue shortcut belongs immediately left of the user button');
+        const shortcut = f.d.querySelector('.dq-local-shortcut'); assert(shortcut);
         shortcut.click(); await tick(); const modal = f.d.querySelector('dialog');
-        assert.equal(modal.querySelector('.dq-status').textContent, 'Blocked'); assert(!modal.textContent.includes('Your removal request')); assert(!modal.textContent.includes('Your answer')); assert(!modal.textContent.includes('Load more'));
         assert.equal(modal.querySelector('[data-answer=allow]').getAttribute('aria-pressed'), 'true');
         assert.equal(modal.querySelector('[data-answer=keep]').getAttribute('aria-pressed'), 'false');
-        assert(!modal.textContent.includes('Open full queue'));
     } finally { f.dom.window.close(); }
 });
 test('branched request timeline shows inactive OR consent and a timed approval route directly to Cancelled',async()=>{
@@ -195,49 +249,19 @@ test('branched request timeline shows inactive OR consent and a timed approval r
         {key:'delay',label:'Safety delay',state:'stopped',durationHours:48},{key:'removing',label:'Removal started',state:'stopped'},{key:'closed',label:'Expired',state:'complete',at:'2026-10-31T00:00:00Z'}
     ]}]});
     try{
-        f.d.querySelector('.dq-local-shortcut').click();await tick();
+        f.d.querySelector('.dq-local-shortcut').click();
+        await waitFor(() => f.d.querySelector('.dq-flow-edge-label[data-to=activity]'));
         const graph=f.d.querySelector('.dq-flow-timeline');assert(graph);assert.match(graph.getAttribute('aria-description'),/inactive OR/);
         assert.match(graph.querySelector('.dq-flow-edge-label[data-to=activity]').textContent,/14 days lookback/);
         assert.match(graph.querySelector('.dq-flow-edge-label[data-to="approval-timeout"]').textContent,/30-day decision limit/);
         assert.match(graph.querySelector('.dq-flow-edge-label[data-from=delay][data-to=removing]').textContent,/2 days \(48 hours\)/);
         assert.equal(graph.querySelector('[data-checkpoint=cancelled]').dataset.state,'cancelled');assert.equal(graph.querySelector('[data-checkpoint=completed]').dataset.state,'stopped');
-        assert.equal(graph.querySelector('.dq-media-marker').dataset.checkpoint,'cancelled');
         assert(graph.querySelector('path[data-from="approval-timeout"][data-to=cancelled][data-state=cancelled]'));
         assert(!graph.querySelector('path[data-from="approval-timeout"][data-to=delay]'));
         assert.equal(graph.querySelector('[data-checkpoint=approved] time'),null,'Do not invent an approval timestamp');
     }finally{f.dom.window.close();}
 });
-test('approval fork is shown during review while later removal stages stay collapsed', async () => {
-    const f = await fixture(false, { integration: { deviceBell: false }, proposals: [{ id: 'review', title: 'Movie', status: 'Blocked', timeline: [
-        { key: 'requested', label: 'Requested', state: 'complete', at: '2026-10-01T00:00:00Z' },
-        { key: 'checks', label: 'Inactive', state: 'complete', at: '2026-10-01T00:00:00Z' },
-        { key: 'approval', label: 'Administrator consent', state: 'current', decision: 'pending', at: '2026-10-31T00:00:00Z' },
-        { key: 'delay', label: 'Safety delay', state: 'pending' },
-        { key: 'removing', label: 'Removal started', state: 'pending' },
-        { key: 'closed', label: 'Completed', state: 'pending' }
-    ] }] });
-    try {
-        f.d.querySelector('.dq-local-shortcut').click(); await tick();
-        assert.equal(f.d.querySelector('[data-checkpoint=requested] .dq-checkpoint-label').textContent, 'Check permission');
-        assert.equal(f.d.querySelector('[data-checkpoint=checks] .dq-checkpoint-label').textContent, 'Inactive');
-        assert.match(f.d.querySelector('.dq-approval-fork').textContent, /Yes.*Safety delay.*Denied.*Cancelled/);
-        assert.equal(f.d.querySelector('[data-checkpoint=removing]'), null); assert.equal(f.d.querySelector('[data-checkpoint=closed]'), null);
-    } finally { f.dom.window.close(); }
-});
-test('Now follows the pending stage when only the requested date is known', async () => {
-    const f = await fixture(false, { integration: { deviceBell: false }, proposals: [{ id: 'pending', title: 'Movie', status: 'Blocked', timeline: [
-        { key: 'requested', label: 'Requested', state: 'complete', at: '2026-10-01T00:00:00Z' },
-        { key: 'checks', label: 'Consent and activity', state: 'current' },
-        { key: 'delay', label: 'Safety delay', state: 'pending' }
-    ] }] });
-    try {
-        f.d.querySelector('.dq-local-shortcut').click(); await tick();
-        const marker = f.d.querySelector('.dq-media-marker'); assert(marker);
-        assert.equal(marker.dataset.checkpoint, 'checks'); assert.equal(marker.style.getPropertyValue('--dq-position'), '50%');
-        assert.equal(marker.children.length,0); assert.match(marker.getAttribute('aria-label'),/Now/);
-    } finally { f.dom.window.close(); }
-});
-test('timeline scales dated nodes and the media marker without inventing pending dates', async () => {
+test('a projected pending removal does not acquire an invented completion date', async () => {
     const f = await fixture(false, { integration: { deviceBell: false }, proposals: [{ id: 'request', title: 'Series', status: 'Ready', mediaKind: 'Series', evaluatedAt: '2026-10-03T00:00:00Z', activityWindowDays: 30, safetyDelayHours: 96, scheduledFor: '2026-10-05T00:00:00Z', timeline: [
         { key: 'requested', label: 'Requested', state: 'complete', at: '2026-10-01T00:00:00Z' },
         { key: 'checks', label: 'Checks & consent', state: 'complete', at: '2026-10-02T00:00:00Z' },
@@ -246,13 +270,7 @@ test('timeline scales dated nodes and the media marker without inventing pending
     ] }] });
     try {
         f.d.querySelector('.dq-local-shortcut').click(); await tick();
-        assert.equal(f.d.querySelector('[data-checkpoint=requested]').style.getPropertyValue('--dq-position'), '0%');
-        const x = key => parseFloat(f.d.querySelector('[data-checkpoint=' + key + ']').style.getPropertyValue('--dq-position'));
-        assert(Math.abs(x('checks') - 100 / 6) < .001); assert(Math.abs(x('delay') - 200 / 3) < .001);
-        const marker = f.d.querySelector('.dq-media-marker'); assert(Math.abs(parseFloat(marker.style.getPropertyValue('--dq-position')) - 100 / 3) < .001); assert.equal(marker.children.length,0);
-        const stage=f.d.querySelector('[data-checkpoint=delay]'); assert.match(stage.textContent,/In 2 days/);stage.dispatchEvent(new f.dom.window.Event('mouseenter'));assert(stage.querySelector('time').textContent.includes(':'));stage.dispatchEvent(new f.dom.window.Event('mouseleave'));assert.match(stage.textContent,/In 2 days/);
-        assert.equal(x('removing'), 100); assert.equal(f.d.querySelector('[data-checkpoint=removing] time'), null);
-        assert.equal(f.d.querySelector('.dq-timing'), null); assert(!f.d.querySelector('.dq-timeline time').textContent.includes(':'));
+        assert.equal(f.d.querySelector('[data-checkpoint=removing] time'), null);
     } finally { f.dom.window.close(); }
 });
 test('History marks the real cancellation time relative to the abandoned deletion date', async () => {
@@ -263,20 +281,23 @@ test('History marks the real cancellation time relative to the abandoned deletio
     ] }] });
     try {
         f.d.querySelector('.dq-local-shortcut').click(); await tick();
-        assert.equal(f.d.querySelector('.dq-media-marker').style.getPropertyValue('--dq-position'), '100%');
-        assert.equal(f.d.querySelector('.dq-marker-label'),null);
         assert.equal(f.d.querySelector('.dq-closure'),null);assert.match(f.d.querySelector('.dq-help-text').textContent,/Undo/);
         assert.match(f.d.querySelector('[data-checkpoint=delay]').title,/Abandoned earliest date/);
         assert.equal(f.d.querySelector('[data-checkpoint=closed]').dataset.state,'cancelled');assert(!f.d.body.textContent.includes('In progress'));
     } finally { f.dom.window.close(); }
 });
-test('Calendar merges dated removals into native events with a Deletion Date filter and no sidebar queue', async () => {
-    const f = await fixture(false, { proposals: [{ id: 'queued', title: 'Scheduled movie', status: 'Waiting', scheduledFor: '2026-11-05T00:00:00Z' }, { id: 'blocked', title: 'Not scheduled', status: 'Blocked' }] });
+test('Enhanced refresh reloads removal dates while browsing and filter redraws reuse them', async () => {
+    const id = '33333333-3333-3333-3333-333333333333';
+    const data = { proposals: [{ id, title: 'Scheduled movie', status: 'Waiting', scheduledFor: '2026-11-05T00:00:00Z' }, { id: 'blocked', title: 'Not scheduled', status: 'Blocked' }] };
+    const f = await fixture(false, data);
     try {
-        const calendar = f.d.createElement('div'); calendar.className = 'je-calendar-layout'; f.d.body.append(calendar);
-        const state = { events: [{ id: 'native', title: 'Native event' }], activeFilters: new f.w.Set() };
+        const owner = f.d.createElement('div'); owner.id = 'je-calendar-container'; f.d.body.append(owner);
+        let calendar;
+        const state = { events: [{ id: 'native', title: 'Native event' }], activeFilters: new f.w.Set(), viewMode: 'week',
+            rangeStart: new Date('2026-11-01'), rangeEnd: new Date('2026-11-08') };
         const renderPage = () => {
-            calendar.replaceChildren(); const legend = f.d.createElement('div'); legend.className = 'je-calendar-legend'; calendar.append(legend);
+            calendar = f.d.createElement('div'); calendar.className = 'je-calendar-layout'; owner.replaceChildren(calendar);
+            const legend = f.d.createElement('div'); legend.className = 'je-calendar-legend'; calendar.append(legend);
             for (const e of state.events.filter(e => !state.activeFilters.size || state.activeFilters.has(e.releaseType))) {
                 const item = f.d.createElement('div'); item.dataset.eventId = e.id; item.textContent = e.title; calendar.append(item);
             }
@@ -285,9 +306,30 @@ test('Calendar merges dated removals into native events with a Deletion Date fil
         renderPage(); await waitFor(()=>calendar.querySelectorAll('.dq-calendar-event').length===1);
         assert.equal(state.events.length, 2); assert(state.events.some(e => e.id === 'native'));
         assert.equal(calendar.querySelectorAll('.dq-calendar-event').length, 1); assert.equal(calendar.querySelector('.dq-calendar-removals'), null);
+        const reads = () => f.calls.filter(call => call.url.includes('take=100')).length;
+        assert.equal(reads(), 1);
+        const now = f.w.Date.now(); f.w.Date.now = () => now + 60000;
+        state.events = state.events.filter(e => e.id === 'native');
+        state.rangeStart = new Date('2026-11-08');
+        state.rangeEnd = new Date('2026-11-15');
+        renderPage(); await waitFor(() => calendar.querySelector('.dq-calendar-event'));
         calendar.querySelector('.dq-calendar-filter').click(); await waitFor(()=>calendar.querySelector('.dq-calendar-event')&&!calendar.querySelector('[data-event-id=native]'));
         assert(state.activeFilters.has('DeletionDate')); assert.equal(calendar.querySelector('[data-event-id=native]'), null);
+        assert.equal(reads(), 1, 'Other periods and filter changes reuse the same removal dates');
+        assert(![...calendar.querySelectorAll('button')].some(button => button.textContent === 'Refresh removal dates'));
+        data.proposals = [{ ...data.proposals[0], title: 'Updated scheduled movie' }];
+        state.rangeStart = new Date(state.rangeStart);
+        state.rangeEnd = new Date(state.rangeEnd);
+        state.events = state.events.filter(e => e.id === 'native');
+        renderPage();
+        await waitFor(() => reads() === 2 && calendar.querySelector('.dq-calendar-event')?.textContent.includes('Updated scheduled movie'));
+        f.w.dispatchEvent(new f.w.Event('suite-removal-changed'));
+        await waitFor(() => reads() === 3 && calendar.querySelector('.dq-calendar-event'));
         calendar.querySelector('.dq-calendar-event').click(); await tick(); assert.equal(f.d.querySelector('dialog h2').textContent, 'Deletion queue');
+        f.w.ApiClient.accessToken = () => null;
+        f.w.dispatchEvent(new f.w.Event('storage'));
+        await waitFor(() => !calendar.querySelector('[data-event-id^="dq-removal:"]'));
+        assert.deepEqual([...state.events.map(e => e.id)], ['native']);
     } finally { f.dom.window.close(); }
 });
 test('status help supports hover, focus, tap and Escape without exposing raw block reasons', async () => {
@@ -331,7 +373,7 @@ test('review links open the queue without navigating and pin, highlight and scro
 });
 test('scheduled rows show a qualified removal date and milestone dates below their actions', async () => {
     const scheduledFor = '2026-11-05T15:00:00Z';
-    const f = await fixture(false, { integration: { deviceBell: false }, proposals: [{ id: 'request', title: 'Movie', status: 'Waiting', statusLabel: 'Scheduled', scheduledFor, timeline: [
+    const f = await fixture(false, { integration: { deviceBell: false }, proposals: [{ id: 'request', title: 'Movie', status: 'Waiting', statusLabel: 'Scheduled', scheduledFor, evaluatedAt: '2026-11-03T15:00:00Z', timeline: [
         { key: 'requested', label: 'Requested', state: 'complete', at: '2026-11-01T15:00:00Z' },
         { key: 'delay', label: 'Safety delay', state: 'current', at: scheduledFor },
         { key: 'confirmed', label: 'Removal confirmed', state: 'pending' }
@@ -348,7 +390,7 @@ test('scheduled rows show a qualified removal date and milestone dates below the
     } finally { f.dom.window.close(); }
 });
 test('Enhanced Requests mounts a full deletion tab with history and does not add a Calendar queue list', async () => {
-    const f = await fixture(false, { proposals: [{ id: 'old', title: 'Past request', status: 'Expired', reason: 'RequestExpired', canUndo: false, stage: 'History' }] });
+    const f = await fixture(false, { integration: { enhancedRequestsEnabled: true }, proposals: [{ id: 'old', title: 'Past request', status: 'Expired', reason: 'RequestExpired', canUndo: false, stage: 'History' }] });
     try {
         const page = f.d.createElement('div'); page.innerHTML = '<section class="je-requests-section"><h2>Requests</h2><div class="je-requests-tabs"><button>All</button></div><div class="je-requests-grid">Seerr requests</div></section><div class="je-calendar-layout"><aside class="je-calendar-sidebar-content"></aside></div>'; f.d.body.append(page); await tick();
         const tab = page.querySelector('.dq-deletion-tab'); assert(tab); tab.click(); await tick();
@@ -359,22 +401,66 @@ test('Enhanced Requests mounts a full deletion tab with history and does not add
 });
 test('Enhanced Requests uses the same focused administrator approval view as the queue menu',async()=>{
     const id='11111111-1111-1111-1111-111111111111';const f=await fixture(false,{integration:{isAdministrator:true,deviceBell:false,enhancedRequestsEnabled:true},approvals:[{id,title:'Requests approval',status:'Blocked',revision:3,canApprove:true,canConsent:false,canUndo:false,administratorApprovalSnapshot:'fresh'}]});
-    try{const section=f.d.createElement('section');section.className='je-requests-section';section.innerHTML='<h2>Requests</h2><div class="je-requests-tabs"><button>All</button></div>';f.d.body.append(section);await tick();[...section.querySelectorAll('button')].find(b=>b.textContent==='Deletion queue').click();await tick();
+    try{const section=f.d.createElement('section');section.className='je-requests-section';section.innerHTML='<h2>Requests</h2><div class="je-requests-tabs"><button>All</button></div>';f.d.body.append(section);await tick();section.querySelector('.dq-deletion-tab').click();await tick();
         assert.equal(section.querySelector('.dq-enhanced-view [role=tab][aria-selected=true]').textContent,'Needs approval');const deny=[...section.querySelectorAll('button')].find(b=>b.textContent==='Deny request');assert(deny);deny.click();await tick();const sent=f.calls.find(c=>c.path.endsWith('/'+id+'/deny'));assert.equal(JSON.parse(sent.body).snapshot,'fresh');
     }finally{f.dom.window.close();}
 });
-test('the full queue shortcut is exposed only by the enabled Enhanced integration', async () => {
-    const f = await fixture(false, { integration: { deviceBell: false, enhancedRequestsEnabled: true } });
-    try {
-        let opened = false;
-        f.w.JellyfinEnhanced = { downloadsPage: { showPage: () => {
-            opened = true; const page = f.d.createElement('section'); page.className = 'je-requests-section'; page.innerHTML = '<h2>Requests</h2><div class="je-requests-tabs"><button>All</button></div>'; f.d.body.append(page);
-        } } };
-        f.d.querySelector('.dq-local-shortcut').click(); await tick(); assert.equal(f.d.querySelector('.dq-open-full'), null);
-        const popout = f.d.querySelector('[aria-label="Open Deletion Queue in Requests"]'); assert(popout); assert.equal(popout.querySelector('.material-icons').textContent, 'open_in_new');
-        popout.click(); await tick(); assert(opened); assert(f.d.querySelector('.dq-deletion-selected')); assert(!f.d.querySelector('dialog'));
+test('Enhanced Requests can show the queue without Seerr, and disabled Requests keeps the native queue', async () => {
+    for (const enabled of [true, false]) {
+        const f = await fixture(false, { integration: { deviceBell: false, enhancedRequestsEnabled: enabled } });
+        try {
+            const owner = f.d.createElement('div');
+            owner.id = 'je-downloads-container';
+            f.d.body.append(owner);
+            if (enabled) {
+                await waitFor(() => owner.querySelector('.dq-deletion-tab'));
+                owner.querySelector('.dq-deletion-tab').click();
+                await waitFor(() => owner.querySelector('[role=tabpanel][aria-busy=false]'));
+                assert.equal(f.calls.filter(c => c.path.endsWith('/proposals')).length, 1);
+            } else {
+                await tick();
+                assert.equal(owner.querySelector('.dq-deletion-tab'), null);
+                f.d.querySelector('.dq-local-shortcut').click();
+                await waitFor(() => f.d.querySelector('dialog [role=tabpanel][aria-busy=false]'));
+                assert.equal(f.d.querySelector('[aria-label="Open Deletion Queue in Requests"]'), null);
+            }
+        } finally { f.w.close(); }
     }
-    finally { f.dom.window.close(); }
+});
+test('the full queue shortcut is exposed only by the enabled Enhanced integration', async () => {
+    for (const mode of ['eager', 'lazy', 'unavailable']) {
+        const f = await fixture(false, { integration: { deviceBell: false, enhancedRequestsEnabled: true } });
+        try {
+            let opened = 0, loads = 0;
+            const downloadsPage = { showPage: () => {
+                opened++;
+                const page = f.d.createElement('section'); page.className = 'je-requests-section';
+                page.innerHTML = '<h2>Requests</h2><div class="je-requests-tabs"><button>All</button></div>';
+                f.d.body.append(page);
+            } };
+            const enhanced = { pluginConfig: { DownloadsPageEnabled: true } };
+            if (mode === 'eager') enhanced.downloadsPage = downloadsPage;
+            else enhanced.loader = { openPage: async (group, pageShow) => {
+                assert.equal(group, 'requests-page'); loads++;
+                await tick();
+                if (mode === 'unavailable') throw Error('Optional page unavailable');
+                enhanced.downloadsPage = downloadsPage;
+                pageShow()();
+            } };
+            f.w.JellyfinEnhanced = enhanced;
+            f.d.querySelector('.dq-local-shortcut').click(); await tick();
+            const popout = f.d.querySelector('[aria-label="Open Deletion Queue in Requests"]');
+            popout.click();
+            if (mode === 'unavailable') {
+                await waitFor(() => f.d.querySelector('dialog [role=tabpanel][aria-busy=false]'));
+                assert.equal(opened, 0);
+            } else {
+                await waitFor(() => f.d.querySelector('.dq-deletion-selected'));
+                assert.equal(opened, 1); assert(!f.d.querySelector('dialog'));
+            }
+            assert.equal(loads, mode === 'eager' ? 0 : 1);
+        } finally { f.dom.window.close(); }
+    }
 });
 test('queued detail actions encode stage and open the existing request instead of proposing again', async () => {
     const p = { id: '33333333-3333-3333-3333-333333333333', title: 'Queued series', status: 'Waiting', statusLabel: 'Scheduled', revision: 2, timeline: [{ key: 'delay', label: 'Safety delay', state: 'current', at: '2026-11-05T00:00:00Z' }] };
@@ -399,16 +485,17 @@ test('popout focuses the selected request in an already-mounted Requests deletio
         assert(!f.d.querySelector('dialog')); assert.equal(section.querySelector('.dq-highlight').dataset.requestId, id); assert.equal(section.querySelector('.dq-highlight').dataset.scrolled, 'true');
     } finally { f.dom.window.close(); }
 });
-test('preview errors replace loading text and dismiss outside without a Close button', async () => {
+test('preview errors replace loading text, retain accessible dismissal and never auto-retry', async () => {
     const f = await fixture(true); try {
         f.d.querySelector('.itemAction').dispatchEvent(new f.w.MouseEvent('contextmenu', { bubbles: true }));
         const menu = f.d.createElement('div'); menu.className = 'actionSheet'; menu.getClientRects = () => [{}]; menu.innerHTML = '<div class="actionSheetScroller"></div>'; f.d.body.append(menu); await tick();
         menu.querySelector('.dq-context-action').click(); menu.remove(); await tick();
         const dialog = f.d.querySelector('dialog'); assert.match(dialog.textContent, /service is currently unavailable/); assert.doesNotMatch(dialog.textContent,/configure Seerr|server association|IntegrityUnavailable/); assert(!dialog.textContent.includes('Checking media'));
-        assert.equal(dialog.querySelector('.dq-close'), null); assert.match(dialog.textContent, /Try again/);
+        assert.match(dialog.querySelector('.dq-close').textContent, /Close/); assert.match(dialog.textContent, /Try again/);
         dialog.dispatchEvent(new f.w.MouseEvent('pointerdown', { clientX: 10, clientY: 10, bubbles: true }));
         dialog.dispatchEvent(new f.w.MouseEvent('click', { clientX: 10, clientY: 10, bubbles: true }));
         assert(!dialog.isConnected);
+        assert.equal(f.calls.filter(c => c.path.endsWith('/preview')).length, 1); assert(!f.calls.some(c => c.path.endsWith('/proposals')));
     } finally { f.dom.window.close(); }
 });
 test('a reused hidden native dialog gets the menu item and dismisses before opening the preview', async () => {

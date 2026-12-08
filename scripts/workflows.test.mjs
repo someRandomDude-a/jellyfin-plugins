@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir, access } from 'node:fs/promises';
 import { plugins } from './test-plan.mjs';
-const read = path => readFile(new URL('../' + path, import.meta.url),'utf8');
+const read = async path => (await readFile(new URL('../' + path, import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
 const contains = (text, values) => { for (const value of values) assert(text.includes(value), 'Missing gate: ' + value); };
 
 test('workflow references resolve; one test matrix supports suite and independent scopes', async () => {
@@ -15,26 +15,59 @@ test('workflow references resolve; one test matrix supports suite and independen
     const tests = await read('.github/workflows/tests.yml');
     contains(tests,['run: ./scripts/test.ps1 -Plugin $env:PLUGIN',"PLUGIN: ${{ inputs.plugin || 'all' }}",
         'os: [ubuntu-latest, windows-latest]','Standalone installed plugin with and without native Security',
-        "if: inputs.plugin == 'all' || inputs.plugin == ''",'--notification-studio','--with-consumer --install-from-catalog']);
+        "if: inputs.plugin == 'all' || inputs.plugin == ''"]);
     assert.equal(tests.match(/os: \[ubuntu-latest, windows-latest\]/g)?.length,1);
     assert(!tests.includes('test-combinations.mjs'),'Subset testing belongs to integration, not each owner');
+    const installed = tests.split('      - name: Standalone installed plugin with and without native Security')[1]?.split('\n  syncplay:')[0];
+    assert(installed, 'Standalone installed checks must remain in the owner matrix');
+    contains(installed, [
+        "$library = if ($env:PLUGIN -eq 'notifications') { @('--library') } else { @() }",
+        'node scripts/integration.mjs --packages=artifacts/plugin-packages "--plugins=$($keys[$env:PLUGIN])" --notifications-restart @library',
+        "if ($LASTEXITCODE) { $failures += 'without native Security' }",
+        'node scripts/integration.mjs --packages=artifacts/plugin-packages "--plugins=$($keys[$env:PLUGIN])" --security=latest --notifications-restart @library',
+        "if ($LASTEXITCODE) { $failures += 'with native Security' }",
+        'if ($failures.Count) { throw'
+    ]);
+    assert.equal(installed.match(/node scripts\/integration\.mjs /g)?.length, 2);
+    assert(!/--(?:notification-studio|theme-check|account-responsive|browser-workflows)\b|\$studio|@studio/.test(installed),
+        'Single-plugin installed checks must not pass retired visual flags or Queue-dependent browser workflows');
+});
+test('suite and independent acceptance share one native SyncPlay catalog consumer', async () => {
+    const workflow = './.github/workflows/private-syncplay-integration.yml';
+    const tests = await read('.github/workflows/tests.yml');
+    const integration = await read('.github/workflows/integration.yml');
+    contains(tests, [`uses: ${workflow}`, "inputs.plugin == 'private-syncplay'"]);
+    contains(integration, [`uses: ${workflow}`, '!inputs.external_only && !inputs.syncplay_covered_by_tests']);
+    for (const caller of ['release-all', 'dependency-validation'])
+        contains(await read(`.github/workflows/${caller}.yml`), ['uses: ./.github/workflows/tests.yml', 'syncplay_covered_by_tests: true']);
+    contains(await read(workflow.slice(2)), ['dotnet build examples/WatchPartyConsumer', './scripts/package.ps1', 'scripts/validate-package.mjs', '--with-consumer --install-from-catalog']);
 });
 test('one immutable release selector preserves exact source, platform, acceptance and publication boundaries', async () => {
     const release = await read('.github/workflows/release-all.yml');
     contains(release,['workflow_dispatch:',...plugins,'default: all','ref: ${{ inputs.ref || github.sha }}',
-        'node scripts/assert-release-source.mjs "$selectedCommit" "$commit"','Existing immutable tag belongs to another commit',
+        'git show "refs/remotes/origin/$($env:DEFAULT_BRANCH):scripts/resolve-release-source.ps1"',
+        '-DefaultBranch $env:DEFAULT_BRANCH -ExpectedCommit $env:EXPECTED_COMMIT',
         'needs: [verify-ref, targets, checks, integration]',"needs.checks.result == 'success'","needs.integration.result == 'success'",
         'uses: ./.github/workflows/tests.yml','plugin: ${{ needs.verify-ref.outputs.plugin }}',
         "external_only: ${{ needs.verify-ref.outputs.plugin != 'all' }}",'runtime: [linux-x64, linux-arm64, win-x64]',
         '-Plugin $env:PLUGIN','validate-release-set.ps1','environment: plugin-release','gh release create $env:RELEASE_TAG --verify-tag --draft',
         'needs: [verify-ref, publish]',"needs.verify-ref.outputs.published == 'true'"]);
-    assert.match(release,/  verify-ref:\r?\n    needs: targets/);
-    for (const gate of ['uses: ./.github/actions/use-latest-targets','node scripts/check-dependency-freshness.mjs','node scripts/assert-release-source.mjs']) assert(release.indexOf(gate)<release.indexOf('git tag '));
+    const protectedPublish = release.indexOf('  publish:\n');
+    assert(protectedPublish > 0, 'Expected a separate protected publish job');
+    const tagCreation = release.indexOf('gh api --method POST "repos/$env:GH_REPO/git/refs"');
+    assert(tagCreation > protectedPublish && tagCreation > release.indexOf('validate-release-set.ps1'));
+    assert(!release.slice(0, protectedPublish).includes('contents: write'));
+    assert(!release.includes('ref: ${{ needs.verify-ref.outputs.tag }}'));
+    assert.equal(release.match(/ref: \$\{\{ needs\.verify-ref\.outputs\.source \}\}/g)?.length, 6);
+    assert(!release.includes('git push'));
     assert.equal(release.match(/uses: \.\/\.github\/workflows\/update-manifest.yml/g)?.length,1);
-    assert(!/--clobber|--force|continue-on-error|git merge-base --is-ancestor/.test(release));
+    assert(!/--clobber|--force|continue-on-error/.test(release));
     const publish=release.indexOf('gh release edit $env:RELEASE_TAG --draft=false --latest=true');
     assert(publish>release.indexOf('gh release upload'),'Only the final successful publication marks Latest');
     assert(!release.includes('--latest=false'));
+    assert.match(release, /  validate-packages:\n[\s\S]*?if: .*inputs\.validate_only && needs\.package\.result == 'success'/);
+    assert.match(release, /  publish:\n[\s\S]*?if: .* !inputs\.validate_only && needs\.package\.result == 'success'/);
+    assert.match(release, /  update-manifest:\n[\s\S]*?if: .* !inputs\.validate_only &&/);
     const manifest = await read('.github/workflows/update-manifest.yml');
     contains(manifest,["if ($env:PLUGIN -eq 'all')",'validate-release-set.ps1','publish-combined-catalog.ps1',"-AllPlugins:($env:PLUGIN -eq 'all')"]);
     assert(!manifest.includes('CatalogBranch $branch'));
@@ -103,7 +136,7 @@ test('Dependabot owns supported ecosystems without a discovery secret or host AB
     contains(validation, ["'dependabot[bot]'", "'dependabot/'", "'dependency-maintenance/'"]);
 });
 function assertLibraryOwners(text) {
-    const commands = text.split(/\r?\n/).map(line=>line.trim()).filter(line=>line.startsWith('node scripts/integration.mjs '));
+    const commands = text.split(/\r?\n/).map(line=>line.trim()).filter(line=>line.startsWith('run_fixture "'));
     assert(commands.some(line=>line.endsWith('--plugins=discord --security=latest --proof')));
     assert(commands.some(line=>line.endsWith('--plugins=discord,notifications --security=latest --library')));
     for (const line of commands.filter(line=>line.includes('--library'))) {
@@ -112,11 +145,11 @@ function assertLibraryOwners(text) {
     }
 }
 test('installed library ownership checks accept LF/CRLF and reject invalid standalone combinations', async () => {
-    const integration = (await read('.github/workflows/integration.yml')).replace(/\r\n/g,'\n');
+    const integration = await read('.github/workflows/integration.yml');
     assert(integration.includes('--security=latest --wiring-check'));
     for (const newline of ['\n','\r\n']) {
         const text = integration.replace(/\n/g,newline); assertLibraryOwners(text);
         assert.throws(()=>assertLibraryOwners(text.replace('--plugins=discord,notifications','--plugins=discord')));
-        assert.throws(()=>assertLibraryOwners(text+newline+'node scripts/integration.mjs --plugins=hub --library'+newline),/Notifications/);
+        assert.throws(()=>assertLibraryOwners(text+newline+'run_fixture "Standalone Hub" --plugins=hub --library'+newline),/Notifications/);
     }
 });

@@ -41,6 +41,9 @@ test('bump keeps native ABI packages and historical fixture versions out of scop
     assert(after.includes('Moq" Version="4.20.72"'));
     assert.deepEqual(declarations('scripts/example.test.mjs', "const image='python:3.13-alpine';"), []);
     assert.deepEqual(declarations(path, '<PackageReference Include="SkiaSharp" Version="$(JellyfinSkiaPackageVersion)"/>'), []);
+    const host = '<PackageReference Include="Microsoft.AspNetCore.TestHost" Version="$(JellyfinAspNetCorePackageVersion)"/>';
+    assert.deepEqual(declarations(path, host), []);
+    assert.equal(rewriteDependencies(path, host, declarations(path, host)), host);
 });
 test('bump changes image version and digest together and retains npm tool invocation', () => {
     const path = 'scripts/example.sh', before = 'docker run python:3.13-alpine@sha256:' + 'a'.repeat(64) + '\nnpx playwright@1.50.0 test';

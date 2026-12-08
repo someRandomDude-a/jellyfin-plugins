@@ -4,6 +4,7 @@ using AccountHub.Core;
 using AccountHub.Security;
 using AccountHub.Notifications;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
 namespace AccountHub;
@@ -29,7 +30,7 @@ public sealed class SecurityReceiptAdapter(NotificationStore store, IngressLimit
     }
 }
 
-[ApiController, AllowAnonymous, Route("AccountHub/api/v1/security/jellyfin-security"), RequestSizeLimit(65536)]
+[ApiController, AllowAnonymous, Route("AccountHub/api/v1/security/jellyfin-security"), RequestSizeLimit(SecurityWebhook.MaxBodyBytes)]
 public sealed class SecurityReceiver(HubStore store, HubHost host, SecurityWebhook receiver) : ControllerBase
 {
     [HttpPost]
@@ -39,6 +40,8 @@ public sealed class SecurityReceiver(HubStore store, HubHost host, SecurityWebho
         byte[]? signing = null, privacy = null, root = null;
         try
         {
+            if (Request.ContentLength is > SecurityWebhook.MaxBodyBytes)
+                throw new SecurityFailure("payload_too_large", StatusCodes.Status413PayloadTooLarge);
             if (!string.Equals(Request.ContentType?.Split(';')[0].Trim(), "application/json", StringComparison.OrdinalIgnoreCase) ||
                 Request.Headers["X-2FA-Timestamp"].Count != 1 || Request.Headers["X-2FA-Signature"].Count != 1 ||
                 Request.Headers.ContainsKey("Authorization") || Request.Headers.ContainsKey("X-Emby-Token") || Request.Query.Count != 0) throw new SecurityFailure("invalid_request", 400);
@@ -52,6 +55,11 @@ public sealed class SecurityReceiver(HubStore store, HubHost host, SecurityWebho
             return new JsonResult(new { apiVersion = "1", ok = true, data = result }, SecurityJson.Options) { StatusCode = 202 };
         }
         catch (SecurityFailure ex) { return new JsonResult(new { apiVersion = "1", ok = false, error = new { code = ex.Code, retryable = ex.Retryable } }, SecurityJson.Options) { StatusCode = ex.Status }; }
+        catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            // Kestrel can hit the limit while reading a chunked body before the receiver counts its bytes.
+            return new JsonResult(new { apiVersion = "1", ok = false, error = new { code = "payload_too_large", retryable = false } }, SecurityJson.Options) { StatusCode = ex.StatusCode };
+        }
         catch (HubException) { return StatusCode(503, new { apiVersion = "1", ok = false, error = new { code = "unavailable", retryable = true } }); }
         finally { if (signing is not null) CryptographicOperations.ZeroMemory(signing); if (privacy is not null) CryptographicOperations.ZeroMemory(privacy); if (root is not null) CryptographicOperations.ZeroMemory(root); }
     }

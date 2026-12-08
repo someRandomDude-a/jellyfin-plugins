@@ -1,45 +1,80 @@
 using System.Text.Json;
+using DeletionQueue.Core;
 using MediaBrowser.Common.Configuration;
 
 namespace Jellyfin.Plugin.AutomaticDeletionRequests;
 
 public sealed class RuleState
 {
+    public int SchemaVersion { get; set; }
     public Configuration Configuration { get; set; } = new(0, false, Guid.Empty, Guid.Empty, 24, []);
+    // Compatibility evidence from published standalone writers. New receipts
+    // are the Queue's committed proposals/origins, not a second write here.
     public Dictionary<string, HashSet<Guid>> Submitted { get; set; } = [];
     public DateTimeOffset? LastRun { get; set; }
 }
 public sealed class RuleStore(IApplicationPaths paths)
 {
     private const int MaximumBytes = 2_000_000;
+    private static readonly JsonSerializerOptions Json = new(){PropertyNameCaseInsensitive=true};
     private readonly object gate = new();
     private readonly string file = Path.Combine(paths.DataPath, "automatic-deletion-requests", "rules.json");
     public T Read<T>(Func<RuleState, T> read) { lock (gate) return read(Load()); }
+
+    // A failed optional rules read inside a Queue transaction is an unavailable
+    // rule check, not an integrity failure of the Queue's own store.
+    internal T ReadForQueue<T>(Func<RuleState, T> read)
+    {
+        try { return Read(read); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException)
+        {
+            throw new QueueException("AutomaticRuleVerificationRequired");
+        }
+    }
     public T Write<T>(Func<RuleState, T> change)
     {
         lock (gate) {
+            AutomationOwnership.RequireSingleOwner();
             var state = Load(); var result = change(state); Validate(state);
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(state);
-            if (bytes.Length > MaximumBytes) throw new InvalidOperationException("Rule storage capacity reached");
-            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            MarkInstalled(); // A crash or missing state must not silently reset submission receipts.
-            var pending = file + ".pending";
-            using (var output = new FileStream(pending, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough)) {
-                output.Write(bytes); output.Flush(true);
-            }
-            File.Move(pending, file, true); return result;
+            Save(state);
+            return result;
         }
+    }
+    private void Save(RuleState state)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(state);
+        if (bytes.Length > MaximumBytes) throw new InvalidOperationException("Rule storage capacity reached");
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        MarkInstalled(); // A crash or missing state must not silently reset submission receipts.
+        var pending = file + ".pending";
+        using (var output = new FileStream(pending, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough)) {
+            output.Write(bytes); output.Flush(true);
+        }
+        File.Move(pending, file, true);
     }
     private RuleState Load()
     {
         if (!File.Exists(file)) {
             if (File.Exists(file + ".installed") || File.Exists(file + ".pending")) throw new InvalidOperationException("Rule storage unavailable");
-            return new();
+            return new() { SchemaVersion = 1 };
         }
-        using var stream = File.OpenRead(file);
-        if (stream.Length > MaximumBytes) throw new InvalidOperationException("Rule storage unavailable");
-        var state = JsonSerializer.Deserialize<RuleState>(stream) ?? throw new InvalidOperationException("Rule storage unavailable");
-        Validate(state); MarkInstalled(); return state; // Adopt legacy state without losing receipts on later file loss.
+        RuleState state;
+        using (var stream = File.OpenRead(file))
+        {
+            if (stream.Length > MaximumBytes) throw new InvalidOperationException("Rule storage unavailable");
+            state = JsonSerializer.Deserialize<RuleState>(stream, Json) ?? throw new InvalidOperationException("Rule storage unavailable");
+        }
+        // Keep the published enablement choice. The runner still verifies current
+        // administrator authority, library scope and request eligibility.
+        var legacy = state.SchemaVersion == 0;
+        if (legacy) state.SchemaVersion = 1;
+        Validate(state);
+        if ((legacy || !File.Exists(file + ".installed")) && !AutomationOwnership.LegacyRuntimeLoaded)
+        {
+            if (legacy) Save(state);
+            else MarkInstalled();
+        }
+        return state;
     }
     private void MarkInstalled()
     {
@@ -49,11 +84,11 @@ public sealed class RuleStore(IApplicationPaths paths)
     }
     private static void Validate(RuleState state)
     {
+        if (state.SchemaVersion != 1) throw new InvalidOperationException("Unsupported rule storage schema; use a compatible plugin or restore the original stopped storage set");
         RuleEngine.Validate(state.Configuration);
         if (state.Submitted is null || state.Submitted.Count > 1000 || state.Submitted.Any(pair =>
                 pair.Key is not { Length: > 0 and <= 100 } || !pair.Key.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') ||
-                pair.Value is null || pair.Value.Count > 10000 || pair.Value.Contains(Guid.Empty)) ||
-            state.Submitted.Sum(pair => (long)pair.Value.Count) > 40000)
+                pair.Value is null || pair.Value.Contains(Guid.Empty)))
             throw new InvalidOperationException("Invalid rule submission history");
     }
 }

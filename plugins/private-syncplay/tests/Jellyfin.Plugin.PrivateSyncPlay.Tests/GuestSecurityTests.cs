@@ -20,7 +20,7 @@ public sealed class GuestSecurityTests
         var paths = new Mock<IApplicationPaths>(); paths.SetupGet(x => x.CachePath).Returns(Path.GetTempPath());
         var media = new GuestMedia(store, Mock.Of<ISessionManager>(), Mock.Of<ILibraryManager>(),
             Mock.Of<IMediaEncoder>(), paths.Object, Mock.Of<IUserManager>(),
-            new GuestEncoding(null!, Mock.Of<IConfigurationManager>(), Mock.Of<IMediaSourceManager>()));
+            new GuestEncoding(null!, Mock.Of<IConfigurationManager>(), Mock.Of<IMediaSourceManager>()), _ => null);
         var http = new DefaultHttpContext();
         http.Request.Scheme = scheme;
         http.Request.Host = new HostString("party.example");

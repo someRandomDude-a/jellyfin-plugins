@@ -4,6 +4,7 @@ using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.SyncPlay;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;
@@ -20,6 +21,7 @@ public sealed class GuestLifetimeTests : IDisposable
     private readonly GuestMedia _media;
     private readonly Party _party;
     private readonly string _guest;
+    private NativePartyPlayback? _playback;
 
     public GuestLifetimeTests()
     {
@@ -30,7 +32,7 @@ public sealed class GuestLifetimeTests : IDisposable
         users.Setup(u => u.GetUserById(Guid.Empty)).Throws(new ArgumentException("No user identity"));
         var paths = new Mock<IApplicationPaths>(); paths.SetupGet(p => p.CachePath).Returns(Path.GetTempPath());
         _media = new GuestMedia(_store, sessions.Object, Mock.Of<ILibraryManager>(), Mock.Of<IMediaEncoder>(), paths.Object, users.Object,
-            new GuestEncoding(null!, Mock.Of<IConfigurationManager>(), Mock.Of<IMediaSourceManager>()), () => _config);
+            new GuestEncoding(null!, Mock.Of<IConfigurationManager>(), Mock.Of<IMediaSourceManager>()), _ => _playback, () => _config);
         _party = _store.Create(Guid.NewGuid(), _owner.Id, "host", GroupMode.Private, 3);
         _guest = _store.RedeemGuest(_store.Issue(_party, _owner.Id, true, 2, null, _config).Token, null, _config);
     }
@@ -89,9 +91,22 @@ public sealed class GuestLifetimeTests : IDisposable
         var sessions = Mock.Of<ISessionManager>();
         _sessions.Clear(); _sessions.Add(new SessionInfo(sessions, NullLogger.Instance) { Id = "friend", UserId = _friend.Id,
             NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = Guid.NewGuid() } });
+        _playback = new(_sessions[0].NowPlayingItem.Id, GroupStateType.Playing, 0);
         _party.Members.Add("friend", _friend.Id); _store.RemoveSession("host"); _party.Account(_friend.Id).ControlPlayback = false;
         var state = _media.State(_party);
         Assert.False(state.Playing); Assert.Same(_party, _store.GuestParty(_guest, _config));
+    }
+
+    [Fact]
+    public void SessionProgressForAnotherItemCannotSelectGuestMedia()
+    {
+        _owner.SyncPlayAccess = SyncPlayUserAccessType.CreateAndJoinGroups;
+        _owner.Permissions.Add(new Permission(PermissionKind.EnableMediaPlayback, true));
+        _sessions[0].NowPlayingItem = new() { Id = Guid.NewGuid() };
+        _playback = new(Guid.NewGuid(), GroupStateType.Playing, 37);
+
+        Assert.False(_media.State(_party).Playing);
+        Assert.Same(_party, _store.GuestParty(_guest, _config));
     }
     public void Dispose() => _media.Dispose();
 }

@@ -1,116 +1,294 @@
 (() => {
     'use strict'; const page = document.getElementById('automaticDeletionAdmin'); if (!page || page.dataset.bound) return; page.dataset.bound = 'true';
     const el = id => page.querySelector('#' + id); let revision = null, active = true, epoch = 0, rules = [], savedNames = new Map(), editors = [], filters=null, selected=null;
-    const defaultPredicate=()=>({id:crypto.randomUUID(),name:'Library conditions',enabled:false,match:'all',conditions:[{field:'title',operator:'contains',value:''}]});
-    let view={zoom:1,panX:0,panY:0};
-    let nativeLibraries=[];
+    let session=ApiClient.accessToken?.()??null,mutationBusy=false,loadPromise=null,savedDraft='',savedActive='',enabledConfiguration=false;
+    const draftState=()=>JSON.stringify({enabled:el('arEnabled').checked,intervalHours:Number(el('arHours').value),rules,filters});
+    function activeRules() {
+        const semantic = ({ name, description, circuit, ...rule }) => ({ ...rule,
+            circuit: circuit ? window.RemovalCanvas.previewGraph(circuit) : null });
+        const enabledIds = new Set(rules.filter(rule => rule.enabled).map(rule => rule.id));
+        return JSON.stringify({
+            intervalHours: Number(el('arHours').value),
+            rules: rules.filter(rule => rule.enabled).map(semantic),
+            filters: filters.filter(input => input.outputs.some(id => enabledIds.has(id))).map(input => ({
+                id: input.id, libraryId: input.libraryId, outputs: input.outputs.filter(id => enabledIds.has(id)),
+                predicate: input.predicate.enabled ? semantic(input.predicate) : null
+            }))
+        });
+    }
+    const newId = window.RemovalCanvas.id;
+    const defaultPredicate=()=>({id:newId(),name:'Library conditions',enabled:false,match:'all',conditions:[{field:'added',operator:'exists',value:null}]});
+    let generatedJson = '';
+    let view={zoom:1,panX:0,panY:0}; // Retain the saved document field; the overview no longer edits it.
+    let nativeLibraries=[],nativeCollections=[];
+    let handlers=[], entryPoints=[];
+    let artworkPresets=[], collectionPresets=[], artworkFields=[];
+    const workspace = page.closest('#deletionQueueAdmin');
+    let overview, overviewScroll = [0, 0], refreshHandlers = false;
+    window.RemovalRouting.readRules = () => active && (ApiClient.accessToken?.() ?? null) === session
+        ? { filters: filters || [], rules, libraries: nativeLibraries } : { filters: [], rules: [], libraries: [] };
+    function paintOverview() {
+        const host = page.querySelector('[data-rule-overview]');
+        if (!host) return;
+        if (overview?.viewport.isConnected) overviewScroll = [overview.viewport.scrollLeft, overview.viewport.scrollTop];
+        overview?.dispose();
+        overview = window.RemovalRouting.mount(host, { ...window.RemovalRouting.readRules(), handlers, entryPoints, selected, edit });
+        [overview.viewport.scrollLeft, overview.viewport.scrollTop] = overviewScroll;
+    }
+    function edit(kind, id) {
+        if (!active || mutationBusy || (ApiClient.accessToken?.() ?? null) !== session) return;
+        if (kind === 'handler') {
+            workspace.dispatchEvent(new CustomEvent('dq-edit-handler', { detail: id }));
+            return;
+        }
+        if (kind === 'entry') {
+            workspace.dispatchEvent(new CustomEvent('dq-edit-entry', { detail: id }));
+            return;
+        }
+        if (!(kind === 'filter' ? filters : rules)?.some(item => item.id === id)) return;
+        selected = { kind, id };
+        workspace.querySelector('[data-workspace-tab="rules"]')?.click();
+        render();
+        page.querySelector('.ar-rule legend')?.focus();
+    }
+    workspace.addEventListener('dq-edit-rule-card', event => edit(event.detail.kind, event.detail.id));
+    workspace.addEventListener('dq-handlers-saved', event => {
+        if (!active) return;
+        ({ handlers, entryPoints } = event.detail);
+        if (page.closest('[hidden]')) refreshHandlers = true;
+        else if (page.querySelector('[data-rule-overview]')) render();
+    });
+    workspace.addEventListener('dq-presentation-presets-saved', event => {
+        if (!active || (ApiClient.accessToken?.() ?? null) !== session) return;
+        artworkPresets = normalize(event.detail).artworkPresets;
+        refreshHandlers = true;
+    });
     let legacyLibrary='';
     const firstLibrary=()=>nativeLibraries[0]?.id||'';
+    const layoutInitialized=new Set();
+    const testSessions=new Map();let previewContext=null;
+    const live=window.RemovalCanvas.livePreview(payload=>call('POST','/test',payload),result=>{
+        const c=previewContext;if(!c)return;
+        c.editor.trace(result.trace||{},result); c.showReport(result); c.legend.hidden = false;
+        const presentations = result.presentationActions?.length || 0;
+        const match = result.matches ? 'Matches' : Object.values(result.trace||{}).some(v=>v===null) ? 'Match could not be verified' : 'Does not match';
+        c.note.textContent = presentations ? `${presentations} presentation ${presentations===1?'update':'updates'} previewed` : match;
+    },()=>{
+        const c=previewContext;if(!c)return;
+        c.editor.trace({});c.showReport(null);c.legend.hidden = true;c.note.textContent='';
+    },()=>{if(previewContext)previewContext.note.textContent='Could not test this media. Check the blocks or choose another item.';},()=>active&&!mutationBusy&&(ApiClient.accessToken?.()??null)===session&&!!previewContext?.media.isConnected&&!page.closest('[data-workspace-panel]')?.hidden);
+    const historyRule=rule=>({...rule,circuit:window.RemovalCanvas.historyGraph(rule.circuit)});
+    const draftSnapshot=()=>JSON.stringify({...JSON.parse(draftState()),rules:rules.map(historyRule),filters:filters?.map(f=>({...f,predicate:historyRule(f.predicate)}))??filters});
+    const edits=window.RemovalCanvas.history(draftSnapshot,value=>{if(!active||mutationBusy||(ApiClient.accessToken?.()??null)!==session)return;const focusCanvas=!!document.activeElement?.closest('.ar-circuit'),state=JSON.parse(value);for(const rule of state.rules)window.RemovalCanvas.restoreGraphView(rule.circuit,rules.find(old=>old.id===rule.id)?.circuit);for(const filter of state.filters||[])window.RemovalCanvas.restoreGraphView(filter.predicate.circuit,filters?.find(old=>old.id===filter.id)?.predicate.circuit);rules=state.rules;filters=state.filters;el('arEnabled').checked=state.enabled;el('arHours').value=state.intervalHours;if(selected&&!((selected.kind==='filter'?filters:rules)||[]).some(x=>x.id===selected.id))selected=null;render();if(focusCanvas)page.querySelector('.ar-viewport')?.focus({preventScroll:true});el('arStatus').textContent='Draft restored · nothing submitted';});
+    page.addEventListener('keydown',event=>{if(event.defaultPrevented||event.target.closest('input,select,textarea,[contenteditable=true]')||!(event.ctrlKey||event.metaKey)||!['z','y'].includes(event.key.toLowerCase()))return;event.preventDefault();event.stopPropagation();if(!active||mutationBusy)return;if((ApiClient.accessToken?.()??null)!==session){hide();return;}edits[event.shiftKey||event.key.toLowerCase()==='y'?'redo':'undo']();},true);
+    for(const name of ['click','pointerdown','pointerup','keydown'])page.addEventListener(name,event=>{if(active&&(ApiClient.accessToken?.()??null)!==session){hide();event.preventDefault();event.stopImmediatePropagation();}},true);
+    page.addEventListener('keydown',event=>{if(!window.RemovalCanvas.saveShortcut(event)||!event.target.closest('.ar-circuit'))return;event.preventDefault();event.stopPropagation();if(!event.repeat&&active&&!mutationBusy&&revision!==null&&!page.closest('[hidden]')){if(event.target.matches('input,select,textarea,[contenteditable=true]'))event.target.blur();el('arForm').requestSubmit();}},true);
+    el('arEnabled').addEventListener('change',()=>sync());el('arHours').addEventListener('input',()=>sync());
     function migrateFilters(){
         if(filters===null){filters=[];for(const r of rules){const libraryId=r.libraryId||legacyLibrary||firstLibrary();let filter=filters.find(f=>f.libraryId===libraryId);if(!filter){filter={id:'library-'+libraryId.replaceAll('-','').toLowerCase(),name:nativeLibraries.find(l=>l.id===libraryId)?.name||'Library',description:'',libraryId,predicate:defaultPredicate(),outputs:[],x:40,y:40+filters.length*160};filters.push(filter);}filter.outputs.push(r.id);}}
         for(const library of nativeLibraries){const id='library-'+library.id.replaceAll('-','').toLowerCase();if(filters.some(f=>f.id===id)||filters.length>=50)continue;filters.push({id,name:library.name,description:'',libraryId:library.id,predicate:defaultPredicate(),outputs:[],x:40,y:40+filters.length*160});}
     }
-    const fields = { title: 'Jellyfin · Title', year: 'Jellyfin · Release year', added: 'Jellyfin · Date added', rating: 'Jellyfin · Rating', kind: 'Jellyfin · Media kind', 'seerr.ownRequest': 'Seerr · Owned by automation authorizer (legacy)', 'seerr.is4k': 'Seerr · 4K edition', 'seerr.requestOnly': 'Seerr · Unfulfilled request', 'seerr.requesterId':'Seerr · Requester Jellyfin user ID' };
     const node = (tag, text) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; return e; };
     const normalize = value => Array.isArray(value) ? value.map(normalize) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key[0].toLowerCase() + key.slice(1), key.toLowerCase()==='trace' ? item : key.toLowerCase()==='sources'&&item ? Object.fromEntries(Object.entries(item).map(([id,position])=>[id,normalize(position)])) : normalize(item)])) : value;
-    const button = (label, action) => { const holder = node('div'); holder.innerHTML = '<button is="emby-button" type="button" class="raised"></button>'; const b = holder.firstElementChild; b.textContent = label; b.addEventListener('click', action); return b; };
-    const operators = field => window.RemovalMetadataCatalog?.find(f=>f.id===field)?.operators || (field.startsWith('seerr.') ? ['equals', 'not-equals'] : field === 'added' ? ['older-days', 'newer-days'] : ['title', 'kind'].includes(field) ? ['equals', 'not-equals', 'contains'] : ['equals', 'not-equals', 'greater', 'less']);
+    const button = (label, action) => { const stamp=epoch,holder = node('div'); holder.innerHTML = '<button is="emby-button" type="button" class="raised"></button>'; const b = holder.firstElementChild; b.textContent = label; b.addEventListener('click', event=>{if(!active||stamp!==epoch||!b.isConnected)return;if((ApiClient.accessToken?.()??null)!==session){hide();return;}edits.transaction(()=>action(event));}); return b; };
     function field(host, label, type, value, options) {
         const row = node('div'); row.className = options ? 'selectContainer' : type === 'checkbox' ? 'checkboxContainer' : 'inputContainer';
         row.innerHTML = type === 'checkbox' ? '<label><input is="emby-checkbox" type="checkbox"><span data-caption></span></label>' : options ? '<label></label><select is="emby-select"></select>' : '<label></label><input is="emby-input">';
-        const input = row.querySelector('input,select'), caption = row.querySelector('label'); input.id = 'ar-' + crypto.randomUUID(); caption.htmlFor = input.id;
+        const input = row.querySelector('input,select'), caption = row.querySelector('label'); input.id = 'ar-' + newId(); caption.htmlFor = input.id;
         if (type === 'checkbox') { input.checked = !!value; row.querySelector('[data-caption]').textContent = label; }
         else { caption.textContent = label; if (options) for (const [id, title] of options) { const option = node('option', title); option.value = id; input.append(option); } else input.type = type; input.value = value ?? ''; }
         // The shim uses these classes as its initialized marker. Do not add
         // emby-input/select/checkbox before its constructor has run.
         host.append(row); return input;
     }
-    // Maintainerr RuleDto/RuleDbDto exports. Never import execution or connection settings.
-    function maintainerrDraft(input){
-        const unpack=value=>typeof value==='string'?JSON.parse(value):value;
-        const raw=unpack(input.JsonRules??input.jsonRules??input);
-        const groups=Array.isArray(raw)?raw.every(r=>Array.isArray(r.rules))?raw:[{name:input.name||'Imported rule',description:input.description,libraryId:input.libraryId,dataType:input.dataType,arrAction:input.arrAction,rules:raw}]:Array.isArray(raw.ruleGroups)?raw.ruleGroups:[raw];
-        if(!groups.length||groups.length>50)throw Error('Maintainerr: expected 1–50 rule groups.');
-        const maps={1:{0:'radarr.added',5:'radarr.monitored',6:'radarr.inCinemas',8:'radarr.fileAudioChannels',9:'radarr.fileQuality',10:'radarr.fileAdded',11:'radarr.runtime',12:'radarr.filePath',13:'radarr.originalLanguage',16:'radarr.imdbRating',19:'radarr.imdbVotes',20:'radarr.fileQualityCutoffMet',21:'radarr.fileQualityName',22:'radarr.fileAudioLanguages',25:'radarr.title',26:'radarr.id'},2:{0:'sonarr.added',3:'sonarr.qualityProfileId',4:'sonarr.firstAired',5:'sonarr.seasonCount',6:'sonarr.status',7:'sonarr.ended',8:'sonarr.monitored',10:'sonarr.unairedEpisodes',11:'sonarr.monitoredSeasons',19:'sonarr.rating',20:'sonarr.ratingVotes',25:'sonarr.qualityProfile',27:'sonarr.seriesType',31:'sonarr.missingEpisodes',33:'sonarr.title',34:'sonarr.id'},3:{1:'seerr.requestDate',4:'seerr.mediaAddedAt',5:'seerr.requestCount',6:'seerr.isRequested'},6:{0:'added',2:'jellyfin.premiereDate',11:'jellyfin.genres',14:'jellyfin.episodeCount',16:'jellyfin.lastEpisodeAdded',19:'jellyfin.collections',21:'jellyfin.playlists',22:'jellyfin.criticRating',23:'rating',24:'jellyfin.tags',27:'jellyfin.lastEpisodeAired',30:'jellyfin.playCount',46:'jellyfin.studios',47:'jellyfin.lastPlayedAt'}};
-        const actions=['greater','less','equals','not-equals','contains','before','after','in-last-days','in-next-days','not-contains','contains-partial','not-contains-partial','contains-all','not-contains-all','count-equals','count-not-equals','count-greater','count-less','exists','not-exists'];
-        const imported=[],importedFilters=[];
-        for(const [groupIndex,group]of groups.entries()){
-            if(group.arrAction!=null&&Number(group.arrAction)!==0)throw Error('Maintainerr: non-deletion actions need manual conversion. Nothing imported.');
-            if(group.dataType!=null&&!['movie','show'].includes(group.dataType))throw Error('Maintainerr: episode/season scopes need manual conversion. Nothing imported.');
-            const rows=unpack(group.rules??group.JsonRules??group.jsonRules);if(!Array.isArray(rows)||!rows.length||rows.length>50)throw Error('Maintainerr: each group needs 1–50 conditions.');
-            const nodes=[{id:'start',kind:'start',x:0,y:0,inputs:[]}],conditions=[],sections=[];let currentSection;
-            const join=(left,right,operator)=>{if(!left)return right;if(operator!==0&&operator!==1&&operator!=='0'&&operator!=='1')throw Error('Maintainerr: unsupported Boolean operator.');const id='g'+nodes.length;nodes.push({id,kind:Number(operator)===0?'and':'or',x:500+nodes.length*12,y:100+nodes.length*35,inputs:[left,right]});return id;};
-            for(const [index,saved]of rows.entries()){
-                const row=saved.ruleJson?{...unpack(saved.ruleJson),section:saved.section}:saved;
-                const fail=detail=>{throw Error('Maintainerr condition '+(index+1)+': '+detail+'. Nothing imported.');};
-                const resolve=pair=>{if(!Array.isArray(pair)||pair.length!==2)return fail('invalid metadata reference');const field=maps[pair[0]]?.[pair[1]];if(!field||!window.RemovalMetadataCatalog?.some(f=>f.id===field))return fail('unsupported metadata '+pair.join(':'));return field;};
-                if(row.username||row.arrDiskPath)fail('scoped user or disk rules need manual conversion');
-                const field=resolve(row.firstVal),definition=window.RemovalMetadataCatalog.find(f=>f.id===field),action=Number(row.action);let operator=actions[action],value=null,referenceField;
-                if(!Number.isInteger(action)||!operator)fail('unsupported comparison');
-                if(action<18){if(row.lastVal){referenceField=resolve(row.lastVal);const other=window.RemovalMetadataCatalog.find(f=>f.id===referenceField);if(definition.type!==other.type||definition.unit!==other.unit)fail('incompatible metadata types');}
-                    else{const custom=row.customVal;if(!custom||custom.value===undefined)fail('missing comparison value');value=custom.value;
-                        if(definition.type==='date'&&Number(custom.ruleTypeId)===0){value=Number(value)/86400;if(!Number.isFinite(value)||value<0)fail('invalid duration');if(action===5)operator='older-days';else if(![7,8].includes(action))fail('unsupported relative-date comparison');}
-                        else if(definition.type==='date'){if(Number(custom.ruleTypeId)!==1)fail('invalid date type');const date=new Date(String(value).includes('-')?value:Number(value)*1000);if(!Number.isFinite(date.getTime()))fail('invalid date');value=date.toISOString();}
-                        else if(definition.type==='boolean'){if(!['0','1','true','false'].includes(String(value)))fail('invalid Boolean');value=['1','true'].includes(String(value));}
-                        else if(definition.type==='number'||operator.startsWith('count-')){if(String(value).trim()===''||!Number.isFinite(Number(value)))fail('invalid number');value=Number(value);}
-                        else if(definition.type==='list'&&typeof value==='string'&&value.trim().startsWith('[')){value=JSON.parse(value);if(!Array.isArray(value)||value.some(v=>typeof v!=='string'))fail('invalid text list');}
-                    }
-                }
-                if(!definition.operators.includes(operator))fail('comparison unavailable for this metadata');
-                const condition={field,operator,value,...(referenceField?{referenceField}:{} )},id='c'+index;conditions.push(condition);nodes.push({id,kind:'condition',x:200,y:150+index*180,inputs:[],condition});
-                const section=row.section??0;if(currentSection!==section){if(sections.some(s=>s.id===section))fail('non-contiguous sections');sections.push({id:section,operator:row.operator,root:id});currentSection=section;}else{const previous=sections.at(-1);previous.root=join(previous.root,id,row.operator);}
-            }
-            let root;for(const section of sections)root=join(root,section.root,section.operator);
-            if(group.dataType){if(conditions.length>=50)throw Error('Maintainerr: too many conditions including media type.');const condition={field:'kind',operator:'equals',value:group.dataType==='show'?'series':'movie'};conditions.push(condition);nodes.push({id:'scope',kind:'condition',x:200,y:100,inputs:[],condition});root=join(root,'scope',0);}
-            nodes.push({id:'delete',kind:'delete',x:1000,y:100,inputs:[root,'start']});
-            const id=crypto.randomUUID(),name=String(group.name||input.name||'Imported rule').slice(0,100);imported.push({id,name,description:String(group.description||input.description||'').slice(0,1000),enabled:false,match:'all',conditions,circuit:{version:1,nodes,zoom:1,panX:0,panY:0},canvasX:540,canvasY:40+groupIndex*160});
-            const library=nativeLibraries.find(l=>l.id.replaceAll('-','').toLowerCase()===String(group.libraryId||'').replaceAll('-','').toLowerCase());
-            importedFilters.push({id:crypto.randomUUID(),name:name+' library',libraryId:library?.id||'',predicate:defaultPredicate(),outputs:[id],x:40,y:40+groupIndex*160});
-        }
-        return {rules:imported,filters:importedFilters,view:{zoom:1,panX:0,panY:0}};
-    }
     function render() {
+        refreshHandlers = false;
+        live.clear();previewContext=null;
         editors.forEach(e=>e.dispose());editors=[];
-        const cards = el('arRuleCards'); cards.replaceChildren();
+        const cards = el('arRuleCards');
+        if (overview?.viewport.isConnected) overviewScroll = [overview.viewport.scrollLeft, overview.viewport.scrollTop];
+        cards.replaceChildren();
         migrateFilters();
-        const choose=field(cards,'Select card','','',[['','Canvas overview'],...filters.map(f=>['filter:'+f.id,'Library filter · '+f.name]),...rules.map(r=>['rule:'+r.id,'Rule · '+r.name])]);choose.value=selected?selected.kind+':'+selected.id:'';
-        choose.onchange=()=>{const split=choose.value.indexOf(':');selected=split<0?null:{kind:choose.value.slice(0,split),id:choose.value.slice(split+1)};render();};
-        if(!selected){if(!rules.length&&!filters.length)cards.append(node('p','No cards. Create a library filter or rule.'));editors.push(window.RemovalRouting.mount(cards,filters,rules,(kind,id)=>{selected={kind,id};render();},sync,view));sync();return;}
-        const filter=selected.kind==='filter'?filters.find(f=>f.id===selected.id):null;
-        const list=filter?[filter.predicate]:rules.filter(r=>r.id===selected.id);
+        const host = node('section'); host.className = 'ar-wiring-overview'; host.dataset.ruleOverview = ''; host.append(node('h3', 'Canvas overview')); cards.append(host);
+        const reviewHost=node('details');reviewHost.className='dq-settings-card';reviewHost.append(node('summary','Matches awaiting review'));cards.append(reviewHost);
+        reviewHost.append(button('Load pending matches',()=>loadReviews(reviewHost,0)));
+        const filter=selected?.kind==='filter'?filters.find(f=>f.id===selected.id):null;
+        const list=filter?[filter.predicate]:rules.filter(r=>r.id===selected?.id);
         for (const rule of list) {
             const index=rules.indexOf(rule), metadata=filter||rule;
-            const card = node('fieldset'), legend = node('legend', 'Rule ' + (index + 1)); card.className = 'ar-rule'; card.append(legend);
-            legend.textContent=filter?'Library filter':'Rule';
+            const card = node('fieldset'), legend = node('legend'); card.className = 'ar-rule'; legend.tabIndex = -1; card.append(legend);
+            const title = node('span', metadata.name);
+            const type = node('span', filter ? 'Library input' : 'Rule'); type.className = 'dq-preview-badge';
+            legend.append(title, type);
             const header = node('div'); header.className = 'ar-grid'; card.append(header);
-            const type=field(header,'Type (fixed)','text',filter?'Library filter':'Rule');type.readOnly=true;
-            const name = field(header, 'Title', 'text', metadata.name); name.maxLength = 100; name.required = true; name.oninput = () => { metadata.name = name.value; sync(); };
-            const description=field(header,'Description','text',metadata.description||'');description.maxLength=1000;description.oninput=()=>{metadata.description=description.value;sync();};
+            const name = field(header, 'Title', 'text', metadata.name); name.maxLength = 100; name.required = true; name.oninput = () => { metadata.name = name.value; title.textContent = name.value; sync(true); };
+            const description=field(header,'Description (optional)','text',metadata.description||'');description.maxLength=1000;description.oninput=()=>{metadata.description=description.value;sync();};
             const connected=filter?[]:filters.filter(f=>f.outputs.includes(rule.id));
             const incoming=filter?[]:connected.length?connected:filters.filter(f=>f.id.startsWith('library-'));
             const libraryChoices=filter?nativeLibraries.map(l=>[l.id,l.name]):[...new Map(incoming.map(f=>[f.libraryId,[f.libraryId,f.name]])).values()];
-            const library = field(header,filter?'Filter items by library':connected.length?'Connected test libraries':'Default test libraries','',filter?.libraryId||incoming[0]?.libraryId||firstLibrary(),libraryChoices);
-            library.onchange=()=>{if(filter){filter.libraryId=library.value;sync();}else{testSource=incoming.find(f=>f.libraryId===library.value)||null;findMedia();}};
-            if(filter){const routes=node('fieldset');routes.append(node('legend','Output nodes · attached rules'));for(const target of rules){const checked=field(routes,target.name,'checkbox',filter.outputs.includes(target.id));checked.dataset.routeCheckbox=target.id;checked.onchange=()=>{filter.outputs=checked.checked?[...new Set([...filter.outputs,target.id])]:filter.outputs.filter(id=>id!==target.id);sync();};}card.append(routes);}
-            else {const enabled = field(card, 'Enable this rule', 'checkbox', rule.enabled);enabled.disabled=!connected.length;enabled.title=connected.length?'':'Attach a library filter before enabling this rule.'; enabled.onchange = () => { rule.enabled = enabled.checked; sync(); };}
+            if (filter?.libraryId && !libraryChoices.some(([id]) => id === filter.libraryId)) libraryChoices.unshift([filter.libraryId, 'Saved library unavailable']);
+            const testingFields = node('div'); testingFields.className = 'dq-test-fields';
+            const library = field(filter ? header : testingFields,filter?'Jellyfin library':'Test library','',filter?.libraryId||incoming[0]?.libraryId||firstLibrary(),libraryChoices);
+            library.onchange=()=>{testLibraryId=library.value;scope.value='';if(filter){filter.libraryId=library.value;sync(true);}else testSource=incoming.find(f=>f.libraryId===testLibraryId)||null;void findMedia();};
+            if(!filter) {const enabled = field(card, 'Enable rule', 'checkbox', rule.enabled);enabled.disabled=!connected.length; enabled.onchange = () => { rule.enabled = enabled.checked; sync(true); };
+                 if (!connected.length) card.append(node('p','Connect a library input to enable this rule.'));
+                 const settings = node('details'); settings.className = 'dq-rule-options'; settings.append(node('summary','Removal request settings')); card.append(settings);
+                 const selectedHandler=rule.handlerId??'default',available=handlers.map(h=>[h.id,h.name+(h.enabled?'':' (disabled)')]);
+                 if(!available.some(([id])=>id===selectedHandler))available.unshift([selectedHandler,selectedHandler==='default'&&!handlers.length?'Default handler':'Saved handler unavailable']);
+                 const handler=field(settings,'Request handler','',selectedHandler,available);handler.onchange=()=>{rule.handlerId=handler.value;sync(true);};
+                  const review=field(settings,'Review matches before creating requests','checkbox',rule.reviewBeforeSubmission);review.onchange=()=>{rule.reviewBeforeSubmission=review.checked;sync();};
+                  const expiry=field(settings,'Expire request after days without a match','number',rule.noMatchDays??30);
+                  expiry.min='1';expiry.max='365';expiry.step='1';expiry.required=true;expiry.onchange=()=>{if(expiry.reportValidity()){rule.noMatchDays=expiry.valueAsNumber;sync();}};
+                 const help = window.SuiteAdminUI?.help?.('Handler changes apply to new requests. Reviewing a match does not grant consent or approval to remove media.', 'About request handling and submission review');
+                 if (help) settings.querySelector('summary').append(help);
+            }
             cards.append(card);
-            let testSource=filter?null:incoming.find(f=>f.libraryId===library.value)||null;
-            const editor=window.RemovalCircuit.mount(card,rule,sync,{sources:incoming,allSources:filters,filterMode:!!filter,targets:rules,route:filter,onEditSource:source=>{selected={kind:'filter',id:source.id};render();},onRoute:(source,attached)=>{source.outputs=attached?[...new Set([...source.outputs,rule.id])]:source.outputs.filter(id=>id!==rule.id);render();},onSource:source=>{testSource=source;library.value=source.libraryId;media.replaceChildren();el('arStatus').textContent='Testing input path: '+source.name+'. Only items passing this filter can be selected.';findMedia();}});editors.push(editor);
-            const tests=node('div');tests.className='ar-test';card.append(tests);
-            const search=field(tests,'Find media in this library','search',''), media=field(tests,'Test media','','',[]);
+            let testLibraryId=library.value,testSource=filter?null:incoming.find(f=>f.libraryId===testLibraryId)||null;
+            function routeSource(source, attached) {
+                source.outputs = attached ? [...new Set([...source.outputs,rule.id])] : source.outputs.filter(id=>id!==rule.id);
+                render();
+            }
+            const connections = node('details');
+            connections.className = 'dq-rule-options'; connections.append(node('summary', filter ? 'Connected rules' : 'Library inputs'));
+            const routeChoices = filter ? rules : filters;
+            if (!routeChoices.length) connections.append(node('p',filter?'Add a rule to connect this input.':'Add a library input to run this rule.'));
+            for (const item of routeChoices) {
+                const toggle = field(connections,item.name,'checkbox',filter ? filter.outputs.includes(item.id) : item.outputs.includes(rule.id));
+                toggle.dataset.routeChoice = item.id;
+                toggle.onchange = () => edits.transaction(() => {
+                    if (filter) { filter.outputs = toggle.checked ? [...new Set([...filter.outputs,item.id])] : filter.outputs.filter(id=>id!==item.id); render(); }
+                    else routeSource(item,toggle.checked);
+                    const next = el('arRuleCards').querySelector(`[data-route-choice="${CSS.escape(item.id)}"]`);
+                    if (next) { next.closest('details').open = true; next.focus(); }
+                });
+            }
+            card.append(connections);
+             const editor=window.RemovalCircuit.mount(card,rule,()=>sync(true),{artworkPresets,collectionPresets,collections:nativeCollections,artworkFields,draftHistory:edits,autoArrange:!layoutInitialized.has(metadata.id),sources:incoming,allSources:filters,filterMode:!!filter,targets:rules,route:filter,validateImport: document => call('POST','/import-circuit',{document}),onEditSource:source=>edit('filter',source.id),onRoute:routeSource,onRouteChange:()=>sync(true),onSource:source=>{testSource=source;testLibraryId=source.libraryId;library.value=source.libraryId;scope.value='';media.replaceChildren();findMedia();}});editors.push(editor);layoutInitialized.add(metadata.id);
+             const report = window.RemovalCanvas.previewDetails();
+             function showReport(result) {
+                 if (!result) { report.set(null); return; }
+                 const { trace, conditions, evidence, presentationActions, yaml, ...summary } = result;
+                 const state = value => value === true ? 'True' : value === false ? 'False' : 'Unavailable';
+                 report.set(result, yaml, [
+                     ['summary', 'Result', summary],
+                     ['trace', 'Blocks and library inputs', trace, values => Object.entries(values).map(([id, value]) => {
+                         const block = rule.circuit.nodes.find(n => n.id === id);
+                         const source = id.startsWith('filter:') && filters.find(f => 'filter:' + f.id === id);
+                         return [id, block ? window.RemovalCanvas.nodeLabel(block) : source?.name || id, { id, value }, state(value)];
+                     })],
+                     ['conditions', 'Comparisons', conditions, values => values.map((value, index) => [index, value.field + ' · ' + value.operator, value, state(value.result)])],
+                     ['evidence', 'Metadata evidence', evidence],
+                     ['presentation', 'Artwork and collection actions', presentationActions]
+                 ]);
+             }
+             const tests = node('section'); tests.className = 'dq-preview-panel';
+             const badge = node('span', 'Read-only'); badge.className = 'dq-preview-badge';
+             tests.append(node('h3', filter ? 'Test library input' : 'Test rule'), badge);
+             const testHelp = window.SuiteAdminUI?.help?.('Choose sample media to see which blocks match. The test only reads evidence. Run now is separate and can apply saved actions.', 'How rule testing works');
+             if (testHelp) tests.append(testHelp);
+             tests.append(testingFields);
+             card.insertBefore(tests, card.querySelector('.ar-circuit'));
+            const scopeChoices=[['','Entire test library'],...nativeCollections.map(c=>['collection:'+c.id,c.name])];
+            const testState=testSessions.get(metadata.id)||{scope:'',search:'',itemId:'',libraryId:library.value};testSessions.set(metadata.id,testState);if(!filter&&libraryChoices.some(([id])=>id===testState.libraryId)){testLibraryId=testState.libraryId;library.value=testLibraryId;testSource=incoming.find(f=>f.libraryId===testLibraryId)||null;}
+            const scope=field(testingFields,'Limit to collection (optional)','','',scopeChoices);if(scopeChoices.some(([id])=>id===testState.scope))scope.value=testState.scope;
+            const search=field(testingFields,'Find media','search',testState.search), media=field(testingFields,'Media to test','','',[]),note=node('p','');note.className='dq-page-status';note.setAttribute('role','status');
+            scope.onchange=()=>void findMedia();
             let searchEpoch=0;
-            async function findMedia(){const current=++searchEpoch;testButton.disabled=true;try{const response=testSource?await call('POST','/media/testable',{filter:testSource,search:search.value}):await call('GET','/media?libraryId='+encodeURIComponent(library.value)+'&search='+encodeURIComponent(search.value));if(current!==searchEpoch||!media.isConnected)return;const found=testSource?response.items:response;media.replaceChildren();for(const item of found){const option=node('option',item.title+(item.year?' ('+item.year+')':''));option.value=item.id;media.append(option);}testButton.disabled=!found.length||(!filter&&!testSource);if(!found.length)el('arStatus').textContent='No media currently passes this input path. Refine the search or check unavailable evidence.';}catch(e){fail(e);}}
-            const testButton=button('Test draft circuit',async()=>{try{if(!filter&&!testSource)return;const result=await call('POST','/test',{rule,itemId:media.value,libraryId:testSource?.libraryId||library.value,filters:filter?undefined:testSource?[testSource]:incoming});if(!media.isConnected)return;editor.trace(result.trace);el('arStatus').textContent=result.title+': '+(Object.values(result.trace).some(v=>v===null)?'Unknown evidence — blocked':result.matches?(filter?'True — passes filter':'True — would request removal'):'False — no request')+'. Test only; no changes made.';}catch(e){fail(e);}});testButton.disabled=true;tests.append(testButton);
+            async function findMedia() {
+                const current=++searchEpoch;
+                live.clear();testButton.disabled=media.disabled=true;testState.scope=scope.value;testState.search=search.value;media.replaceChildren();
+                if (!nativeLibraries.some(item=>item.id===testLibraryId)) { note.textContent='Choose an available library to test.'; return; }
+                note.textContent='Finding media…';
+                const collectionId=scope.value.startsWith('collection:')?scope.value.slice(11):null;
+                try {
+                    const response=testSource?await call('POST','/media/testable',{filter:testSource,search:search.value,collectionId}):await call('GET','/media?libraryId='+encodeURIComponent(testLibraryId)+'&search='+encodeURIComponent(search.value)+(collectionId?'&collectionId='+encodeURIComponent(collectionId):''));
+                    if(current!==searchEpoch||!media.isConnected)return;
+                    const found=testSource?response.items:response;
+                    for(const item of found){const option=node('option',item.title+(item.year?' ('+item.year+')':''));option.value=item.id;media.append(option);}
+                    if(found.some(item=>item.id===testState.itemId))media.value=testState.itemId;
+                    testState.itemId=media.value;media.disabled=!found.length;testButton.disabled=!found.length||(!filter&&!testSource);
+                    note.textContent=!found.length?'No media found. Change the search or library input.':testButton.disabled?'Connect a library input to test this rule.':'';
+                    if (!testButton.disabled) schedule();
+                } catch (error) {
+                    if(current===searchEpoch&&media.isConnected&&error?.name!=='AbortError')note.textContent='Could not load test media. Choose another library or change the search.';
+                }
+            }
+             let traceCleared = false;
+             function schedule(force=false){testState.libraryId=testLibraryId;if(force)traceCleared=false;if(traceCleared||!media.isConnected||!media.value||testButton.disabled)return;try{window.RemovalCircuit.check(rule.circuit);}catch{live.clear();note.textContent='Connect the required block inputs to test.';return;}const payload={rule,itemId:media.value,libraryId:testSource?.libraryId||testLibraryId,filters:filter?undefined:testSource?[testSource]:incoming},semantic=r=>({match:r.match,enabled:r.enabled,conditions:r.conditions,circuit:r.circuit?window.RemovalCanvas.previewGraph(r.circuit):null});live.schedule(payload,force,JSON.stringify({rule:semantic(rule),item:media.value,library:payload.libraryId,filters:payload.filters?.map(f=>({libraryId:f.libraryId,predicate:semantic(f.predicate)}))}));}
+             const testButton = button('Test draft circuit', () => schedule(true)); testButton.disabled = true; testButton.classList.add('button-submit');
+             tests.append(testButton, note);
+             const testLegend = window.RemovalCanvas.testLegend(tests, () => { traceCleared = true; live.clear(); note.textContent = 'Trace cleared.'; testButton.focus(); });
+             tests.append(report.panel);
+             previewContext = { editor, showReport, note, media, schedule, legend: testLegend };
+             media.onchange = () => { testState.itemId = media.value; traceCleared = false; schedule(); };
+              if (!filter) {
+                   const runSection = node('section'), runStatus = node('span'); runSection.className = 'dq-run-panel'; card.append(runSection);
+                   runStatus.setAttribute('role','status'); runStatus.dataset.runStatus = '';
+                   function showRunStatus(text) { runStatus.textContent = text; }
+                   const runNow = button('Run now', async () => {
+                       if (mutationBusy || revision === null) return;
+                       if (draftState() !== savedDraft) { showRunStatus('Save draft changes before running a rule.'); return; }
+                      mutationBusy = true; runNow.disabled = true;
+                      try {
+                          if (!await window.DeletionRequestsUI?.confirm('Run this saved rule across its connected libraries? Wired blocks can change artwork or collections and submit requests.')) return;
+                          const result = await call('POST', '/' + encodeURIComponent(rule.id) + '/run', { revision, confirmSubmission: true });
+                           showRunStatus(`Run finished: ${result.scanned} evaluated, ${result.matched} matched, ${result.submitted} submitted.`
+                              + (result.awaitingReview ? ` ${result.awaitingReview} awaiting submission review.` : '')
+                              + (result.presentationQueued ? ` ${result.presentationQueued} presentation updates queued.` : '')
+                               + (result.presentationBlocked ? ` ${result.presentationBlocked} presentation updates unavailable.` : ''));
+                       } catch (error) { if (active && error?.name !== 'AbortError') showRunStatus(window.DeletionRequestsUI?.failure?.(error) || 'Could not confirm the run. Check requests before retrying.'); }
+                      finally { mutationBusy = false; if (active && runNow.isConnected) runNow.disabled = false; }
+                  });
+                   runNow.disabled = !rule.enabled || !enabledConfiguration || !savedNames.has(rule.id);
+                   runSection.append(runNow, runStatus);
+                   if (runNow.disabled) runStatus.textContent = 'Enable and save the rule and scheduled rules to run it.';
+              }
             search.addEventListener('input',()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{if(search.isConnected)void findMedia();},250);});
-            let searchTimer;void findMedia();
-            card.append(button('Remove card', () => {if(!confirm('Remove this card and its connections?'))return;if(filter)filters=filters.filter(f=>f.id!==filter.id);else{rules.splice(index,1);for(const f of filters)f.outputs=f.outputs.filter(id=>id!==rule.id);}selected=null;render();}));
+            let searchTimer;editors.push({dispose(){clearTimeout(searchTimer);searchEpoch++;}});void findMedia();
+             const manage = node('details'); manage.append(node('summary','Manage '+(filter?'library input':'rule')));
+             window.RemovalCanvas.jsonExchange(manage, {
+                 title: filter ? 'Export this library input' : 'Export this rule',
+                 exports: [[filter ? 'Export library input and connected rules' : 'Export rule', 'deletion-requests-rule.json', () =>
+                     ruleDocument(filter ? rules.filter(r => filter.outputs.includes(r.id)) : [rule],
+                         filter ? [filter] : connected.map(input => ({ ...input, outputs: [rule.id] })))]],
+                 guide: [filter ? 'Library input guide' : 'Automatic rule guide', () => window.RemovalCanvas.ruleGuide(filter ? 'Library input' : 'Automatic rule')]
+             });
+            manage.append(button(filter?'Remove library input':'Remove rule', () => {if(!active)return;if(filter)filters=filters.filter(f=>f.id!==filter.id);else{rules.splice(index,1);for(const f of filters)f.outputs=f.outputs.filter(id=>id!==rule.id);}selected=null;render();}));
+            card.append(manage);
         }
-        sync();
+        sync(true);
     }
-    function sync() { const filter=selected?.kind==='filter'?filters?.find(f=>f.id===selected.id):null;if(filter)for(const box of page.querySelectorAll('[data-route-checkbox]'))box.checked=filter.outputs.includes(box.dataset.routeCheckbox);el('arRules').value = JSON.stringify({rules,filters,view}, null, 2); }
-    async function call(method, suffix = '', body) { const generation = epoch;if(method==='PUT'&&body?.configuration)body.configuration.view=view; const response = await ApiClient.ajax({ url: ApiClient.getUrl('AutomaticDeletionRequests/admin' + suffix), type: method, dataType: 'json', contentType: 'application/json', data: body ? JSON.stringify(body) : undefined }).catch(error=>{if(active&&generation===epoch)window.SuiteAdminUI?.reportError?.(page,error);throw error;}); if (!active || generation !== epoch) throw new DOMException('View closed', 'AbortError');const result=normalize(response);if(method==='GET'&&!suffix){view=result.configuration.view||{zoom:1,panX:0,panY:0};nativeLibraries=result.libraries||[];if(result.metadata)window.RemovalMetadataCatalog=result.metadata;if(result.metadataUsers)window.RemovalMetadataUsers=result.metadataUsers;}return result; }
-    const fail = error => { if (active && error?.name !== 'AbortError') el('arStatus').textContent = 'Operation unavailable. Review your administrator session, revision and rule values.'; };
-    async function load() { const generation = epoch, form = el('arForm'); form.inert = true; form.setAttribute('aria-busy', 'true'); try { const result = await call('GET'), c = result.configuration; revision = c.revision; legacyLibrary=c.libraryId?.replaceAll('-','')==='0'.repeat(32)?'':c.libraryId; el('arHours').value = c.intervalHours; el('arEnabled').checked = c.enabled; rules = c.rules;filters=c.filters??null;selected=null; savedNames = new Map(rules.map(r => [r.id, r.name])); render(); el('arStatus').textContent = result.queueAvailable ? result.status : 'Deletion Queue is missing. Request creation is unavailable.'; form.inert = false; } finally { if (active && generation === epoch) form.setAttribute('aria-busy', 'false'); } }
+    function showDraft() { const status = page.querySelector('[data-rule-draft]'); if (status) status.textContent = savedDraft && draftState() !== savedDraft ? 'Unsaved changes' : ''; }
+    function sync(updateOverview = false) {
+        if (updateOverview) { paintOverview(); workspace.dispatchEvent(new Event('dq-rule-routing-changed')); }
+        const editor = el('arRules'), next = JSON.stringify(ruleDocument(rules, filters), null, 2);
+        if (editor.value === generatedJson) {
+            editor.value = generatedJson = next; editor.dispatchEvent(new Event('suite-code-update'));
+        }
+        edits.record(); showDraft(); previewContext?.schedule();
+    }
+    async function call(method, suffix = '', body) { const generation = epoch;if(!active||(ApiClient.accessToken?.()??null)!==session){hide();throw new DOMException('Session changed','AbortError');}if(method==='PUT'&&body?.configuration)body.configuration.view=view;
+        const endpoint=suffix.startsWith('/submission-reviews')?'DeletionQueue/admin/rule-reviews'+suffix.slice('/submission-reviews'.length):'DeletionQueue/admin/rules'+suffix;
+        const response = await ApiClient.ajax({ url: ApiClient.getUrl(endpoint), type: method, dataType: 'json', contentType: 'application/json', data: body ? JSON.stringify(body) : undefined }).catch(error=>{if(active&&generation===epoch)window.SuiteAdminUI?.reportError?.(page,error);throw error;}); if (!active || generation !== epoch || (ApiClient.accessToken?.()??null)!==session) {if(active&&(ApiClient.accessToken?.()??null)!==session)hide();throw new DOMException('View closed', 'AbortError');}const result=normalize(response);if(method==='GET'&&!suffix){view=result.configuration.view||{zoom:1,panX:0,panY:0};nativeLibraries=result.libraries||[];nativeCollections=result.collections||[];handlers=result.handlers||[];entryPoints=result.entryPoints||[];artworkPresets=result.artworkPresets||[];collectionPresets=result.collectionPresets||[];artworkFields=result.artworkFields||[];if(result.metadata)window.RemovalMetadataCatalog=result.metadata;if(result.metadataUsers)window.RemovalMetadataUsers=result.metadataUsers;}return result; }
+    async function loadReviews(host,skip){
+        if(!active||!host.isConnected||host.dataset.loading)return;host.dataset.loading='true';
+        try{const rows=await call('GET','/submission-reviews?skip='+skip+'&take=20');if(!host.isConnected)return;
+            host.querySelector('[data-reviews]')?.remove();const list=node('div');list.dataset.reviews='true';host.append(list);
+            if(!rows.length)list.append(node('p','No pending submission reviews on this page.'));
+            for(const review of rows){const row=node('section');row.append(node('h4',review.title),node('p',(savedNames.get(review.ruleId)||review.ruleId)+' · Handler: '+(handlers.find(h=>h.id===review.handlerId)?.name||review.handlerId)));list.append(row);
+                for(const [submit,label]of [[true,'Create request'],[false,'Decline submission']])row.append(button(label,async()=>{
+                    if(!active||!row.isConnected||mutationBusy)return;
+                    mutationBusy=true;for(const b of row.querySelectorAll('button'))b.disabled=true;
+                    try{if(!await window.DeletionRequestsUI?.confirm(submit?'Create this removal request after fresh rule and target verification? This is not permission to remove media.':'Decline this submission? Future rule runs cannot reopen this declined target.'))return;await call('POST','/submission-reviews/'+encodeURIComponent(review.id),{commandId:newId(),revision:review.revision,snapshot:review.snapshot,submit});row.replaceChildren(node('p',submit?'Request created. Its handler and execution safeguards still apply.':'Submission declined. The decision is retained.'));}
+                    catch(e){fail(e);}finally{mutationBusy=false;if(active&&row.isConnected)for(const b of row.querySelectorAll('button'))b.disabled=false;}
+                }));
+            }
+            if(skip)list.append(button('Previous reviews',()=>loadReviews(host,Math.max(0,skip-20))));if(rows.length===20)list.append(button('Next reviews',()=>loadReviews(host,skip+20)));
+        }catch(e){fail(e);}finally{delete host.dataset.loading;}
+    }
+    const fail = error => { if (active && error?.name !== 'AbortError') el('arStatus').textContent = window.DeletionRequestsUI?.failure?.(error) || 'Could not confirm the result. Check the saved rules before retrying.'; };
+    function load() {if(!active||loadPromise)return loadPromise;const generation=epoch,form=el('arForm'),retry=el('arRetry');form.inert=true;form.setAttribute('aria-busy','true');if(retry)retry.hidden=true;loadPromise=(async()=>{try{const result=await call('GET'),c=result.configuration;edits.clear();layoutInitialized.clear();revision=c.revision;enabledConfiguration=c.enabled;legacyLibrary=c.libraryId?.replaceAll('-','')==='0'.repeat(32)?'':c.libraryId;el('arHours').value=c.intervalHours;el('arEnabled').checked=c.enabled;rules=c.rules;filters=c.filters??null;if(selected&&!(selected.kind==='filter'?filters:rules)?.some(item=>item.id===selected.id))selected=null;savedNames=new Map(rules.map(r=>[r.id,r.name]));render();savedDraft=draftState();savedActive=activeRules();showDraft();edits.reset();el('arStatus').textContent=result.legacyRuntimeLoaded?'Disable the standalone automation plugin and restart Jellyfin.':result.queueAvailable?'':'Removal requests cannot be created right now. Check Diagnostics.';form.inert=false;}catch(error){if(active&&generation===epoch&&retry)retry.hidden=false;throw error;}finally{loadPromise=null;if(active&&generation===epoch)form.setAttribute('aria-busy','false');else if(active)void load().catch(fail);}})();return loadPromise;}
+    el('arRetry')?.addEventListener('click',()=>void load().catch(fail));
     for(const section of page.querySelectorAll('[data-arr-source]')){
         const source=section.dataset.arrSource,prefix=source==='sonarr'?'arSonarr':'arRadarr',url=el(prefix+'Url'),key=el(prefix+'Key'),status=section.querySelector('[data-arr-status]');let savedRevision=null,busy=false;
         const paint=result=>{savedRevision=result.revision;url.value=result.url;key.value='';key.placeholder=result.keyConfigured?'Saved key (leave blank to keep)':'';status.textContent=result.keyConfigured?'Configured':'Not configured';};
@@ -122,38 +300,93 @@
         page.addEventListener('viewhide',()=>{key.value='';url.value='';savedRevision=null;status.textContent='';});
     }
     const dialog=el('arNewCard');
-    el('arAddRule').onclick=()=>dialog.showModal();
+    const starterRuleName = 'Review older media';
+    el('arAddRule').onclick=()=>{
+        el('arNewType').value = 'rule';
+        el('arNewTitle').value = starterRuleName;
+        dialog.showModal();
+        el('arNewTitle').select();
+    };
+    el('arNewType').onchange=() => {
+        const name = el('arNewTitle');
+        if (!name.value || name.value === starterRuleName) name.value = el('arNewType').value === 'rule' ? starterRuleName : '';
+    };
     el('arNewCancel').onclick=()=>dialog.close();
     el('arNewCreate').onclick=()=>{
         const title=el('arNewTitle');if(!title.reportValidity())return;
-        const type=el('arNewType').value;const card={id:crypto.randomUUID(),name:title.value.trim(),description:el('arNewDescription').value};if(!card.name)return;
+        const type=el('arNewType').value;const card={id:newId(),name:title.value.trim(),description:el('arNewDescription').value};if(!card.name)return;
         if(type==='filter'){if(filters.length>=50)return;filters.push({...card,libraryId:firstLibrary(),predicate:defaultPredicate(),outputs:[],x:40,y:40+filters.length*160});}
-        else{if(rules.length>=50)return;rules.push({...card,enabled:false,match:'all',conditions:[{field:'added',operator:'older-days',value:30}],canvasX:540,canvasY:40+rules.length*160});}
+        else{if(rules.length>=50)return;rules.push({...card,enabled:false,reviewBeforeSubmission:true,handlerId:handlers.find(h=>h.id==='default'&&h.enabled)?.id||handlers.find(h=>h.enabled)?.id||'default',match:'all',conditions:[{field:'added',operator:'older-days',value:90}],canvasX:540,canvasY:40+rules.length*160});}
         selected={kind:type,id:card.id};dialog.close();title.value='';el('arNewDescription').value='';render();
     };
-    el('arImport').addEventListener('click', () => { try {
-        if(el('arRules').value.length>2000000)throw Error('JSON exceeds 2 MB.');
-        let draft=JSON.parse(el('arRules').value);const isMaintainerr=!!(draft?.JsonRules||draft?.jsonRules||draft?.ruleGroups||Array.isArray(draft?.rules)&&draft.rules.some(r=>r.firstVal||r.ruleJson)||Array.isArray(draft)&&draft.some(r=>r.firstVal||r.ruleJson||r.rules?.some(c=>c.firstVal||c.ruleJson)));if(isMaintainerr)draft=maintainerrDraft(draft);
-        const imported=Array.isArray(draft)?draft:draft.rules;
-        const validRule=r=>r&&typeof r.id==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(r.id)&&typeof r.name==='string'&&r.name.length>0&&r.name.length<=100&&Array.isArray(r.conditions)&&r.conditions.length>=1&&r.conditions.length<=50&&r.conditions.every(c=>c&&(fields[c.field]||window.RemovalMetadataCatalog?.some(f=>f.id===c.field))&&operators(c.field).includes(c.operator));
-        if(!Array.isArray(imported)||imported.length>50||!imported.every(validRule)||new Set(imported.map(r=>r.id)).size!==imported.length)throw Error();
-        const importedFilters=Array.isArray(draft)?null:draft.filters??null;
-        if(importedFilters!==null&&(!Array.isArray(importedFilters)||importedFilters.length>50||importedFilters.some(f=>!f||typeof f.id!=='string'||!Array.isArray(f.outputs)||f.outputs.some(id=>!imported.some(r=>r.id===id))||!validRule(f.predicate))))throw Error();
-        for(const r of [...imported,...(importedFilters||[]).map(f=>f.predicate)])if(r.circuit)window.RemovalCircuit.check(r.circuit);
-        const importedView=draft.view||{zoom:1,panX:0,panY:0};
-        if(![importedView.zoom,importedView.panX,importedView.panY].every(Number.isFinite)||importedView.zoom<.25||importedView.zoom>2||Math.abs(importedView.panX)>10000||Math.abs(importedView.panY)>10000)throw Error();
-        rules=imported;filters=importedFilters;view=importedView;selected=null;render();el('arStatus').textContent=isMaintainerr?'Maintainerr imported as disabled drafts. Select each library and review before enabling.':'Draft imported. Review before saving.';
-    }catch(error){el('arStatus').textContent=error.message?.startsWith('Maintainerr')?error.message:'Invalid canvas JSON. Nothing imported.';} });
-    el('arExport').onclick=()=>{sync();const url=URL.createObjectURL(new Blob([el('arRules').value],{type:'application/json'}));const a=node('a');a.href=url;a.download='removal-automation-canvas.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
-    el('arForm').addEventListener('submit', async event => { event.preventDefault(); if (revision === null) return; try { const enabled = el('arEnabled').checked; if (enabled && filters.some(f=>!f.libraryId)) { el('arStatus').textContent = 'Choose a library for each filter.'; return; } if (enabled && !confirm('Enable creation of removal requests for matching items? Every request still requires Deletion Queue safety gates.')) return; await call('PUT', '', { confirmAutomation: enabled, configuration: { revision, enabled, intervalHours: Number(el('arHours').value), rules,filters } }); await load(); } catch (error) { fail(error); } });
-    el('arPreview').addEventListener('click', async () => { try {
-        const result = await call('POST', '/preview'), matches = result.matches || [], host = el('arResult'); host.replaceChildren();
-        host.append(node('h2', matches.length ? matches.length + ' saved-rule matches' : 'No matches this time.'), node('p', 'Preview only. No requests, votes or deletions were created. Save draft changes before previewing them.'));
-        const grid = node('div'); grid.className = 'ar-match-grid'; host.append(grid);
-        for (const match of matches.slice(0, 200)) { const card = node('article'); card.className = 'ar-match-card'; card.append(node('h3', match.title), node('p', savedNames.get(match.ruleId) || 'Saved rule'), node('p', match.alreadySubmitted ? 'Already submitted · no duplicate request' : 'Would request removal · all safety gates still apply')); grid.append(card); }
-        if (matches.length > 200) host.append(node('p', 'Showing the first 200 matches. Narrow your saved rules for a smaller preview.'));
-    } catch (error) { fail(error); } });
-    page.addEventListener('viewhide', () => { active = false; epoch++; revision = null;dialog.close();el('arNewTitle').value='';el('arNewDescription').value=''; editors.forEach(e=>e.dispose());editors=[];rules = [];filters=null;selected=null; savedNames.clear(); el('arRules').value = ''; el('arResult').textContent = ''; el('arRuleCards').replaceChildren(); });
-    page.addEventListener('viewshow', () => { if (!active) { active = true; load().catch(fail); } }); load().catch(fail);
+    function ruleDocument(rules, filters) { return { version: 1, format: 'deletion-requests-rules', rules, filters, view }; }
+    async function importRules(document, current, replace = false) {
+        const baseRevision = revision;
+        const value = JSON.parse(document), candidates = Array.isArray(value) ? value : value?.rules;
+        if (!Array.isArray(candidates) || candidates.some(rule => !Array.isArray(rule?.conditions)))
+            throw Object.assign(new Error(), { importMessage: 'Invalid native rule JSON. Nothing imported.' });
+        const imported = await call('POST', '/import', { document });
+        if (!current() || baseRevision !== revision) return;
+        const ruleIds = new Map(imported.rules.map(rule => [rule.id, replace ? rule.id : newId()]));
+        const incoming = imported.rules.map(rule => ({ ...rule, id:ruleIds.get(rule.id), enabled:false }));
+        const inputs = (imported.filters || []).map(input => ({ ...input, id:replace ? input.id : newId(), outputs:input.outputs.map(id=>ruleIds.get(id)) }));
+        if (imported.filters == null) {
+            // Legacy documents can carry a library on each rule. Never guess
+            // a library on another server for a rule without that reference.
+            for (const rule of incoming.filter(rule => rule.libraryId)) {
+                let input = inputs.find(input => input.libraryId === rule.libraryId);
+                if (!input) { input = { id: newId(), name: 'Imported library input', libraryId: rule.libraryId, predicate: defaultPredicate(), outputs: [] }; inputs.push(input); }
+                input.outputs.push(rule.id);
+            }
+        }
+        if ((!replace ? rules.length : 0) + incoming.length > 50 ||
+            (!replace ? filters.length : 0) + inputs.length > 50)
+            throw Object.assign(new Error(), { importMessage: 'The draft would exceed 50 rules or 50 library inputs. Nothing imported.' });
+        if (replace) {
+            if (!await window.DeletionRequestsUI?.confirm('Replace the current draft with this import and turn off scheduled rules? Saved rules change only after Save.') || !current() || baseRevision !== revision) return 'Import cancelled.';
+            el('arEnabled').checked = false;
+            view = imported.view || {zoom:1,panX:0,panY:0};
+        }
+        rules = replace ? incoming : [...rules, ...incoming];
+        filters = replace ? inputs : [...filters, ...inputs];
+        selected = incoming.length ? {kind:'rule',id:incoming[0].id} : inputs.length ? {kind:'filter',id:inputs[0].id} : null;
+        generatedJson = el('arRules').value;
+        render();
+        return 'Imported as disabled drafts. Review the library inputs and handler before saving.';
+    }
+    const resetExchange = window.RemovalCanvas.jsonExchange(page.querySelector('[data-rule-exchange]'), {
+        title:'Import / export rules', label:'Rules and library inputs (JSON)', inputId:'arRules',
+        valid:()=>active && revision !== null && !mutationBusy && (ApiClient.accessToken?.() ?? null) === session,
+        guide:['Automatic rules guide',()=>window.RemovalCanvas.ruleGuide('Automatic rules')],
+        exports:[['Export all rules and library inputs','deletion-requests-rules.json',()=>ruleDocument(rules,filters)]],
+        imports:[['Add disabled drafts',importRules],['Replace draft', (document,current)=>importRules(document,current,true)]]
+    });
+    el('arForm').addEventListener('submit', async event => {
+        event.preventDefault();
+        if (revision === null || mutationBusy) return;
+        const generation = epoch;
+        mutationBusy = true;
+        try {
+            const enabled = el('arEnabled').checked;
+            if (enabled && filters.some(input => !input.libraryId)) { el('arStatus').textContent = 'Choose a library for each input.'; return; }
+            if (enabled && (!enabledConfiguration || savedActive !== activeRules()) &&
+                !await window.DeletionRequestsUI?.confirm('Apply changes to scheduled rules? Matching items can change artwork or collections and create removal requests.')) return;
+            if (!active || generation !== epoch) return;
+            await call('PUT', '', { confirmAutomation: enabled, configuration: { revision, enabled, intervalHours: Number(el('arHours').value), rules, filters } });
+            await load();
+        } catch (error) { fail(error); }
+        finally { mutationBusy = false; }
+    });
+    function hide(){
+        active=false;epoch++;live.clear();previewContext=null;testSessions.clear();edits.clear();layoutInitialized.clear();revision=null;dialog.close();el('arNewTitle').value='';el('arNewDescription').value='';editors.forEach(e=>e.dispose());editors=[];rules=[];filters=null;selected=null;savedNames.clear();savedDraft='';
+        overview?.dispose(); overview=null;
+        generatedJson='';resetExchange();el('arRuleCards').replaceChildren();
+    }
+    page.addEventListener('viewhide',hide);
+    page.addEventListener('dq-rules-hide',hide);
+    workspace.addEventListener('dq-section',event=>{if(event.detail.section==='rules'){if(refreshHandlers)render();else previewContext?.schedule();}else live.clear();});
+    page.addEventListener('dq-rules-show', () => { if (!active) { active = true;session=ApiClient.accessToken?.()??null;void load()?.catch(fail); } });
+    page.addEventListener('viewshow', () => { if (!active) { active = true;session=ApiClient.accessToken?.()??null;void load()?.catch(fail); } }); load().catch(fail);
     page.addEventListener('viewhide',()=>{window.RemovalMetadataUsers=[];window.RemovalMetadataCatalog=undefined;el('arConnections').open=false;});
+    page.addEventListener('dq-rules-hide',()=>{window.RemovalMetadataUsers=[];window.RemovalMetadataCatalog=undefined;el('arConnections').open=false;});
 })();

@@ -46,12 +46,17 @@ public static class HubIntegration
                 state.Hub.NotificationMode == NotificationMode.Auto && !hubAvailable) continue;
             var evt = new IntegrationEvent { Kind = "notification", NoticeId = notice.Id, CreatedAt = now, NextAttemptAt = now };
             var p = QueueRules.Find(state, notice.ProposalId);
+            var requestLink = "#/home?deletionQueueProposal=" + p.Id.ToString("D");
+            var progress = UserProgress.For(state, p);
+            var summary = notice.Text == "Removal request updated." ? progress.Label : notice.Text;
+            var mediaLink = p.Target.JellyfinItemId != Guid.Empty && p.FilesDeletedAt is null
+                ? "#/details?id=" + p.Target.JellyfinItemId.ToString("N") : requestLink;
             evt.PayloadJson = JsonSerializer.Serialize(new { schemaVersion = 1, eventId = evt.EventId, source = "deletion-queue",
                 type = p.Status == ProposalStatus.FilesDeleted ? "proposal.seerr_removal" : ProposalType(p, !revisions.ContainsKey(p.Id)), severity = "info", title = p.Target.Title[..Math.Min(200, p.Target.Title.Length)],
-                body = notice.Text, link = p.Target.JellyfinItemId != Guid.Empty ? "#/details?id=" + p.Target.JellyfinItemId.ToString("N") : "#/home?deletionQueueProposal=" + p.Id.ToString("D"), audience = new[] { notice.UserId },
-                actions = new[] { new { label = "Review request", link = "#/home?deletionQueueProposal=" + p.Id.ToString("D"), size = "compact" } },
+                body = summary, link = mediaLink, audience = new[] { notice.UserId },
+                actions = new[] { new { label = "Review request", link = requestLink, size = "compact" } },
                 adminOnly = false, dedupeKey = "deletionqueue:proposal:" + notice.ProposalId.ToString("D"), occurredAt = now,
-                correlationId = p.Id, metadata = new { proposalId = p.Id } });
+                correlationId = p.Id, metadata = new { proposalId = p.Id, imageItemId = p.Target.JellyfinItemId.ToString("D") } });
             Add(state, evt); SetDelivery(state, notice.Id, "pending");
         }
         if (!state.Hub.HubIntegrationEnabled) return;
@@ -61,14 +66,14 @@ public static class HubIntegration
                 var snapshot=QueueRules.AdministratorSnapshot(state,p);
                 if(p.LastApprovalNoticeSnapshot!=snapshot){
                     var approval=new IntegrationEvent{Kind="notification",CreatedAt=now,NextAttemptAt=now};
-                    approval.PayloadJson=JsonSerializer.Serialize(new{schemaVersion=1,eventId=approval.EventId,source="deletion-queue",type="proposal.approval_required",severity="warning",title="Removal approval requested",body="A removal request has passed eligibility checks and needs administrator approval.",audience=Array.Empty<Guid>(),adminOnly=true,occurredAt=now,
-                        link="#/home?deletionQueueApprovals=1",actions=new[]{new{label="Review approvals",link="#/home?deletionQueueApprovals=1",size="normal"}},dedupeKey=$"deletionqueue:approval:{p.Id:D}",metadata=new{proposalId=p.Id}});
+                    approval.PayloadJson=JsonSerializer.Serialize(new{schemaVersion=1,eventId=approval.EventId,source="deletion-queue",type="proposal.approval_required",severity="warning",title=p.Target.Title[..Math.Min(200,p.Target.Title.Length)],body="Removal needs administrator approval.",audience=Array.Empty<Guid>(),adminOnly=true,occurredAt=now,
+                        link="#/home?deletionQueueApprovals=1",actions=new[]{new{label="Review approvals",link="#/home?deletionQueueApprovals=1",size="normal"}},dedupeKey=$"deletionqueue:approval:{p.Id:D}",metadata=new{proposalId=p.Id,imageItemId=p.Target.JellyfinItemId.ToString("D")}});
                     Add(state,approval);p.LastApprovalNoticeSnapshot=snapshot;
                 }
             }
             else if(p.LastApprovalNoticeSnapshot is not null&&state.Hub.NotificationMode is NotificationMode.Auto or NotificationMode.Hub){
                 var resolved=new IntegrationEvent{Kind="notification",CreatedAt=now,NextAttemptAt=now};
-                resolved.PayloadJson=JsonSerializer.Serialize(new{schemaVersion=1,eventId=resolved.EventId,source="deletion-queue",type="proposal.approval_required",severity="info",title="Removal approval updated",body="This request is no longer awaiting administrator approval. Open the queue for its current state.",audience=Array.Empty<Guid>(),adminOnly=true,occurredAt=now,link=$"#/home?deletionQueueProposal={p.Id:D}",actions=new[]{new{label="Review approvals",link="#/home?deletionQueueApprovals=1",size="normal"}},dedupeKey=$"deletionqueue:approval:{p.Id:D}",metadata=new{proposalId=p.Id}});
+                resolved.PayloadJson=JsonSerializer.Serialize(new{schemaVersion=1,eventId=resolved.EventId,source="deletion-queue",type="proposal.approval_required",severity="info",title=p.Target.Title[..Math.Min(200,p.Target.Title.Length)],body="No longer awaiting administrator approval.",audience=Array.Empty<Guid>(),adminOnly=true,occurredAt=now,link="#/configurationpage?name=DeletionQueueAdmin&deletionQueueSection=requests",dedupeKey=$"deletionqueue:approval:{p.Id:D}",metadata=new{proposalId=p.Id}});
                 Add(state,resolved);p.LastApprovalNoticeSnapshot=null;
             }
             if (p.LastPlaybackResetAt is { } reset && p.LastPlaybackNoticeAt != reset && state.Hub.NotificationMode is NotificationMode.Auto or NotificationMode.Hub) {
@@ -79,7 +84,7 @@ public static class HubIntegration
                     audience = new[] { p.OwnerId }, adminOnly = false, occurredAt = reset,
                     link = "#/home?deletionQueueProposal=" + p.Id.ToString("D"),
                     actions = new[] { new { label = "View request", link = "#/home?deletionQueueProposal=" + p.Id.ToString("D"), size = "compact" } },
-                    dedupeKey = $"deletionqueue:playback:{p.Id:D}:{reset.UtcTicks}", metadata = new { proposalId = p.Id.ToString("D"), days } });
+                    dedupeKey = $"deletionqueue:playback:{p.Id:D}:{reset.UtcTicks}", metadata = new { proposalId = p.Id.ToString("D"), days, imageItemId = p.Target.JellyfinItemId.ToString("D") } });
                 Add(state, reminder); p.LastPlaybackNoticeAt = reset;
             }
             if (state.Hub.PublishAudit) Audit(state, "deletion." + ProposalType(p, !revisions.ContainsKey(p.Id)), p.Id, actor, now);
@@ -87,11 +92,11 @@ public static class HubIntegration
             {
                 var alert = new IntegrationEvent { Kind = "notification", CreatedAt = now, NextAttemptAt = now };
                 alert.PayloadJson = JsonSerializer.Serialize(new { schemaVersion = 1, eventId = alert.EventId, source = "deletion-queue",
-                    type = "alert.removal_uncertain", severity = "critical", title = "Deletion outcome requires review",
-                    body = "Check the deletion journal and Seerr before retrying this removal.",
-                    link = "#/configurationpage?name=DeletionQueueAdmin", audience = Array.Empty<Guid>(), adminOnly = true,
-                    actions = new[] { new { label = "Review deletion", link = "#/configurationpage?name=DeletionQueueAdmin", size = "normal" } },
-                    dedupeKey = $"deletionqueue:uncertain:{p.Id:D}:{p.Revision}", occurredAt = now, correlationId = p.Id,
+                    type = "alert.removal_uncertain", severity = "critical", title = p.Target.Title[..Math.Min(200,p.Target.Title.Length)],
+                    body = "Removal could not be confirmed. Open Requests for a read-only outcome check.",
+                    link = "#/configurationpage?name=DeletionQueueAdmin&deletionQueueSection=requests", audience = Array.Empty<Guid>(), adminOnly = true,
+                    actions = new[] { new { label = "Review deletion", link = "#/configurationpage?name=DeletionQueueAdmin&deletionQueueSection=requests", size = "normal" } },
+                    dedupeKey = $"deletionqueue:uncertain:{p.Id:D}:{p.Claim?.Id:D}", occurredAt = now, correlationId = p.Id,
                     metadata = new { proposalId = p.Id } });
                 Add(state, alert);
             }
@@ -129,7 +134,7 @@ public static class HubIntegration
         // Only terminal delivery metadata is pruned; original authenticated journal events remain retained.
         state.Outbox.RemoveAll(e => e.DeliveredAt < evt.CreatedAt.AddDays(-30));
         // Bounded terminal delivery metadata may roll out earlier under pressure. Source events remain in the
-        // authenticated journal; the notice's delivery ownership remains durable and is never backfilled.
+        // authenticated journal. A delivered event is never backfilled.
         if (state.Outbox.Count >= 2000)
         {
             var terminal = state.Outbox.Where(e => e.DeliveredAt.HasValue).OrderBy(e => e.DeliveredAt).FirstOrDefault();
@@ -151,7 +156,14 @@ public static class HubIntegration
         if (e.Status != "delivering" || e.LeaseId != lease) return;
         e.LeaseUntil = null; e.LeaseId = null; e.Attempts++;
         if (result == "delivered")
-        { e.Status = "delivered"; e.DeliveredAt = now; e.LastError = null; if (e.NoticeId is { } notice) SetDelivery(state, notice, "hub"); return; }
+        {
+            e.Status = "delivered"; e.DeliveredAt = now; e.LastError = null;
+            // Notifications owns the inbox after acceptance. Pending copies
+            // are fallback drafts, not a second delivered inbox or read ledger.
+            if (e.Kind == "notification" && e.NoticeId is { } notice)
+                state.Notices.RemoveAll(n => n.Id == notice && n.Delivery == "pending");
+            return;
+        }
         e.LastError = result == "rejected" ? "rejected" : "unavailable";
         if (result == "rejected" || e.Attempts >= 8 || e.Kind == "notification" && now >= e.CreatedAt.AddMinutes(state.Hub.HubFallbackAfterMinutes))
         {

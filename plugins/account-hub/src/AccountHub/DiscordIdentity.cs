@@ -6,7 +6,7 @@ using Jellyfin.Plugin.UserManager.Services;
 
 namespace AccountHub;
 
-public sealed class DiscordIdentity(PluginStore lifecycle, DiscordLinkService links, AccountService accounts, PluginSettingsService settings, HubHost host, DiscordBridgeClient bridge,InviteDefaultsService inviteDefaults,HubStore store,AccountHub.Groups.GroupPolicyService groups,AccountHub.Notifications.IngressLimiter limiter)
+public sealed class DiscordIdentity(PluginStore lifecycle, DiscordLinkService links, AccountService accounts, PluginSettingsService settings, HubHost host, DiscordBridgeClient bridge,InviteDefaultsService inviteDefaults,HubStore store,AccountHub.Groups.GroupPolicyService groups,AccountHub.Notifications.IngressLimiter limiter, InvitationPolicyService? profilePolicy = null, InvitationApplication? application = null, InvitationAdmission? admission = null)
 {
     public async Task<string> DispatchAsync(string request, CancellationToken ct)
     {
@@ -21,6 +21,14 @@ public sealed class DiscordIdentity(PluginStore lifecycle, DiscordLinkService li
             var incomingName=root.TryGetProperty("discordUsername",out var suppliedName)&&suppliedName.ValueKind==JsonValueKind.String?DiscordIdentityLabel.Username(suppliedName.GetString()):null;
             var operation = root.GetProperty("operation").GetString();
             var config = await settings.GetAsync(ct);
+            if (operation == "signup.verify")
+            {
+                if (admission is null || !limiter.Allow("signup-verify:" + discord, 5)) throw new HubException("rate_limited", "Verification unavailable or rate limited");
+                var proofOptions = root.GetProperty("options");
+                if (!proofOptions.GetProperty("confirm").GetBoolean()) throw new HubException("confirmation_required", "Confirm linking this Discord account to your signup");
+                await admission.VerifyAsync(proofOptions.GetProperty("code").GetString()!, discord, ct);
+                return Reply(new { message = "Discord identity verified for this signup. Return to the invitation page, check the displayed Discord ID and continue. Do not share signup verification codes." });
+            }
             if (operation == "link.prepare")
             {
                 RequirePublicUrl(config.PublicBaseUrl);
@@ -36,6 +44,29 @@ public sealed class DiscordIdentity(PluginStore lifecycle, DiscordLinkService li
             if (operation == "status") return Reply(new { message = identityLabel+" is linked to your enabled Jellyfin account." });
             if(operation=="invite.create"){
                 var revision=await store.ReadAsync(async(db,token)=>(await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.SingleAsync(db.State,token)).Revision,ct);
+                if (profilePolicy is not null && await profilePolicy.ReadAsync(ct) is not null)
+                {
+                    if (application is null) throw new HubException("unavailable", "Profile issuer unavailable", true);
+                    RequirePublicUrl(config.PublicBaseUrl);
+                    var suppliedOptions = root.TryGetProperty("options", out var opts) ? opts : default;
+                    var selected = suppliedOptions.ValueKind == JsonValueKind.Object && suppliedOptions.TryGetProperty("profileId", out var selectedId) && selectedId.ValueKind != JsonValueKind.Null ? selectedId.GetGuid() : (Guid?)null;
+                    async Task RequireProfileChoiceAsync(CancellationToken token)
+                    {
+                        if (selected is not null && (await host.ReadSettingsAsync(token)).Settings.StepUpLevelMirror is AccountHub.Security.StepUpLevel.AllConfigChanges or AccountHub.Security.StepUpLevel.Everything)
+                            throw new HubException("native_profile_review_required", "Choose the profile in Jellyfin Web with the required native verification");
+                    }
+                    await RequireProfileChoiceAsync(ct);
+                    var profileUses = suppliedOptions.ValueKind == JsonValueKind.Object && suppliedOptions.TryGetProperty("uses", out var optionUses) ? optionUses.GetInt32() : (int?)null;
+                    var profileExpiry = suppliedOptions.ValueKind == JsonValueKind.Object && suppliedOptions.TryGetProperty("expiresInMinutes", out var optionExpiry) ? optionExpiry.GetInt32() : (int?)null;
+                    if (profileUses is { } c && profileExpiry is { } d && !bridge.InviteOptionsPermitted(user, c, d)) throw new HubException("forbidden", "Discord invitation limits exceeded");
+                    var issued = await application.CreateAsync(user, Guid.NewGuid(), revision, selected, profileUses, profileExpiry, "", async token =>
+                    {
+                        await RequireProfileChoiceAsync(token);
+                        var current = await lifecycle.GetLinkByDiscordUserIdAsync(discord, token);
+                        if (current is null || !Guid.TryParse(current.JellyfinUserId, out var linkedId) || linkedId != user || !await host.UserExistsAsync(user, token) || !bridge.Permitted(user, "invite.create")) throw new UnauthorizedAccessException();
+                    }, ct);
+                    return Reply(new { message = issued.Token is null ? "Invitation request saved. If approval is required, an administrator must approve it. Open My invitations in Jellyfin to check its status and obtain an approved link." : "Account signup invitation:\n" + config.PublicBaseUrl!.TrimEnd('/') + "/AccountHub/invite#token=" + issued.Token });
+                }
                 var defaults=await inviteDefaults.ReadAsync(ct);
                 if(!defaults.DiscordCreationEnabled||defaults.DefaultGroupId is not {} groupId||defaults.AllowedCreators?.Contains(user)!=true)throw new HubException("forbidden","Discord invitations are not permitted");
                 RequirePublicUrl(config.PublicBaseUrl);

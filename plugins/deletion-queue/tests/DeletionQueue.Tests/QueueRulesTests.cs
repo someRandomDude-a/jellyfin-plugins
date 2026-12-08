@@ -10,7 +10,7 @@ public sealed class QueueRulesTests
     internal static readonly Account Viewer = new(Guid.NewGuid(), true);
     internal static VerifiedTarget Target => new("instance|movie:1|false", "movie:1", "pinned-v1", Guid.NewGuid(),
         "A movie", MediaKind.Movie, 42, false, true, true, true);
-    internal static readonly EvaluationEvidence Good = new(true, true, true, true, true);
+    internal static readonly EvaluationEvidence Good = new(true, true, true, true, true) { NativeHistoryVerified = true };
 
     internal static QueueState State() => new()
     { CoverageSince = Now.AddDays(-30), LastHeartbeat = Now, CoverageHealthy = true };
@@ -122,7 +122,7 @@ public sealed class QueueRulesTests
     }
 
     [Theory] [InlineData(false)] [InlineData(true)]
-    public void SilenceOrNoBlocksUntilActivityAgesOut(bool explicitNo)
+    public void SilenceAgesOutButExplicitNoUsesItsConfiguredDeadline(bool explicitNo)
     {
         var s = State(); var p = Propose(s);
         QueueRules.RecordActivity(s, Viewer.Id, p.Target.ActivityKey, null, false, Now);
@@ -130,6 +130,10 @@ public sealed class QueueRulesTests
         Evaluate(s, p); Assert.Equal(ProposalStatus.Blocked, p.Status);
         Evaluate(s, p, Now.AddDays(14)); Assert.Equal(ProposalStatus.Blocked, p.Status); // Inclusive boundary.
         var expired = Now.AddDays(14).AddTicks(1); Evaluate(s, p, expired);
+        if (explicitNo) {
+            Assert.Equal(ProposalStatus.Blocked, p.Status);
+            expired = Now.AddDays(s.Policy.RejectionDays); Evaluate(s, p, expired);
+        }
         Assert.Equal(expired.AddHours(48), p.NotBefore);
     }
 

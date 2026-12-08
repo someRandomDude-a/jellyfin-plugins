@@ -1,4 +1,4 @@
-// Exhaustive subsets of six installable plugins; each child owns a NEW disposable server.
+// Exhaustive subsets of five runtime owners; each child owns a NEW disposable server.
 import { spawn } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
@@ -16,7 +16,7 @@ await mkdir(output, { recursive: true });
 const targets = await ensureTargets(['jellyfin', ...(security ? ['security'] : [])], { directory: output, pull: ['jellyfin'] });
 if (security === 'latest') security = await downloadSecurity(targets.security, join(output, 'security-latest.zip'));
 await writeFile(join(output, 'targets.json'), await (await import('node:fs/promises')).readFile(process.env.SUITE_TEST_TARGETS));
-const names = ['hub', 'discord', 'deletion', 'syncplay', 'notifications', 'automatic'], cases = [];
+const names = ['hub', 'discord', 'deletion', 'syncplay', 'notifications'], cases = [];
 for (const withSecurity of security ? [false, true] : [false]) for (let mask = 0; mask < (1 << names.length); mask++) cases.push({ plugins: names.filter((_, bit) => mask & (1 << bit)).join(',') || 'none', withSecurity });
 let next = 0, infrastructureFailure=false; const results = [];
 async function worker() {

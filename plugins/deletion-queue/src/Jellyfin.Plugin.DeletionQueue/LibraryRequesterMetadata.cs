@@ -11,16 +11,16 @@ using System.Text.Json;
 namespace Jellyfin.Plugin.DeletionQueue;
 
 // Trusted in-process metadata only; no public endpoint, permission grant or Arr write.
-public sealed class LibraryRequesterMetadata(QueueRuntime runtime,ILibraryManager library,IUserManager users,IServerApplicationHost host,ISeerrClientFactory clients)
+public sealed class LibraryRequesterMetadata(QueueRuntime runtime,ILibraryManager library,IUserManager users,IServerApplicationHost host,ISeerrClientFactory clients,
+    SeerrRequesterConnections requesterConnections)
 {
     public async Task<Guid[]?> ReadAsync(Guid itemId,CancellationToken ct){
         using var budget=CancellationTokenSource.CreateLinkedTokenSource(ct);budget.CancelAfter(TimeSpan.FromSeconds(10));
         try{
             var item=library.GetItemById(itemId);if(item is not (Movie or Series))return null;
             if(!item.ProviderIds.TryGetValue("Tmdb",out var raw)||!int.TryParse(raw,out var tmdb)||tmdb<=0)return null;
-            var config=runtime.Read().Seerr;if(config.JellyfinServerId!=host.SystemId||string.IsNullOrWhiteSpace(config.ApiKey)||string.IsNullOrWhiteSpace(config.BaseUrl))return null;
-            using var seerr=clients.Create(config);var settings=await seerr.JellyfinSettingsAsync(budget.Token);
-            if(!settings.TryGetProperty("serverId",out var server)||!string.Equals(server.GetString(),host.SystemId,StringComparison.OrdinalIgnoreCase))return null;
+            using var seerr=await SeerrRequesterConnections.OpenVerifiedAsync(requesterConnections,clients,runtime.Read().Seerr,host.SystemId,budget.Token);
+            if(seerr is null)return null;
             var media=await seerr.MediaAsync(item is Series,tmdb,budget.Token);
             if(!media.TryGetProperty("id",out var id)||id.GetInt32()!=tmdb||!media.TryGetProperty("mediaInfo",out var info)||!info.TryGetProperty("tmdbId",out var mapped)||mapped.GetInt32()!=tmdb||!info.TryGetProperty("mediaType",out var kind)||kind.GetString()!=(item is Series?"tv":"movie"))return null;
             var result=new HashSet<Guid>();var found=false;

@@ -6,9 +6,10 @@ namespace Jellyfin.Plugin.DeletionQueue;
 public sealed class ArtworkRenderer
 {
     public const int MaxBytes = 8 * 1024 * 1024;
-    public byte[] Render(byte[] original, OverlayTemplate template, string text, DateTimeOffset? date = null, bool is4K = false)
+    public byte[] Render(byte[] original, OverlayTemplate template, string text, DateTimeOffset? date = null, bool is4K = false,
+        DateTimeOffset? now = null, OverlayVariables? variables = null)
     {
-        template.Validate();
+        template.Validate(allowInputs: variables?.Inputs is not null);
         if (original.Length > MaxBytes || text.Length > 200) throw new QueueException("ArtworkCapacityExceeded");
         using var stream = new SKMemoryStream(original);
         using var codec = SKCodec.Create(stream) ?? throw new QueueException("UnsupportedArtwork");
@@ -17,7 +18,7 @@ public sealed class ArtworkRenderer
         if (info.Width <= 0 || info.Height <= 0 || info.Width > 8192 || info.Height > 8192 || (long)info.Width * info.Height > 16_000_000) throw new QueueException("ArtworkCapacityExceeded");
         using var bitmap = SKBitmap.Decode(codec) ?? throw new QueueException("UnsupportedArtwork");
         using var canvas = new SKCanvas(bitmap);
-        if (template.Layers is not null) foreach (var layer in template.Layers) DrawLayer(canvas, bitmap.Width, bitmap.Height, layer, date, is4K);
+        if (template.Layers is not null) foreach (var layer in template.Layers) DrawLayer(canvas, bitmap.Width, bitmap.Height, layer, date, is4K, now, variables);
         else {
         var band = Math.Max(1, bitmap.Height * template.BandHeight);
         var top = template.Position == "top" ? 0 : bitmap.Height - band;
@@ -36,7 +37,7 @@ public sealed class ArtworkRenderer
         if (bytes.Length > MaxBytes) throw new QueueException("ArtworkCapacityExceeded");
         return bytes;
     }
-    private static void DrawLayer(SKCanvas canvas, int width, int height, OverlayLayer layer, DateTimeOffset? date, bool is4K) {
+    private static void DrawLayer(SKCanvas canvas, int width, int height, OverlayLayer layer, DateTimeOffset? date, bool is4K, DateTimeOffset? now, OverlayVariables? variables) {
         var w = width * layer.Width; var h = height * layer.Height;
         canvas.Save();
         try {
@@ -46,7 +47,7 @@ public sealed class ArtworkRenderer
             if (layer.Kind == "rectangle") { var radius=Math.Min(w,h)*layer.CornerRadius;canvas.DrawRoundRect(rect,radius,radius,paint); return; }
             canvas.ClipRect(rect); using var typeface = SKTypeface.FromFamilyName("sans-serif", layer.Bold ? SKFontStyle.Bold : SKFontStyle.Normal);
             using var font = new SKFont(typeface, width * layer.FontSize);
-            var lines = layer.Format(date, is4K).Split('\n');
+            var lines = layer.Format(date, is4K, now, variables).Split('\n');
             while (font.Size > 2 && (lines.Any(line => font.MeasureText(line) > w * .94f) || font.Spacing * lines.Length > h * .94f)) font.Size *= .9f;
             var align = layer.Align == "left" ? SKTextAlign.Left : layer.Align == "right" ? SKTextAlign.Right : SKTextAlign.Center;
             var x = layer.Align == "left" ? rect.Left + w * .03f : layer.Align == "right" ? rect.Right - w * .03f : 0;

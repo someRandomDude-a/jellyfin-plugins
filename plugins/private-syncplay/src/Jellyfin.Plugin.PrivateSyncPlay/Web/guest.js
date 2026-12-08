@@ -26,6 +26,7 @@
     const normalize = x => Array.isArray(x) ? x.map(normalize) : x && typeof x === 'object'
         ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k[0].toLowerCase() + k.slice(1), normalize(v)])) : x;
     let hls, generation, active = false, timer, hideTimer, epoch = 0, state, receivedAt = 0;
+    let pollRequest, failures = 0, failedGeneration, streamFailures = 0, attachAfter = 0, playPending = false;
     let desiredPlaying = false, subtitleKey, subtitleElement, subtitleChoice = 'auto', trackSignature;
     let bandwidthKbps, attachedAt = 0, feedbackAt = 0, stalledAt = 0;
     let nativeAbsoluteTimeline = false, timelineKnown = false;
@@ -35,7 +36,9 @@
         document.documentElement.classList.toggle('layout-desktop', !mobile.matches);
     }
     mobile.addEventListener('change', layout); layout();
-    function message(text) { status.textContent = text; byId('playerStatus').textContent = text; }
+    function message(text) {
+        for (const node of [status, byId('playerStatus')]) if (node.textContent !== text) node.textContent = text;
+    }
     function showControls() {
         player.classList.remove('privateSyncPlayControlsHidden'); clearTimeout(hideTimer);
         if (!preview && active && desiredPlaying && play.hidden && byId('subtitleSettings').hidden) hideTimer = setTimeout(() => {
@@ -49,27 +52,34 @@
     async function request(path, body) {
         try{return await send(path,body);}catch(error){
             if(error&&safeErrors.has(error))throw error;
-            throw new Error('This service is currently unavailable. Contact an administrator if the problem continues.');
+            throw new Error('Connection lost. Reconnecting…');
         }
     }
     async function send(path, body) {
         if (preview) throw new Error('Server requests are unavailable in the preview.');
-        const r = await fetch(new URL('Guest/' + path, base), { credentials: 'same-origin', cache: 'no-store',
-            method: body === undefined ? 'GET' : 'POST', headers: { 'Content-Type': 'application/json' },
-            body: body === undefined ? undefined : JSON.stringify(body) });
-        if (!r.ok) {
-            const error = normalize(await r.json().catch(() => ({})));
-            const id=error.errorId||error.error?.errorId||r.headers?.get?.('X-Suite-Error-Id');const suffix=typeof id==='string'&&/^[a-f0-9-]{36}$/i.test(id)?' Error ID: '+id:'';
-            const nature=[401,403,404,410].includes(r.status)?'This invitation or guest session is unavailable.':r.status===429?'Too many attempts. Please wait.':r.status===409?'The party changed. Refresh and review it.':r.status===400?'Some details are invalid. Check your entries.':'This service is currently unavailable. Contact an administrator if the problem continues.';
-            const failure=Object.assign(new Error(nature+suffix), { status: r.status,errorId:suffix?id:null });safeErrors.add(failure);throw failure;
+        const controller = new AbortController();
+        if (body === undefined) pollRequest = controller;
+        const timeout = setTimeout(() => controller.abort(), 6000);
+        try {
+            const r = await fetch(new URL('Guest/' + path, base), { credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+                signal: controller.signal, method: body === undefined ? 'GET' : 'POST',
+                headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+            if (r.ok) return r.status === 204 ? null : normalize(await r.json());
+            const retryAfter = Number(r.headers?.get?.('Retry-After')) * 1000;
+            const failure = Object.assign(new Error('Could not load the party stream.'), { status: r.status, retryAfter });
+            safeErrors.add(failure);
+            throw failure;
+        } finally {
+            clearTimeout(timeout);
+            if (pollRequest === controller) pollRequest = null;
         }
-        return r.status === 204 ? null : normalize(await r.json());
     }
     function clearSubtitle() {
         if (subtitleElement) { subtitleElement.track.mode = 'disabled'; if (preview) URL.revokeObjectURL(subtitleElement.src); subtitleElement.remove(); subtitleElement = null; }
         subtitleKey = null;
     }
     function clearStream() {
+        if (!generation && !hls && !video.hasAttribute('src') && !preview) return;
         generation = null; clearSubtitle();
         bandwidthKbps = undefined; attachedAt = 0; feedbackAt = 0; stalledAt = 0;
         nativeAbsoluteTimeline = false; timelineKnown = false;
@@ -78,6 +88,7 @@
     }
     function end(text) {
         epoch++; active = false; desiredPlaying = false;
+        pollRequest?.abort();
         document.body.classList.remove('privateSyncPlayWatching');
         clearTimeout(timer); clearTimeout(hideTimer); clearStream();
         player.hidden = true; status.hidden = false; play.hidden = true; document.querySelector('h1').hidden = false;
@@ -85,9 +96,12 @@
         if (document.fullscreenElement === player) void document.exitFullscreen().catch(() => {});
     }
     async function enablePlayback() {
-        if (!active || !desiredPlaying) return;
-        try { await video.play(); if (active && desiredPlaying) { play.hidden = true; showControls(); } }
-        catch { play.hidden = false; showControls(); }
+        if (!active || !desiredPlaying || playPending) return;
+        const source = generation;
+        playPending = true;
+        try { await video.play(); if (active && desiredPlaying && generation === source) { play.hidden = true; showControls(); } }
+        catch { if (active && desiredPlaying && generation === source) { play.hidden = false; showControls(); } }
+        finally { playPending = false; }
     }
     play.onclick = enablePlayback;
     function volumeChanged() {
@@ -108,7 +122,7 @@
         try {
             if (document.fullscreenElement === player) await document.exitFullscreen();
             else await player.requestFullscreen();
-        } catch { message('Fullscreen is unavailable in this browser.'); }
+        } catch { message('Could not enter fullscreen.'); }
     }
     byId('fullscreen').hidden ||= typeof player.requestFullscreen !== 'function';
     byId('fullscreen').onclick = fullscreen;
@@ -143,14 +157,17 @@
         }
         select.disabled = burned;
         if (burned) {
-            clearSubtitle(); subtitleStatus.textContent = 'The party’s styled/bitmap subtitles are rendered into the shared video. Their selection follows the signed-in player.'; return;
+            clearSubtitle(); subtitleStatus.textContent = 'Ask the host to change these subtitles.'; return;
         }
         const index = subtitleChoice === 'auto' ? state.selectedSubtitleIndex : Number(subtitleChoice);
         const info = tracks.find(t => t.index === index);
         const key = info ? generation + ':' + index : null;
-        if (subtitleKey === key) return;
+        if (subtitleKey === key) {
+            if (!info) subtitleStatus.textContent = '';
+            return;
+        }
         clearSubtitle();
-        if (!info) { subtitleStatus.textContent = 'Subtitles off. Styled/bitmap tracks follow the party when selected by its player.'; return; }
+        if (!info) { subtitleStatus.textContent = ''; return; }
         subtitleKey = key;
         const offset = timelineOffset();
         const track = document.createElement('track'); subtitleElement = track;
@@ -191,6 +208,16 @@
         for (let i = 0; i < video.buffered.length; i++) if (target >= video.buffered.start(i) && target <= video.buffered.end(i) && Math.abs(video.currentTime - target) > 1.5) { video.currentTime = target; break; }
     }
     video.addEventListener('loadedmetadata', followPosition);
+    function streamFailed() {
+        if (!active || !generation || preview) return;
+        failedGeneration = generation;
+        streamFailures++;
+        attachAfter = performance.now() + Math.min(8000, 1000 * 2 ** (streamFailures - 1)) * (0.9 + Math.random() * 0.2);
+        clearStream();
+        play.hidden = true;
+        message(streamFailures >= 4 ? 'Stream unavailable. Reload to try again.' : 'Reconnecting…');
+    }
+    video.addEventListener('error', () => { if (!hls) streamFailed(); });
     video.addEventListener('waiting', () => { if (active && desiredPlaying && video.currentTime > 0) stalledAt = performance.now(); });
     function networkStateRequest() {
         const now = performance.now();
@@ -221,21 +248,41 @@
     async function poll() {
         if (!active) return;
         const mine = epoch;
+        let delay = 1000;
         try {
             const next = preview ? preview.state(video) : await request(networkStateRequest());
             if (!active || mine !== epoch) return;
+            failures = 0;
             state = next; receivedAt = performance.now(); desiredPlaying = state.playing && !state.paused;
+            // Keep playback synchronization responsive. When no video is being
+            // shown, a slower lease refresh still fits the minimum guest grace.
+            if (!preview && !state.playing) delay = 2000;
             applyPolicy(state.player);
-            message(!state.playing ? 'Waiting for the party to play a video…' : state.paused ? 'Party paused.' : state.title || 'Watching');
+            byId('mediaTitle').textContent = state.title || '';
+            message(preview ? '' : !state.playing ? 'Waiting for the host…' : state.paused ? 'Paused' : !state.ready ? 'Loading video…' : '');
             byId('position').textContent = clock(state.position); byId('duration').textContent = clock(state.duration);
             const progress = state.duration ? Math.min(100, Math.max(0, state.position / state.duration * 100)) : 0;
             byId('progress').setAttribute('aria-valuenow', String(Math.round(progress)));
             byId('progress').setAttribute('aria-valuetext', `${clock(state.position)} of ${clock(state.duration)}`);
             byId('positionProgress').style.width = progress + '%';
-            if (!state.playing) clearStream();
-            else if (state.paused) { hls?.stopLoad(); video.pause(); play.hidden = true; select.disabled = true; subtitleStatus.textContent = 'Party paused. Subtitle selection is available when it resumes.'; showControls(); }
-            else if (state.ready && state.generation !== generation) {
-                clearStream(); generation = state.generation;
+            if (!preview) {
+                if (state.playing && state.paused) {
+                    // Keep the last delivered frame visible. The server has
+                    // already stopped serving this generation while paused.
+                    video.pause();
+                    hls?.stopLoad();
+                    play.hidden = true;
+                    showControls();
+                } else if (!state.playing || state.generation !== generation) {
+                    clearStream();
+                    play.hidden = true;
+                }
+            }
+            if (state.generation !== failedGeneration) { streamFailures = 0; attachAfter = 0; }
+            if (!preview && desiredPlaying && state.ready && !generation && (streamFailures >= 4 || performance.now() < attachAfter))
+                message(streamFailures >= 4 ? 'Stream unavailable. Reload to try again.' : 'Reconnecting…');
+            if (!preview && desiredPlaying && state.ready && !generation && streamFailures < 4 && performance.now() >= attachAfter) {
+                generation = state.generation;
                 attachedAt = performance.now();
                 const url = new URL(`Guest/media/${generation}/index.m3u8`, base).href;
                 const sampleGeneration = generation;
@@ -252,7 +299,7 @@
                         const sample = Math.min(200000, Math.max(1, Math.round(stats.loaded * 8 / elapsed)));
                         bandwidthKbps = bandwidthKbps ? Math.round(sample < bandwidthKbps ? sample : bandwidthKbps * .7 + sample * .3) : sample;
                     });
-                    hls.on(Hls.Events.ERROR, (_, data) => { if (generation === sampleGeneration && data.fatal) { clearStream(); message('Reconnecting to party stream…'); } });
+                    hls.on(Hls.Events.ERROR, (_, data) => { if (generation === sampleGeneration && data.fatal) streamFailed(); });
                 } else if (video.canPlayType('application/vnd.apple.mpegurl')) { video.src = url; void enablePlayback(); }
                 else { end('This browser does not support HLS playback.'); return; }
             }
@@ -260,10 +307,21 @@
             if (state.ready && generation === state.generation) { updateSubtitles(); followPosition(); }
         } catch (error) {
             if (!active || mine !== epoch) return;
-            if ([401, 403, 404, 410].includes(error.status)) { end('This guest session is unavailable or has ended.'+(error.errorId?' Error ID: '+error.errorId:'')); return; }
-            desiredPlaying = false; clearStream(); message(error.message);
+            if ([401, 404, 410].includes(error.status)) { end('Guest access ended. Ask the host for a new link.'); return; }
+            desiredPlaying = false;
+            clearStream();
+            play.hidden = true;
+            failures++;
+            if (error.status === 415 || error.status === 403) {
+                message('Ask the host to choose a video guests can watch.');
+            } else {
+                if (failures >= 5) { end('Connection lost. Reload to try again.'); return; }
+                message('Reconnecting…');
+            }
+            delay = Math.min(8000, Math.max(1000 * 2 ** Math.min(failures, 3) * (0.9 + Math.random() * 0.2), error.retryAfter || 0));
+            showControls();
         }
-        if (active && mine === epoch) timer = setTimeout(poll, 1000);
+        if (active && mine === epoch) timer = setTimeout(poll, delay);
     }
     async function start() {
         epoch++; active = true; player.hidden = false; status.hidden = true; document.querySelector('h1').hidden = true;
@@ -272,9 +330,11 @@
     }
     byId('leave').onclick = async () => {
         if (preview) { message('Preview: this action leaves the party in the real player.'); return; }
-        end('You left the party.'); try { await request('Leave', {}); } catch { message('Playback stopped. The guest seat will expire if the server could not be reached.'); }
+        end('You left the party.'); try { await request('Leave', {}); } catch { message('Playback stopped. If you want to return, open your invitation.'); }
     };
     if (preview) { preview.configure(applyPolicy); preview.start(video); void start(); void enablePlayback(); }
-    else void start();
-    window.addEventListener('pagehide', () => { epoch++; active = false; desiredPlaying = false; clearTimeout(timer); clearTimeout(hideTimer); clearStream(); });
+    else if (location.protocol === 'https:') void start();
+    else end('Open your invitation over HTTPS to watch as a guest.');
+    window.addEventListener('pagehide', () => { epoch++; active = false; desiredPlaying = false; pollRequest?.abort(); clearTimeout(timer); clearTimeout(hideTimer); clearStream(); });
+    window.addEventListener('pageshow', event => { if (event.persisted && !active && (preview || location.protocol === 'https:')) void start(); });
 })();

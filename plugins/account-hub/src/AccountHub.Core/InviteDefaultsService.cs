@@ -14,7 +14,7 @@ public sealed record InviteDefaults(Guid? DefaultGroupId=null,bool DiscordCreati
 }
 public sealed class InviteDefaultsService(HubStore store,CommandGate commands,TimeProvider clock)
 {
-    private const string Key="invites.defaults";
+    internal const string Key="invites.defaults";
     public async Task<InviteDefaults> ReadAsync(CancellationToken ct=default){var json=await store.ReadSecretAsync(Key,ct);return json is null?new():JsonSerializer.Deserialize<InviteDefaults>(json)!;}
     public Task<JsonElement> SaveAsync(Guid actor,Guid command,long revision,InviteDefaults value,Func<CancellationToken,Task> authorize,CancellationToken ct=default){
         if(value.DefaultGroupId==Guid.Empty||value.DiscordMaxUses is <1 or >100||value.DiscordDefaultUses<1||value.DiscordDefaultUses>value.DiscordMaxUses||value.DiscordMaxExpiryMinutes is <15 or >43200||value.DiscordExpiryMinutes<15||value.DiscordExpiryMinutes>value.DiscordMaxExpiryMinutes||value.DailyLimit is <1 or >20||value.AllowedCreators is {Length:>100}||value.AllowedCreators?.Any(id=>id==Guid.Empty)==true||value.DiscordCreationEnabled&&value.DefaultGroupId is null)throw new HubException("invalid_request","Select a template and valid invite limits");

@@ -25,6 +25,7 @@ async function fixture({ sync = true, total = 51, dependency, respond } = {}) {
         if (url.endsWith('/capabilities')) return success(caps);
         if (url.endsWith('/settings')) return success(settings);
         if (url.endsWith('/workspace')) return success({ revision: 8 });
+        if (url.includes('/security/verification?')) return success({ required: false });
         if (url.includes('/effective-policy')) { const n = Number(url.split('/users/')[1].split('/')[0].slice(-12)); return success({ revision: 'r1', user: user(n, false, sync) }); }
         if (url.includes('/policy?')) { const skip = Number(new URL(url).searchParams.get('skip')); return success({ revision: 'r1', defaults: sync ? { allowPublicGroups: true, defaultMode: 'Public' } : { defaultAuthority: 'OwnRequests', activityDays: 14, delayHours: 48, automaticDeletion: false }, total, users: Array.from({ length: Math.min(50, total - skip) }, (_, n) => user(skip + n + 1, skip + n === 0, sync)) }); }
         if (payload?.route === 'policy/preview') return success({ revision: 'r1', users: [{ userId: id(2), before: user(2, false, sync), after: user(2, false, sync) }], skippedAdmins: [], warnings: ['Global safety applies.'] });
@@ -36,7 +37,7 @@ async function fixture({ sync = true, total = 51, dependency, respond } = {}) {
     await turn();
     const click = async (name, scope = root) => { const button = [...scope.querySelectorAll('button')].find(b => b.textContent === name); assert(button, 'Missing button ' + name); button.click(); await turn(); };
     const select = (label, value, scope = root) => { const caption = [...scope.querySelectorAll('label')].find(n => n.textContent === label); assert(caption, 'Missing field ' + label); const input = window.document.getElementById(caption.htmlFor); if (input.type === 'checkbox') input.checked = value; else input.value = value; input.dispatchEvent(new window.Event('change', { bubbles: true })); return input; };
-    async function grant() { const dialog = window.document.querySelector('dialog'); assert(dialog);assert(!dialog.textContent.includes('CONFIRM ACCOUNT HUB CHANGE')); const proof = dialog.querySelector('input[type=password]'); proof.value = '123456'; dialog.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })); await turn(); assert.equal(proof.value, ''); }
+    async function grant() { const dialog = window.document.querySelector('dialog'); assert(dialog);assert(!dialog.textContent.includes('CONFIRM ACCOUNT HUB CHANGE')); const proof = dialog.querySelector('input[type=password]'); if (proof) proof.value = '123456'; dialog.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })); await turn(); if (proof) assert.equal(proof.value, ''); }
     return { dom, window, root, calls, outer, cleanup, click, select, grant, close: () => { cleanup(); dom.window.close(); } };
 }
 test('Missing domain disables only its own controls and gives a repair without network calls', async () => {
@@ -77,7 +78,7 @@ test('Revision conflict clears retry/apply and never silently rebases', async ()
     assert.match(f.root.textContent, /Reload and preview again/); assert(!f.root.textContent.includes('Apply reviewed change')); f.close();
 });
 test('Abort erases open proof dialog and inputs, cancels requests, and performs no write', async () => {
-    const f = await fixture({ total: 3 }); f.select('Select User 2', true); await f.click('Edit selected overrides'); await f.click('Preview user changes'); await f.click('Apply reviewed change');
+    const f = await fixture({ total: 3, respond: async url => url.includes('/security/verification?') ? success({ required: true }) : undefined }); f.select('Select User 2', true); await f.click('Edit selected overrides'); await f.click('Preview user changes'); await f.click('Apply reviewed change');
     const proof = f.window.document.querySelector('dialog input[type=password]'); proof.value = 'do-not-retain'; f.outer.abort(); await turn();
     assert.equal(proof.value, ''); assert.equal(f.window.document.querySelector('dialog'), null); assert.equal(f.root.children.length, 0); assert(f.calls.every(c => c.options.signal.aborted)); assert.equal(f.calls.filter(c => c.payload && c.payload.route !== 'policy/preview').length, 0); f.close();
 });
@@ -93,4 +94,17 @@ test('All-domain reset uses explicit resetScope, bounded preview disclosure and 
 test('Deletion Queue secret replacement never reads back a key and is erased on unmount', async () => {
     const f = await fixture({ sync: false, total: 3 }); await f.click('Edit settings'); const secret = f.root.querySelector('input[type=password]'); assert.equal(secret.value, ''); secret.value = 'transient-replacement';
     f.cleanup(); assert.equal(secret.value, ''); assert(!f.root.textContent.includes('transient-replacement')); assert.equal(f.calls.filter(c => c.payload).length, 0); f.close();
+});
+
+test('Operational domain confirmation omits proof and unknown verification blocks dispatch', async () => {
+    for (const unknown of [false, true]) {
+        const f = await fixture({ total: 3, respond: async url => unknown && url.includes('/security/verification?') ? success({}) : undefined });
+        try {
+            f.select('Select User 2', true); await f.click('Edit selected overrides'); await f.click('Preview user changes'); await f.click('Apply reviewed change');
+            assert.equal(f.window.document.querySelector('dialog input[type=password]'), null);
+            if (unknown) { assert.equal(f.window.document.querySelector('dialog'), null); assert.match(f.root.textContent, /Verification unavailable/); }
+            else { await f.grant(); const write = f.calls.find(c => c.payload && c.payload.route !== 'policy/preview'); assert(write); assert.equal(write.payload.stepUp, undefined); }
+            assert.equal(f.calls.filter(c => c.url.includes('/security/verification?risk=Operational')).length, 1);
+        } finally { f.close(); }
+    }
 });

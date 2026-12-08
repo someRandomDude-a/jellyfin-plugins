@@ -13,6 +13,66 @@ namespace DeletionQueue.Tests;
 
 public sealed class HubIntegrationTests
 {
+    [Theory] [InlineData(false, false)] [InlineData(true, false)] [InlineData(true, true)]
+    public async Task AuditDeliveryDoesNotDependOnMissingOrUnreadyNotifications(bool installed, bool enqueueAfterStartupRead)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "opencode", "dq-audit-wiring-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var paths = DispatchProxy.Create<IApplicationPaths, ProductionGatewayTests.Proxy>();
+            ((ProductionGatewayTests.Proxy)(object)paths).Call = (m, _) => m.Name == "get_DataPath" ? root : throw new NotSupportedException();
+            var availability = new HubAvailability();
+            using var runtime = new QueueRuntime(paths, NullLogger<QueueRuntime>.Instance, TimeProvider.System, availability);
+            var id = Guid.NewGuid(); var notice = Guid.NewGuid(); var now = DateTimeOffset.UtcNow;
+            void Enqueue() => runtime.Write(Guid.NewGuid(), "fixture", "SeedAuditWiring", s =>
+            {
+                s.Outbox.Add(new() { EventId = id, Kind = "audit", PayloadJson = JsonSerializer.Serialize(new { eventId = id }), CreatedAt = now, NextAttemptAt = now });
+                s.Outbox.Add(new() { EventId = notice, Kind = "notification", PayloadJson = "{\"adminOnly\":false}", CreatedAt = now, NextAttemptAt = now });
+                return true;
+            });
+            if (!enqueueAfterStartupRead) Enqueue();
+            var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var probed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var calls = new List<string>(); var services = new ServiceCollection();
+            services.AddKeyedSingleton<Func<string, CancellationToken, Task<string>>>(AccountHubClient.ServiceKey, (_, _) => (json, _) =>
+            {
+                using var request = JsonDocument.Parse(json); var operation = request.RootElement.GetProperty("operation").GetString()!;
+                calls.Add(operation); Assert.Equal("audit.publish", operation); accepted.TrySetResult();
+                return Task.FromResult(Contract.Serialize(Contract.Success(new { status = "accepted" })));
+            });
+            if (installed)
+            {
+                services.AddKeyedSingleton<Func<bool>>(NotificationIntegration.OwnerKey, (_, _) => () => true);
+                services.AddKeyedSingleton<Func<string, CancellationToken, Task<string>>>(NotificationIntegration.ServiceKey, (_, _) => (_, _) =>
+                {
+                    probed.TrySetResult();
+                    return Task.FromResult(Contract.Serialize(Contract.Success(new { apiVersion = "1", operations = new[] { "notifications.publish" }, ready = false })));
+                });
+            }
+            using var provider = services.BuildServiceProvider();
+            using var worker = new HubDispatcher(runtime, new AccountHubClient(provider), availability, TimeProvider.System, NullLogger<HubDispatcher>.Instance, new NotificationsClient(provider));
+            await worker.StartAsync(default);
+            try
+            {
+                if (enqueueAfterStartupRead)
+                {
+                    // Startup has already loaded its empty outbox. This write
+                    // must wake delivery before the next health deadline.
+                    await probed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    Enqueue();
+                }
+                await accepted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                while (runtime.Read().Outbox.Single(e => e.EventId == id).Status != "delivered")
+                    await Task.Delay(25, deadline.Token);
+            }
+            finally { using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5)); await worker.StopAsync(deadline.Token); }
+            Assert.False(availability.Ready); Assert.DoesNotContain("notifications.publish", calls);
+            Assert.Equal("delivered", runtime.Read().Outbox.Single(e => e.EventId == id).Status);
+            Assert.NotEqual("delivered", runtime.Read().Outbox.Single(e => e.EventId == notice).Status);
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
     [Theory]
     [InlineData(NotificationMode.Local)]
     [InlineData(NotificationMode.Hub)]
@@ -35,6 +95,7 @@ public sealed class HubIntegrationTests
                 expected = store.Read();
             }
             expected.Hub.NotificationMode = NotificationMode.Auto; expected.Hub.Revision++;
+            QueueMigrations.UpgradeToV3(expected);
             var keys = File.ReadAllBytes(Path.Combine(data, "keys.json"));
             var paths = DispatchProxy.Create<IApplicationPaths, ProductionGatewayTests.Proxy>();
             ((ProductionGatewayTests.Proxy)(object)paths).Call = (m, _) => m.Name == "get_DataPath" ? root : throw new NotSupportedException();
@@ -44,6 +105,7 @@ public sealed class HubIntegrationTests
                 Assert.True(runtime.Available);
                 Assert.Equal(JsonSerializer.Serialize(expected), JsonSerializer.Serialize(runtime.Read()));
                 Assert.Single(runtime.History(), e => e.Kind == "AutomaticNotificationRouting");
+                Assert.Single(runtime.History(), e => e.Kind == "BoundedRejectionV3");
                 Assert.Equal(keys, File.ReadAllBytes(Path.Combine(data, "keys.json")));
             }
             using var writer = new QueueRuntime(paths, NullLogger<QueueRuntime>.Instance, TimeProvider.System);
@@ -151,7 +213,7 @@ public sealed class HubIntegrationTests
         var n = s.Outbox.Single(e => e.Kind == "notification"); var a = s.Outbox.Single(e => e.Kind == "audit");
         HubIntegration.Complete(s, n.EventId, lease, "delivered", QueueRulesTests.Now);
         HubIntegration.Complete(s, a.EventId, lease, "unavailable", QueueRulesTests.Now);
-        Assert.Equal("hub", s.Notices[0].Delivery); Assert.Equal("delivered", n.Status); Assert.Equal("pending", a.Status);
+        Assert.Empty(s.Notices); Assert.Equal("delivered", n.Status); Assert.Equal("pending", a.Status);
         Assert.Equal(QueueRulesTests.Now.AddMinutes(1), a.NextAttemptAt);
         Assert.Equal(2, s.Outbox.Select(e => e.EventId).Distinct().Count());
     }
@@ -164,8 +226,8 @@ public sealed class HubIntegrationTests
         s.Proposals[0].Revision++;
         NoticeRules.Publish(s, s.Proposals, QueueRulesTests.Now.AddMinutes(1));
         HubIntegration.Capture(s, revisions, [old.Id], "fixture", "Changed", QueueRulesTests.Now.AddMinutes(1), true);
-        Assert.Equal(2, s.Notices.Count); Assert.Equal("hub", s.Notices[0].Delivery); Assert.Null(s.Notices[0].ReadAt);
-        Assert.Equal("pending", s.Notices[1].Delivery); Assert.NotEqual(old.Id, s.Notices[1].Id);
+        var pending = Assert.Single(s.Notices);
+        Assert.Equal("pending", pending.Delivery); Assert.NotEqual(old.Id, pending.Id);
         Assert.Equal(2, s.Outbox.Count(e => e.Kind == "notification"));
     }
     [Theory] [InlineData("rejected", 0)] [InlineData("unavailable", 20)]
@@ -218,13 +280,13 @@ public sealed class HubIntegrationTests
             ((ProductionGatewayTests.Proxy)(object)paths).Call = (m, _) => m.Name == "get_DataPath" ? root : throw new NotSupportedException();
             using (var runtime = new QueueRuntime(paths, NullLogger<QueueRuntime>.Instance, TimeProvider.System))
             {
-                Assert.Equal(2, runtime.Read().Schema); Assert.Empty(runtime.Read().Outbox);
+                Assert.Equal(3, runtime.Read().Schema); Assert.Empty(runtime.Read().Outbox);
                 Assert.Single(runtime.Read().Proposals[0].Consents); Assert.Equal("local", runtime.Read().Notices[0].Delivery);
                 Assert.Equal(keys, File.ReadAllBytes(Path.Combine(data, "keys.json")));
             }
             using var upgraded = new AuthenticatedStore(data);
             Assert.Throws<QueueException>(() => upgraded.Write(Guid.NewGuid(), "fixture", "DowngradeAttempt", s => { s.Schema = 1; return true; }));
-            Assert.Equal(2, upgraded.Read().Schema);
+            Assert.Equal(3, upgraded.Read().Schema);
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
@@ -245,7 +307,7 @@ public sealed class HubIntegrationTests
     [Fact] public void UnchangedConnectionDoesNotRestartCoverageAndKeyClearingRequiresConfirmation()
     {
         var s = QueueRulesTests.State(); s.Seerr = new() { BaseUrl = "https://seerr.invalid", ApiKey = "fixture-secret", JellyfinServerId = "fixture" };
-        var coverage = s.CoverageSince;
+        var coverage = s.CoverageSince;var healthy=s.CoverageHealthy;
         HubAdapter.SettingsChange(s, new(HubAdapter.Revision(s), Guid.NewGuid(), Seerr: new(ApiKey: null)), "fixture", QueueRulesTests.Now);
         Assert.Equal("fixture-secret", s.Seerr.ApiKey); Assert.Equal(coverage, s.CoverageSince); Assert.Equal(0, s.Seerr.Revision);
         var before = JsonSerializer.Serialize(s);
@@ -253,6 +315,12 @@ public sealed class HubIntegrationTests
             new(HubAdapter.Revision(s), Guid.NewGuid(), Seerr: new(ClearApiKey: true)), "fixture", QueueRulesTests.Now));
         Assert.Equal(before, JsonSerializer.Serialize(s));
         HubAdapter.SettingsChange(s, new(HubAdapter.Revision(s), Guid.NewGuid(), Seerr: new(ClearApiKey: true, ConfirmClear: true)), "fixture", QueueRulesTests.Now);
-        Assert.Empty(s.Seerr.ApiKey); Assert.Equal(1, s.Seerr.Revision); Assert.False(s.CoverageHealthy);
+        Assert.Empty(s.Seerr.ApiKey); Assert.Equal(1, s.Seerr.Revision); Assert.Equal(healthy,s.CoverageHealthy);Assert.Equal(coverage,s.CoverageSince);
+    }
+    [Fact]public void HubConnectionUpdateCannotForwardRetainedKeyToChangedEndpoint(){
+        var s=QueueRulesTests.State();s.Seerr=new(){BaseUrl="https://old.invalid",ApiKey="fixture-secret",JellyfinServerId="fixture"};
+        var before=JsonSerializer.Serialize(s);
+        Assert.Throws<QueueException>(()=>HubAdapter.SettingsChange(s,new(HubAdapter.Revision(s),Guid.NewGuid(),Seerr:new(BaseUrl:"https://new.invalid")),"fixture",QueueRulesTests.Now));
+        Assert.Equal(before,JsonSerializer.Serialize(s));
     }
 }

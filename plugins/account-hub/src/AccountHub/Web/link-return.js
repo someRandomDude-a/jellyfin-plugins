@@ -3,7 +3,7 @@
     'use strict';
     if(window.__accountHubLinkReturn)return;window.__accountHubLinkReturn=true;
     const server=new URL('../../',document.currentScript.src);
-    let busy=false,finished=false,timer,started;
+    let busy=false,finished=false,timer,started,factorAttempts=0;
     // Native Security can return to plain /web after verification, dropping the
     // native-login route's url parameter. Retain only short-lived intent, never
     // a link challenge, user identity, cookie nonce or authentication credential.
@@ -19,7 +19,7 @@
         return !login&&(direct||intent());
     }
     function fail(id){
-        finished=true;clearIntent();clearTimeout(timer);clearInterval(watch);
+        finished=true;clearIntent();clearTimeout(timer);
         const status=document.createElement('p');status.className='infoBanner';status.setAttribute('role','alert');
         status.textContent='This account connection could not be resumed. Reopen the original link to review it.'+(typeof id==='string'&&/^[a-f0-9-]{36}$/i.test(id)?' Error ID: '+id:'');
         document.body.append(status);
@@ -28,7 +28,7 @@
         if(finished||busy||!marked())return;
         started??=Date.now();if(Date.now()-started>60000){fail();return;}
         const client=window.ApiClient,token=client?.accessToken?.();
-        if(!token){clearTimeout(timer);timer=setTimeout(()=>void resume(),250);return;}
+        if(!token){schedule(1000);return;}
         try{
             const address=new URL(client.serverAddress(),location.href);
             if(address.href.replace(/\/+$/,'')!==server.href.replace(/\/+$/,'')||typeof token!=='string'||!/^[A-Za-z0-9._~+/=-]{1,4096}$/.test(token)){fail();return;}
@@ -37,22 +37,38 @@
         try{
             const response=await fetch(new URL('AccountHub/api/v1/discord/link/continuation',server),{method:'POST',credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:controller.signal,headers:{Authorization:'MediaBrowser Token="'+token+'"','Content-Type':'application/json'},body:'{}'});
             const result=await response.json().catch(()=>({}));
-            if(!marked()||token!==window.ApiClient?.accessToken?.()){finished=true;clearIntent();clearInterval(watch);return;}
+            if(finished||!marked()||token!==window.ApiClient?.accessToken?.()){finished=true;clearIntent();clearTimeout(timer);return;}
             // Only an explicit native pre-effect factor denial may be checked
             // again. Network/unknown outcomes never replay the one-use handoff.
-            if([401,403].includes(response.status)&&result.twoFactorRequired===true){timer=setTimeout(()=>void resume(),1000);return;}
+            if([401,403].includes(response.status)&&result.twoFactorRequired===true){schedule(1000 * 2 ** Math.min(factorAttempts++, 3));return;}
             if(!response.ok||result.ok!==true||!/[A-Za-z0-9_-]{43}/.test(result.data?.token||'')||result.data.token.length!==43){fail(result.error?.errorId||result.errorId||response.headers.get('X-Suite-Error-Id'));return;}
-            finished=true;clearIntent();clearInterval(watch);location.replace(new URL('AccountHub/discord/link#token='+result.data.token,server).href);
+            finished=true;clearIntent();clearTimeout(timer);location.replace(new URL('AccountHub/discord/link#token='+result.data.token,server).href);
         }catch{fail();}
         finally{clearTimeout(deadline);busy=false;}
     }
-    const check=()=>{if(!marked()){clearTimeout(timer);started=undefined;return;}void resume();};
-    // Native's SPA router can use history.pushState without a hashchange event.
-    // The timer checks only the credential-free marker; it never retries a request.
-    const watch=setInterval(check,500);
+    function schedule(delay){
+        if(!timer)timer=setTimeout(()=>{timer=undefined;check();},delay);
+    }
+    function check(){
+        if(finished||busy||document.hidden)return;
+        if(!marked()){
+            started=undefined;
+            clearTimeout(timer);timer=undefined;
+            return;
+        }
+        if(!timer)void resume();
+    }
+    // Native can use pushState without a hashchange. Wake on navigation or a
+    // Jellyfin view event; only a tab with pending sign-in intent needs a timer.
+    window.navigation?.addEventListener('currententrychange',check);
+    document.addEventListener('viewshow',check,true);
+    document.addEventListener('visibilitychange',()=>{
+        if(document.hidden){clearTimeout(timer);timer=undefined;}
+        else check();
+    });
     addEventListener('hashchange',check);addEventListener('popstate',check);addEventListener('focus',check);
     // Jellyfin also bubbles a CustomEvent named pagehide for SPA views; only
     // a real browser page transition should stop the return helper.
-    addEventListener('pagehide',event=>{if(!(event instanceof PageTransitionEvent))return;finished=true;clearTimeout(timer);clearInterval(watch);});
+    addEventListener('pagehide',event=>{if(!(event instanceof PageTransitionEvent))return;finished=true;clearTimeout(timer);});
     check();
 })();

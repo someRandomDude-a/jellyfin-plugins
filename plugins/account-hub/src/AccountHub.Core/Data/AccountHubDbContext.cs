@@ -13,6 +13,8 @@ public sealed class AccountHubDbContext(DbContextOptions<AccountHubDbContext> op
     public DbSet<OnboardingInvite> OnboardingInvites => Set<OnboardingInvite>();
     public DbSet<InviteProvisioning> InviteProvisioning => Set<InviteProvisioning>();
     public DbSet<InviteSecretDelivery> InviteSecretDeliveries => Set<InviteSecretDelivery>();
+    public DbSet<InviteSeerrHandoff> InviteSeerrHandoffs => Set<InviteSeerrHandoff>();
+    public DbSet<InviteDiscordProof> InviteDiscordProofs => Set<InviteDiscordProof>();
 
     protected override void OnModelCreating(ModelBuilder model)
     {

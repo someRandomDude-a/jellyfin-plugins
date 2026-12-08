@@ -29,8 +29,7 @@ public sealed class SeerrReconcileWorker(SeerrLifecycle lifecycle, HubStore hub,
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
-        do
+        while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
@@ -39,11 +38,14 @@ public sealed class SeerrReconcileWorker(SeerrLifecycle lifecycle, HubStore hub,
                     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                     deadline.CancelAfter(TimeSpan.FromSeconds(90));
                     await lifecycle.TickAsync(deadline.Token);
+                    await lifecycle.WaitForWorkAsync(stoppingToken);
+                    continue;
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception) { logger.LogWarning("Seerr reconciliation paused; inspect administrator job health. No upstream content or identities are logged."); }
-        } while (await timer.WaitForNextTickAsync(stoppingToken));
+            await Task.Delay(TimeSpan.FromSeconds(15), stoppingToken);
+        }
     }
 }
 public static class SeerrRegistration
@@ -54,6 +56,9 @@ public static class SeerrRegistration
         services.AddSingleton<SeerrStore>(); services.AddSingleton<SeerrLifecycle>();
         services.AddSingleton<ISeerrDirectory, SeerrNativeDirectory>(); services.AddSingleton<ISeerrEvents, SeerrEvents>();
         services.AddSingleton<SeerrConnectionDiscovery>(); services.AddSingleton<ISeerrUpstream, SeerrUpstream>();
+        services.AddSingleton<SeerrRequesterProvider>();
+        services.AddKeyedSingleton<Func<CancellationToken, Task<(string BaseUrl, Func<string, int, CancellationToken, Task<JsonElement>> Read)?>>>(
+            AccountHub.Api.SeerrRequesterContract.ServiceKey, (sp, _) => sp.GetRequiredService<SeerrRequesterProvider>().OpenAsync);
         services.AddHostedService<SeerrReconcileWorker>(); return services;
     }
 }

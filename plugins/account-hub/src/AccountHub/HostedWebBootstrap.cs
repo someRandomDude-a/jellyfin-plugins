@@ -28,6 +28,11 @@ public sealed class HostedWebBootstrap(RequestDelegate next, IServerApplicationH
             if (anchor >= 0)
             {
                 var tags="";
+                if (!html.Contains("data-account-hub-invitations", StringComparison.Ordinal))
+                {
+                    var invitations = System.Net.WebUtility.HtmlEncode(context.Request.PathBase + prefix + "/AccountHub/assets/invite-navigation.js");
+                    tags += $"<script defer data-account-hub-invitations src=\"{invitations}\"></script>";
+                }
                 if(!html.Contains("data-account-hub-link-return",StringComparison.Ordinal)){
                     var resume=System.Net.WebUtility.HtmlEncode(context.Request.PathBase+prefix+"/AccountHub/assets/link-return.js");
                     tags+=$"<script defer data-account-hub-link-return src=\"{resume}\"></script>";

@@ -11,7 +11,6 @@ public sealed class CompositeWorker(IHubMaintenance maintenance, HubStore store,
     {
         BackgroundService? delivery = null;
         health.Set("notifications", "starting");
-        health.Set("security-refresh", "starting");
         health.Set("lifecycle-maintenance", "starting");
         health.Set("audit-pruning", "waiting");
         try
@@ -22,12 +21,14 @@ public sealed class CompositeWorker(IHubMaintenance maintenance, HubStore store,
             {
                 if (!store.Ready)
                 {
-                    foreach (var name in new[] { "notifications", "security-refresh", "lifecycle-maintenance", "audit-pruning" }) health.Set(name, "unavailable");
+                    foreach (var name in new[] { "notifications", "lifecycle-maintenance", "audit-pruning" }) health.Set(name, "unavailable");
                     continue;
                 }
-                await GuardAsync("notifications", async () =>
+                // Delegation is ownership, not evidence that the other plugin's worker runs.
+                var delegated = false;
+                if (await GuardAsync("notifications", async () =>
                 {
-                    if (services?.GetKeyedService<Func<bool>>("Notifications.Owner.1")?.Invoke() == true) return;
+                    if (services?.GetKeyedService<Func<bool>>("Notifications.Owner.1")?.Invoke() == true) { delegated = true; return; }
                     if (delivery?.ExecuteTask?.IsCompleted == true)
                     {
                         // Observe unexpected termination before replacing this read/delivery worker.
@@ -40,8 +41,7 @@ public sealed class CompositeWorker(IHubMaintenance maintenance, HubStore store,
                         try { await candidate.StartAsync(stoppingToken); delivery = candidate; }
                         catch { candidate.Dispose(); throw; }
                     }
-                }, stoppingToken);
-                await GuardAsync("security-refresh", () => maintenance.RefreshSecurityAsync(stoppingToken), stoppingToken);
+                }, stoppingToken) && delegated) health.Set("notifications", "delegated");
                 await GuardAsync("lifecycle-maintenance", () => maintenance.RevokePendingSessionsAsync(stoppingToken), stoppingToken);
                 if (clock.GetUtcNow() >= nextPrune && await GuardAsync("audit-pruning", () => maintenance.PruneAuditAsync(stoppingToken), stoppingToken)) nextPrune = clock.GetUtcNow().AddDays(1);
             } while (await timer.WaitForNextTickAsync(stoppingToken));
@@ -49,7 +49,7 @@ public sealed class CompositeWorker(IHubMaintenance maintenance, HubStore store,
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
         catch
         {
-            foreach (var name in new[] { "notifications", "security-refresh", "lifecycle-maintenance", "audit-pruning" }) health.Set(name, "unavailable");
+            foreach (var name in new[] { "notifications", "lifecycle-maintenance", "audit-pruning" }) health.Set(name, "unavailable");
             logger.LogError("Account Hub background scheduling stopped; inspect worker health. No exception details are logged.");
         }
         finally
@@ -65,7 +65,7 @@ public sealed class CompositeWorker(IHubMaintenance maintenance, HubStore store,
                 try { delivery.Dispose(); } catch { health.Set("notifications", "unavailable"); }
             }
             if (stoppingToken.IsCancellationRequested)
-                foreach (var name in new[] { "notifications", "security-refresh", "lifecycle-maintenance", "audit-pruning" }) health.Set(name, "stopped");
+                foreach (var name in new[] { "notifications", "lifecycle-maintenance", "audit-pruning" }) health.Set(name, "stopped");
         }
     }
 

@@ -33,6 +33,122 @@ public sealed class TestAuthentication(IOptionsMonitor<AuthenticationSchemeOptio
 }
 public sealed class HttpTests
 {
+    [Fact] public async Task PushContentAcceptsOnlyDeviceProofAndNeverNativeOrProducerTokensAsASubstitute() {
+        var f=new Fixture();f.Store.ConfigurePush(0,true,"https://example.test/");await f.Publish(f.Event());var id=Assert.Single(f.Store.Inbox(f.Host.Alice,0,25,null,false)).Id;
+        var subscription=PushPresentationTests.Subscription();var device=f.Store.SavePush(f.Host.Alice,subscription);var stamp=f.Clock.GetUtcNow().ToUnixTimeSeconds();
+        var request=new PushContentRequest(device,id,stamp,PushPresentation.Proof(subscription,id,stamp));
+        await using var app=await App(f);using var anonymous=app.GetTestClient();using var alice=Client(app,f.Host.Alice);
+        var path=Base+"/notifications/push/content";var reply=await anonymous.PostAsJsonAsync(path,request);Assert.Equal(HttpStatusCode.OK,reply.StatusCode);Assert.True(reply.Headers.CacheControl!.NoStore);
+        Assert.Contains("Proposal updated",await reply.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.NotFound,(await alice.PostAsJsonAsync(path,request with{Proof=new string('a',43)})).StatusCode);
+        anonymous.DefaultRequestHeaders.Add("Origin","https://evil.invalid");Assert.Equal(HttpStatusCode.Forbidden,(await anonymous.PostAsJsonAsync(path,request)).StatusCode);
+    }
+    [Fact] public async Task CategoryGroupingApiEnforcesDeclaredScopeNativeRecipientAndCrossAccountIsolation()
+    {
+        var f=new Fixture();f.Service.Register(new("deletion-queue","1",[new("proposal.updated","Proposal","Changes","explicit-users",new(),[]),new("approval.required","Approval","Review","administrators",new(),[])]){Grouping=new("proposalId","Proposal"),PreferenceCategories=[new("category.all","All"){Groupable=true,AppliesTo=["proposal.updated"]}]});
+        await using var app=await App(f);using var alice=Client(app,f.Host.Alice);using var bob=Client(app,f.Host.Bob);using var anonymous=app.GetTestClient();
+        var path=Base+"/notifications/grouping/category";var choice=new NotificationCategoryGroupingPreference("deletion-queue","proposal.updated",false);
+        Assert.Equal(HttpStatusCode.Unauthorized,(await anonymous.PutAsJsonAsync(path,choice)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK,(await alice.PutAsJsonAsync(path,choice)).StatusCode);
+        Assert.Empty(f.Store.CategoryGroupingPreferences(f.Host.Bob));
+        Assert.Equal(HttpStatusCode.NotFound,(await alice.PutAsJsonAsync(path,choice with{Type="missing.type"})).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound,(await alice.PutAsJsonAsync(path,choice with{Type="approval.required"})).StatusCode);
+        using var category=System.Text.Json.JsonDocument.Parse(await alice.GetStringAsync(Base+"/notifications/categories"));
+        var catalog=category.RootElement.GetProperty("data").GetProperty("catalogs")[0];
+        Assert.False(catalog.GetProperty("types")[0].GetProperty("grouping").GetProperty("enabled").GetBoolean());
+        Assert.Equal("category.all",catalog.GetProperty("preferenceCategories")[0].GetProperty("type").GetString());
+    }
+    [Fact] public async Task PushOpenProjectsExpiryAndEligibleBlockedRowsWithoutWritingAnyInboxOrRegistrationState()
+    {
+        var f=new Fixture();var registration=new NotificationRegistration("deletion-queue","1",[new("proposal.updated","Proposal","Changes","explicit-users",new(){ExpireAfterViewHours=1},[])]);
+        f.Service.Register(registration);var first=f.Event() with{Layout=new(){ExpireAfterViewHours=1}};await f.Publish(first);
+        var firstId=Assert.Single(f.Store.Inbox(f.Host.Alice,0,25,null,false)).Id;f.Store.Mark(f.Host.Alice,firstId,false);f.Clock.Now=f.Clock.Now.AddHours(2);
+        f.Store.Preferences(f.Host.Alice,[new("*","*","in-app",false)]);var blocked=f.Event() with{Link="web/index.html#/details?id=fixture"};await f.Publish(blocked);
+        f.Store.Preferences(f.Host.Alice,[new("*","*","in-app",true)]);
+        f.Host.Registrations.Add(registration with{Version="2",Types=[registration.Types[0] with{PushNavigation="link"}]});
+        using var db=new Microsoft.Data.Sqlite.SqliteConnection("Pooling=False;Data Source="+f.Options.DatabasePath);db.Open();
+        string Query(string sql){using var cmd=db.CreateCommand();cmd.CommandText=sql;using var r=cmd.ExecuteReader();var rows=new List<string>();while(r.Read())rows.Add(string.Join("|",Enumerable.Range(0,r.FieldCount).Select(i=>r.IsDBNull(i)?"<null>":r.GetValue(i).ToString())));return string.Join("\n",rows);}
+        var blockedId=Guid.Parse(Query($"SELECT id FROM nh_inbox WHERE json_extract(event,'$.eventId')='{blocked.EventId:D}'"));
+        string Snapshot()=>Query("SELECT id,event,is_read,dismissed FROM nh_inbox ORDER BY id")+Query("SELECT id,user_id FROM nh_suppressed ORDER BY id")+Query("SELECT source,revision,json FROM notification_registrations ORDER BY source");
+        var before=Snapshot();await using var app=await App(f);using var alice=Client(app,f.Host.Alice);
+        using(var expired=JsonDocument.Parse(await alice.GetStringAsync(Base+$"/notifications/{firstId}/open"))){var row=expired.RootElement.GetProperty("data").GetProperty("notification");Assert.True(row.GetProperty("read").GetBoolean());Assert.True(row.GetProperty("dismissed").GetBoolean());}
+        using(var restored=JsonDocument.Parse(await alice.GetStringAsync(Base+$"/notifications/{blockedId}/open"))){var data=restored.RootElement.GetProperty("data");Assert.True(data.GetProperty("notification").GetProperty("event").GetProperty("retroactive").GetBoolean());Assert.Equal(blocked.Link,data.GetProperty("destination").GetString());}
+        Assert.Equal(before,Snapshot());Assert.Empty(f.Host.Audit);
+        f.Store.Preferences(f.Host.Alice,[new("*","*","in-app",false)]);var muted=Snapshot();
+        Assert.Equal(HttpStatusCode.NotFound,(await alice.GetAsync(Base+$"/notifications/{blockedId}/open")).StatusCode);Assert.Equal(muted,Snapshot());
+        using var bob=Client(app,f.Host.Bob);Assert.Equal(HttpStatusCode.NotFound,(await bob.GetAsync(Base+$"/notifications/{blockedId}/open")).StatusCode);
+    }
+    [Theory] [InlineData(null)] [InlineData("notification")] [InlineData("link")]
+    public async Task PushOpenUsesInternalPolicyAndLiveRecipientAccessWithoutMutation(string? policy)
+    {
+        var f=new Fixture();f.Service.Register(new("notifications","1",[new("library.movie.added","New movie","Available","explicit-users",new(),[]){PushNavigation=policy}]));
+        f.Store.SetPreference(f.Host.Alice,new("notifications","category.library.requested","in-app",true));
+        var link="web/index.html#/details?id="+Guid.NewGuid();var entry=f.Event() with{Source="notifications",Type="library.movie.added",Link=link,Audience=[f.Host.Alice,f.Host.Bob],Metadata=new(){["libraryCategories"]="requested"}};await f.Publish(entry);
+        var id=f.Store.Inbox(f.Host.Alice,0,25,null,false).Single().Id;
+        await using var app=await App(f);using var alice=Client(app,f.Host.Alice);using var bob=Client(app,f.Host.Bob);using var anonymous=app.GetTestClient();
+        var path=Base+$"/notifications/{id}/open";
+        Assert.Equal(HttpStatusCode.Unauthorized,(await anonymous.GetAsync(path)).StatusCode);Assert.Equal(HttpStatusCode.NotFound,(await bob.GetAsync(path)).StatusCode);
+        var reply=await alice.GetAsync(path);Assert.Equal(HttpStatusCode.OK,reply.StatusCode);Assert.True(reply.Headers.CacheControl!.NoStore);
+        var text=await reply.Content.ReadAsStringAsync();Assert.DoesNotContain(f.Host.Bob.ToString(),text);using var json=JsonDocument.Parse(text);var data=json.RootElement.GetProperty("data");
+        Assert.Equal(policy=="link"?link:null,data.GetProperty("destination").GetString());Assert.False(data.GetProperty("notification").GetProperty("read").GetBoolean());Assert.Empty(f.Host.Audit);
+        f.Store.Mark(f.Host.Alice,id,true);using var history=JsonDocument.Parse(await alice.GetStringAsync(path));Assert.True(history.RootElement.GetProperty("data").GetProperty("notification").GetProperty("dismissed").GetBoolean());
+        f.Host.LibraryDenied.Add(f.Host.Alice);Assert.Equal(HttpStatusCode.NotFound,(await alice.GetAsync(path)).StatusCode);
+    }
+    [Fact] public void InvalidProducerPushPolicyIsRejectedWithoutInventingNavigation()
+    {
+        var f=new Fixture();Assert.Throws<NotificationException>(()=>f.Service.Register(new("notifications","1",[new("library.movie.added","New movie","Available","explicit-users",new(),[]){PushNavigation="javascript:bad"}])));
+        Assert.Empty(f.Service.Catalog());
+    }
+    [Fact]
+    public async Task InboxReadChecksLiveAccessAndDoesNotMarkAReplacementEvent()
+    {
+        var f = new Fixture();
+        f.Service.Register(new("notifications", "1", [new("library.episode.added", "New episodes", "Available", "explicit-users", new(), [])]));
+        f.Store.SetPreference(f.Host.Alice, new("notifications", "category.library.requested", "in-app", true));
+        var library = f.Event() with { Source = "account-hub", Type = "library.episode.added", Metadata = new() { ["libraryCategories"] = "requested" } };
+        var libraryId = Assert.Single((await f.Publish(library)).NotificationIds);
+        var original = f.Event() with { DedupeKey = "read-version" };
+        var id = Assert.Single((await f.Service.PublishAsync(original, Fixture.Hash(original), default, upsert: true)).NotificationIds);
+        var snapshot = f.Store.Inbox(f.Host.Alice, 0, 25, null, true).Single(row => row.Id == id);
+        var path = $"{Base}/notifications";
+        await using var app = await App(f);
+        using var alice = Client(app, f.Host.Alice);
+        using var open = JsonDocument.Parse(await alice.GetStringAsync($"{path}/{libraryId}/open"));
+        var scope = open.RootElement.GetProperty("data").GetProperty("notification").GetProperty("settingsScope");
+        Assert.Equal("notifications", scope.GetProperty("source").GetString());
+        Assert.Equal("library.episode.added", scope.GetProperty("type").GetString());
+
+        var updated = original with { EventId = Guid.NewGuid(), OccurredAt = original.OccurredAt.AddSeconds(1), Body = "New update" };
+        await f.Service.PublishAsync(updated, Fixture.Hash(updated), default, upsert: true);
+        var stale = await alice.PostAsync($"{path}/{id}/read?eventId={original.EventId}", null);
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.Equal(0, f.Store.ReadAll(f.Host.Alice, [snapshot]));
+        f.Host.LibraryDenied.Add(f.Host.Alice);
+        var denied = await alice.PostAsync($"{path}/{libraryId}/read?eventId={library.EventId}", null);
+        Assert.Equal(HttpStatusCode.NotFound, denied.StatusCode);
+        var all = await alice.PostAsync($"{path}/read-all", null);
+        all.EnsureSuccessStatusCode();
+        using var result = JsonDocument.Parse(await all.Content.ReadAsStringAsync());
+        Assert.Equal(1, result.RootElement.GetProperty("data").GetProperty("marked").GetInt32());
+        var rows = f.Store.Inbox(f.Host.Alice, 0, 25, null, false);
+        var read = rows.Single(row => row.Id == id);
+        Assert.True(read.Read);
+        Assert.NotNull(read.Event.FirstViewedAt);
+        Assert.False(rows.Single(row => row.Id == libraryId).Read);
+    }
+    [Fact] public async Task PushOpenUsesCurrentRegistrationAndNeverLetsExternalTokensChangeIt()
+    {
+        var f=new Fixture();NotificationRegistration Registration(string? policy)=>new("notifications","1",[new("library.movie.added","New movie","Available","explicit-users",new(),[]){PushNavigation=policy}]);
+        f.Store.SetPreference(f.Host.Alice,new("notifications","category.library.requested","in-app",true));
+        f.Service.Register(Registration("link"));var entry=f.Event() with{Source="notifications",Type="library.movie.added",Link="web/index.html#/details?id=fixture",Metadata=new(){["libraryCategories"]="requested"}};await f.Publish(entry);
+        var id=Assert.Single(f.Store.Inbox(f.Host.Alice,0,25,null,false)).Id;await using var app=await App(f);using var alice=Client(app,f.Host.Alice);
+        async Task<string?> Destination(){using var json=JsonDocument.Parse(await alice.GetStringAsync(Base+$"/notifications/{id}/open"));return json.RootElement.GetProperty("data").GetProperty("destination").GetString();}
+        Assert.Equal(entry.Link,await Destination());
+        Fixture.Ok(await f.Dispatch("notifications.register",Registration(null),new("notifications",["notifications:write","notifications:admin"])),false);
+        Assert.Equal(entry.Link,await Destination());
+        f.Service.Register(Registration(null));Assert.Null(await Destination());
+        Assert.False(Assert.Single(f.Store.Inbox(f.Host.Alice,0,25,null,false)).Read);Assert.Empty(f.Host.Audit);
+    }
     [Theory][InlineData(false,false)][InlineData(false,true)][InlineData(true,false)][InlineData(true,true)]
     public async Task DiscordControlsRequireAnAvailableProviderAndPersonalLink(bool available,bool linked)
     {
@@ -127,8 +243,16 @@ public sealed class HttpTests
         Assert.Equal(HttpStatusCode.OK,(await bob.PutAsJsonAsync(Base+"/settings/notifications/types/defaults",update)).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict,(await bob.PutAsJsonAsync(Base+"/settings/notifications/types/defaults",update)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest,(await bob.PutAsJsonAsync(Base+"/settings/notifications/types/defaults",update with{Revision=2,Defaults=new(Importance:"administrator")})).StatusCode);
-        Assert.Contains("Simulated",await bob.GetStringAsync(Base+"/settings/notifications/types"));
-        Assert.Contains("\"importance\":\"low\"",await alice.GetStringAsync(Base+"/notifications/categories"));
+        var settings = await bob.GetStringAsync(Base + "/settings/notifications/types");
+        var categories = await alice.GetStringAsync(Base + "/notifications/categories");
+        Assert.Contains("Simulated", settings);
+        Assert.Contains("\"importance\":\"low\"", categories);
+        using var adminData = JsonDocument.Parse(settings);
+        using var personalData = JsonDocument.Parse(categories);
+        var adminModes = adminData.RootElement.GetProperty("data").GetProperty("deliveryModes");
+        var personalModes = personalData.RootElement.GetProperty("data").GetProperty("deliveryModes");
+        Assert.Equal(adminModes.GetRawText(), personalModes.GetRawText());
+        Assert.Equal(new[] { "silent", "low", "normal", "high" }, personalModes.EnumerateArray().Select(mode => mode.GetProperty("value").GetString()));
         Assert.Empty(f.Store.Inbox(f.Host.Alice,0,25,null,false));Assert.Null(f.Store.Claim());Assert.Empty(f.Bot.Sent);
     }
     [Fact]
@@ -165,13 +289,39 @@ public sealed class HttpTests
         Assert.Contains("\"count\":0", await client.GetStringAsync(Base + "/notifications/unread-count"));
     }
     private const string Base = "/AccountHub/api/v1";
-    [Fact]public async Task BlockedTabIsRecipientScopedReadOnlyAndPersonalImportanceDoesNotRequireAdministrator(){
+    [Fact]public async Task BlockedTabIsRecipientScopedAndCannotRunProducerActions(){
         var f=new Fixture();f.Store.Preferences(f.Host.Alice,[new("*","*","in-app",false)]);await f.Publish(f.Event());await using var app=await App(f);using var alice=Client(app,f.Host.Alice);using var bob=Client(app,f.Host.Bob);
         var blocked=await alice.GetStringAsync(Base+"/notifications?blocked=true");Assert.Contains("Proposal updated",blocked);using var parsed=JsonDocument.Parse(blocked);var id=parsed.RootElement.GetProperty("data").GetProperty("notifications")[0].GetProperty("id").GetGuid();
         Assert.DoesNotContain("Proposal updated",await bob.GetStringAsync(Base+"/notifications?blocked=true"));Assert.Equal(HttpStatusCode.NotFound,(await alice.PostAsJsonAsync(Base+"/notifications/"+id+"/actions",new{id="allow",commandId=Guid.NewGuid(),revision=0,snapshot=""})).StatusCode);
-        (await alice.PutAsJsonAsync(Base+"/notifications/preferences/rule",new Preference("deletion-queue","*","in-app",true){Importance="high"})).EnsureSuccessStatusCode();
+        (await alice.PutAsJsonAsync(Base+"/notifications/preferences/rule",new Preference("deletion-queue","*","in-app",true){Importance="low"})).EnsureSuccessStatusCode();
         (await bob.PutAsJsonAsync(Base+"/notifications/preferences/rule",new Preference("deletion-queue","*","in-app",true){Importance="silent"})).EnsureSuccessStatusCode();
         (await alice.PutAsJsonAsync(Base+"/notifications/preferences/rule",new Preference("*","*","in-app",true))).EnsureSuccessStatusCode();Assert.Contains("\"retroactive\":true",await alice.GetStringAsync(Base+"/notifications"));
+    }
+    [Theory]
+    [InlineData("history")]
+    [InlineData("blocked")]
+    public async Task DeleteArchivedRequiresTheRecipientAndExactArchivedVersion(string view)
+    {
+        var f = new Fixture();
+        if (view == "blocked") f.Store.Preferences(f.Host.Alice, [new("*", "*", "in-app", false)]);
+        var entry = f.Event();
+        await f.Publish(entry);
+        var row = Assert.Single(f.Store.Inbox(f.Host.Alice, 0, 25, null, false, blocked: view == "blocked"));
+        await using var app = await App(f);
+        using var alice = Client(app, f.Host.Alice);
+        using var admin = Client(app, f.Host.Bob);
+        var path = $"{Base}/notifications/{row.Id}?view={view}&eventId={entry.EventId}";
+        if (view == "history")
+        {
+            Assert.Equal(HttpStatusCode.NotFound, (await alice.DeleteAsync(path)).StatusCode);
+            (await alice.PostAsJsonAsync($"{Base}/notifications/{row.Id}/dismiss", new { })).EnsureSuccessStatusCode();
+        }
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.DeleteAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await alice.DeleteAsync(path.Replace(entry.EventId.ToString(), Guid.NewGuid().ToString()))).StatusCode);
+        (await alice.DeleteAsync(path)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.NotFound, (await alice.DeleteAsync(path)).StatusCode);
+        Assert.Equal("duplicate", (await f.Publish(entry)).Status);
+        Assert.Empty(f.Store.Inbox(f.Host.Alice, 0, 25, null, false, history: view == "history", blocked: view == "blocked"));
     }
     [Fact]
     public async Task PersonalCategoriesExcludeAdministratorDefinitionsAndServerLayouts()
@@ -191,12 +341,21 @@ public sealed class HttpTests
         Assert.DoesNotContain("Administrator approvals", await bob.GetStringAsync(Base + "/notifications/categories"));
     }
     [Fact]
-    public async Task AnyUserCanSaveOwnImportanceInSingleOrBatchRulesWithoutGainingAdministration()
+    public async Task PersonalPushModesRequireAnEnrolledDeviceInSingleAndBatchRules()
     {
         var f = new Fixture(); await using var app = await App(f); using var alice = Client(app, f.Host.Alice); using var anonymous = Client(app);
         var rule = new Preference("account-hub", "category.library.watchlisted", "in-app", true) { Importance = "high" };
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PutAsJsonAsync(Base + "/notifications/preferences/rule", rule)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await alice.PutAsJsonAsync(Base + "/notifications/preferences/rule", rule)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await alice.PutAsJsonAsync(Base + "/notifications/preferences", new[] { rule })).StatusCode);
+        Assert.Empty(f.Store.Preferences(f.Host.Alice));
+        f.Store.ConfigurePush(0, true, "https://example.test/");
+        var id = f.Store.SavePush(f.Host.Alice, WebPushTests.Subscription());
         (await alice.PutAsJsonAsync(Base + "/notifications/preferences", new[] { rule })).EnsureSuccessStatusCode();
+        (await alice.PutAsJsonAsync(Base + "/notifications/preferences/rule", rule with { Importance = "normal" })).EnsureSuccessStatusCode();
+        (await alice.PutAsJsonAsync(Base + "/notifications/preferences/rule", rule)).EnsureSuccessStatusCode();
+        f.Store.RemovePush(f.Host.Alice, id);
+        (await alice.PutAsJsonAsync(Base + "/notifications/preferences/rule", rule with { Enabled = false })).EnsureSuccessStatusCode();
         Assert.Equal("high", Assert.Single(f.Store.Preferences(f.Host.Alice),p=>p.Source=="notifications").Importance); Assert.Empty(f.Store.Preferences(f.Host.Bob));
         Assert.Equal(HttpStatusCode.Forbidden, (await alice.GetAsync(Base + "/settings/notifications/types")).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await alice.PutAsJsonAsync(Base + "/notifications/preferences/rule", rule with { Importance = "urgent-admin" })).StatusCode);
@@ -207,6 +366,7 @@ public sealed class HttpTests
         Assert.Equal(HttpStatusCode.Unauthorized,(await anonymous.GetAsync(Base+"/notifications/push")).StatusCode);
         var worker=await anonymous.GetStringAsync(Base+"/notifications/push/sw.js");Assert.Contains("showNotification",worker);Assert.DoesNotContain("accessToken",worker);
         Assert.Equal(HttpStatusCode.Forbidden,(await alice.PutAsJsonAsync(Base+"/settings/notifications/push",new{revision=0,enabled=true})).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden,(await alice.GetAsync(Base+"/settings/notifications/push")).StatusCode);
         f.Host.Admins.Add(f.Host.Bob);f.Host.DenyStepUp=true;
         Assert.Equal(HttpStatusCode.Forbidden,(await bob.PutAsJsonAsync(Base+"/settings/notifications/push",new{revision=0,enabled=true})).StatusCode);
         f.Host.DenyStepUp=false;(await bob.PutAsJsonAsync(Base+"/settings/notifications/push",new{revision=0,enabled=true})).EnsureSuccessStatusCode();
@@ -214,6 +374,8 @@ public sealed class HttpTests
         (await bob.PutAsJsonAsync(Base+"/settings/notifications/push",new{revision=1,enabled=true,defaultOn=true})).EnsureSuccessStatusCode();
         Assert.Contains("\"defaultOn\":true",await alice.GetStringAsync(Base+"/notifications/push"));
         var settings=await bob.GetStringAsync(Base+"/settings/notifications/push");Assert.DoesNotContain("privateKey",settings);Assert.Contains("\"enabled\":true",settings);
+        Assert.Contains("\"deliveryHealth\":",settings);Assert.Contains("\"claimedOrNeedsReview\":0",settings);
+        Assert.DoesNotContain("deliveryHealth",await alice.GetStringAsync(Base+"/notifications/push"));
     }
     [Theory]
     [InlineData("expired")]
@@ -230,18 +392,92 @@ public sealed class HttpTests
         using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await Assert.ThrowsAnyAsync<Exception>(()=>ws.ConnectAsync(new Uri("http://localhost"+Base+"/notifications/live"),deadline.Token));
     }
-    [Fact]public async Task LiveSocketUsesSingleUseNativeSessionGrantAndSendsNoNotificationContent(){
-        var f=new Fixture();await using var app=await App(f);using var client=Client(app,f.Host.Alice);
-        using var reply=await client.PostAsJsonAsync(Base+"/notifications/live-ticket",new{});reply.EnsureSuccessStatusCode();
-        using var grant=JsonDocument.Parse(await reply.Content.ReadAsStringAsync());var ticket=grant.RootElement.GetProperty("data").GetProperty("ticket").GetString()!;
-        var ws=app.GetTestServer().CreateWebSocketClient();ws.SubProtocols.Add("notifications.v1");ws.SubProtocols.Add("ticket."+ticket);ws.ConfigureRequest=request=>request.Headers["Origin"]="http://localhost";
-        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(15));using var socket=await ws.ConnectAsync(new Uri("http://localhost"+Base+"/notifications/live"),deadline.Token);
-        var buffer=new byte[256];var first=await socket.ReceiveAsync(buffer.AsMemory(),deadline.Token);Assert.Equal("changed",Encoding.UTF8.GetString(buffer,0,first.Count));
-        var before=f.Store.LiveDigest(f.Host.Alice);await f.Publish(f.Event() with{Audience=[f.Host.Bob],Title="Other user's secret"});Assert.Equal(before,f.Store.LiveDigest(f.Host.Alice));
-        await f.Publish(f.Event() with{Title="Private title never sent on socket"});var second=await socket.ReceiveAsync(buffer.AsMemory(),deadline.Token);Assert.Equal("changed",Encoding.UTF8.GetString(buffer,0,second.Count));
-        var replay=app.GetTestServer().CreateWebSocketClient();replay.SubProtocols.Add("notifications.v1");replay.SubProtocols.Add("ticket."+ticket);replay.ConfigureRequest=request=>request.Headers["Origin"]="http://localhost";
-        await Assert.ThrowsAnyAsync<Exception>(()=>replay.ConnectAsync(new Uri("http://localhost"+Base+"/notifications/live"),deadline.Token));
-        await socket.CloseAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure,"Done",deadline.Token);
+    [Fact]
+    public async Task LiveSocketUsesSingleUseNativeSessionGrantAndSendsNoNotificationContent()
+    {
+        var f = new Fixture();
+        await using var app = await App(f);
+        using var client = Client(app, f.Host.Alice);
+        using var otherClient = Client(app, f.Host.Bob);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ct = deadline.Token;
+        var (connected, ticket) = await OpenLiveAsync(app, client, ct);
+        using var socket = connected;
+        await ReceiveInvalidationAsync(socket, ct);
+        var (other, _) = await OpenLiveAsync(app, otherClient, ct);
+        using var otherSocket = other;
+        await ReceiveInvalidationAsync(otherSocket, ct);
+        var otherUpdate = ReceiveInvalidationAsync(otherSocket, ct);
+        await f.Publish(f.Event() with { Title = "Private title never sent on socket" });
+        await ReceiveInvalidationAsync(socket, ct);
+        var next = ReceiveInvalidationAsync(socket, ct);
+        await f.Publish(f.Event() with { Title = "Another update for Alice" });
+        await next;
+        Assert.False(otherUpdate.IsCompleted);
+        await f.Publish(f.Event() with { Audience = [f.Host.Bob] });
+        await otherUpdate;
+        var replay = app.GetTestServer().CreateWebSocketClient();
+        replay.SubProtocols.Add("notifications.v1");
+        replay.SubProtocols.Add("ticket." + ticket);
+        replay.ConfigureRequest = request => request.Headers["Origin"] = "http://localhost";
+        await Assert.ThrowsAnyAsync<Exception>(() => replay.ConnectAsync(new Uri("http://localhost" + Base + "/notifications/live"), ct));
+        await socket.CloseAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, "Done", ct);
+    }
+    [Fact]
+    public async Task LiveSocketsInvalidateBothTabsWhenAnExistingRowIsRestoredAndWhenItExpires()
+    {
+        var f = new Fixture();
+        var entry = f.Event() with { Layout = new() { ExpireAfterViewHours = 1 } };
+        f.Store.Preferences(f.Host.Alice, [new("*", "*", "in-app", false)]);
+        await f.Publish(entry);
+        var row = Assert.Single(f.Store.Inbox(f.Host.Alice, 0, 25, null, false, blocked: true));
+        await using var app = await App(f);
+        using var client = Client(app, f.Host.Alice);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = deadline.Token;
+        var (first, _) = await OpenLiveAsync(app, client, ct);
+        using var firstTab = first;
+        var (second, _) = await OpenLiveAsync(app, client, ct);
+        using var secondTab = second;
+        Task BothTabs() => Task.WhenAll(ReceiveInvalidationAsync(firstTab, ct), ReceiveInvalidationAsync(secondTab, ct));
+
+        await BothTabs();
+        using var preference = await client.PutAsJsonAsync(Base + "/notifications/preferences/rule",
+            new Preference("*", "*", "in-app", true), ct);
+        preference.EnsureSuccessStatusCode();
+        await BothTabs();
+        Assert.Contains("\"retroactive\":true", await client.GetStringAsync(Base + "/notifications", ct));
+        await BothTabs(); // GET restored the already-stored row without changing its event ID.
+
+        using var viewed = await client.PostAsync($"{Base}/notifications/{row.Id}/viewed", null, ct);
+        viewed.EnsureSuccessStatusCode();
+        await BothTabs();
+        f.Clock.Now = f.Clock.Now.AddHours(1);
+        await BothTabs(); // The socket must observe expiry before another HTTP call.
+        Assert.Empty(f.Store.Inbox(f.Host.Alice, 0, 25, null, false));
+        Assert.Equal(row.Id, Assert.Single(f.Store.Inbox(f.Host.Alice, 0, 25, null, false, history: true)).Id);
+    }
+
+    private static async Task<(System.Net.WebSockets.WebSocket Socket, string Ticket)> OpenLiveAsync(WebApplication app, HttpClient client, CancellationToken ct)
+    {
+        using var reply = await client.PostAsJsonAsync(Base + "/notifications/live-ticket", new { }, ct);
+        reply.EnsureSuccessStatusCode();
+        using var grant = JsonDocument.Parse(await reply.Content.ReadAsStringAsync(ct));
+        var ticket = grant.RootElement.GetProperty("data").GetProperty("ticket").GetString()!;
+        var ws = app.GetTestServer().CreateWebSocketClient();
+        ws.SubProtocols.Add("notifications.v1");
+        ws.SubProtocols.Add("ticket." + ticket);
+        ws.ConfigureRequest = request => request.Headers["Origin"] = "http://localhost";
+        return (await ws.ConnectAsync(new Uri("http://localhost" + Base + "/notifications/live"), ct), ticket);
+    }
+
+    private static async Task ReceiveInvalidationAsync(System.Net.WebSockets.WebSocket socket, CancellationToken ct)
+    {
+        var buffer = new byte[32];
+        var result = await socket.ReceiveAsync(buffer.AsMemory(), ct);
+        Assert.Equal(System.Net.WebSockets.WebSocketMessageType.Text, result.MessageType);
+        Assert.True(result.EndOfMessage);
+        Assert.Equal("changed", Encoding.UTF8.GetString(buffer, 0, result.Count));
     }
     private static async Task<WebApplication> App(Fixture f, bool basePath = false)
     {

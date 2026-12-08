@@ -84,7 +84,7 @@ function Get-PluginReleaseMetadata {
     if ($metadata.sdkVersion -ne ([version]$metadata.targetAbi).ToString(3)) { throw 'SDK version and target ABI disagree.' }
     if ($metadata.channel -notin @('stable', 'preview')) { throw 'Release channel must be stable or preview.' }
     # Changing these breaks installed-plugin upgrade identity / directory selection.
-    if ($metadata.guid -ne '3de88ba1-6d5c-49f5-854b-65a72f473f21' -or $metadata.name -ne 'Deletion queue') {
+    if ($metadata.guid -ne '3de88ba1-6d5c-49f5-854b-65a72f473f21' -or $metadata.name -ne 'Deletion Requests') {
         throw 'Installed plugin identity must not change during a release.'
     }
     return $metadata

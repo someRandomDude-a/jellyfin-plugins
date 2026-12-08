@@ -8,6 +8,54 @@ namespace Notifications.Tests;
 public sealed class ProducerRoutingTests
 {
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task MissingStandaloneReceiptCapabilityNeverFallsBackToHubOrGenericPublication(bool owner, bool receipts)
+    {
+        var calls = 0; var services = new ServiceCollection();
+        services.AddKeyedSingleton<Func<bool>>(NotificationIntegration.OwnerKey, (_, _) => () => owner);
+        foreach (var key in new[] { Contract.ServiceKey, NotificationIntegration.ServiceKey })
+            services.AddKeyedSingleton<Func<string, CancellationToken, Task<string>>>(key, (_, _) => (_, _) => { calls++; return Task.FromResult("{}"); });
+        if (receipts) services.AddKeyedSingleton<Func<string, CancellationToken, Task<string>>>(NotificationIntegration.InboxReceiptKey, (_, _) => (_, _) => { calls++; return Task.FromResult("{}"); });
+        using var provider = services.BuildServiceProvider(); var client = new NotificationsClient(provider);
+        Assert.False(client.InboxReceiptsAvailable);
+        Assert.Null(await client.InboxReceiptAsync(new(1, "deletion-queue", Guid.NewGuid(), Guid.NewGuid())));
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task ReceiptProviderIgnoringCancellationCannotAccumulateWorkOrManufactureAReceipt()
+    {
+        var calls = 0; var wait = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var services = new ServiceCollection();
+        services.AddKeyedSingleton<Func<bool>>(NotificationIntegration.OwnerKey, (_, _) => () => true);
+        services.AddKeyedSingleton<Func<string, CancellationToken, Task<string>>>(NotificationIntegration.ServiceKey, (_, _) => (_, _) => Task.FromResult("{}"));
+        services.AddKeyedSingleton<Func<string, CancellationToken, Task<string>>>(NotificationIntegration.InboxReceiptKey, (_, _) => (_, _) => { calls++; return wait.Task; });
+        using var provider = services.BuildServiceProvider(); var client = new NotificationsClient(provider);
+        var query = new NotificationReceiptQuery(1, "deletion-queue", Guid.NewGuid(), Guid.NewGuid());
+        using var cancel = new CancellationTokenSource();
+        var pending = client.InboxReceiptAsync(query, cancel.Token); cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        Assert.Null(await client.InboxReceiptAsync(query)); Assert.Equal(1, calls);
+        wait.SetResult(Contract.Serialize(new NotificationInboxReceipt(999, "created", DateTimeOffset.UtcNow)));
+        Assert.Null(await client.InboxReceiptAsync(query)); Assert.Equal(2, calls);
+    }
+    [Fact] public async Task RegisteredReadinessUsesOneLiveHealthCheckAndObservesRecovery()
+    {
+        var ready=true;var calls=new List<string>();var services=new ServiceCollection();
+        services.AddKeyedSingleton<Func<bool>>(NotificationIntegration.OwnerKey,(_,_)=>()=>true);
+        services.AddKeyedSingleton<Func<string,CancellationToken,Task<string>>>(NotificationIntegration.ServiceKey,(_,_) => (json,_)=>{
+            using var request=JsonDocument.Parse(json);var operation=request.RootElement.GetProperty("operation").GetString()!;calls.Add(operation);
+            object data=operation=="hello"?new{apiVersion="1",operations=new[]{"notifications.publish"}}:new{ready,features=new[]{"registered-types","scoped-access","commands"}};
+            return Task.FromResult(Contract.Serialize(Contract.Success(data)));
+        });
+        using var provider=services.BuildServiceProvider();var client=new NotificationsClient(provider);
+        Assert.True(await client.ReadyForRegisteredTypesAsync());ready=false;Assert.False(await client.ReadyForRegisteredTypesAsync());
+        ready=true;Assert.True(await client.ReadyForRegisteredTypesAsync());Assert.True(await new NotificationsClient(provider).ReadyForRegisteredTypesAsync());
+        Assert.Equal(new[]{"hello","health","health","health","health"},calls);
+    }
+    [Theory]
     [InlineData(false, false, false)]
     [InlineData(false, true, false)]
     [InlineData(true, false, false)]

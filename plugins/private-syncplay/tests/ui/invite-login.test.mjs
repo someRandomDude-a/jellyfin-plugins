@@ -8,20 +8,19 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function setup(otherServer=false) {
     const dom=new JSDOM('<html><body><header class="skinHeader"><div class="headerRight"><button class="paper-icon-button-light"></button></div></header></body></html>',
         {url:'https://media.example/jellyfin/web/index.html#!/login.html',runScripts:'outside-only'});
-    const w=dom.window; let signedIn=false,socket=false,refresh,dialogs=0;
+    const w=dom.window; let signedIn=false,socket=false,dialogs=0;
     const calls=[];
     Object.defineProperty(w.document,'currentScript',{value:{src:'https://media.example/jellyfin/PrivateSyncPlay/assets/web.js'}});
     w.HTMLElement.prototype.getClientRects=()=>[{width:10,height:10}];
     w.PrivateSyncPlayUI={dialog:()=>{dialogs++;throw new Error('Native join navigation must not be replaced with a plugin modal');},
         disposeDialogs:()=>{},
         element:(tag,text,parent,className)=>{const node=w.document.createElement(tag);node.className=className;parent.append(node);return node;}};
-    w.setInterval=fn=>{refresh=fn;};
     w.ApiClient={accessToken:()=>signedIn?'account-token':null,isWebSocketOpen:()=>false,
         getUrl:path=>new URL(path,otherServer?'https://different.example/jellyfin/':'https://media.example/jellyfin/').href,
         ajax:async options=>{calls.push(options);if(options.url.endsWith('/Me'))return {RealtimeReady:socket};}};
     w.sessionStorage.setItem('PrivateSyncPlay.Invite:/jellyfin/PrivateSyncPlay/',JSON.stringify({token:'A'.repeat(64),expires:Date.now()+60000}));
     w.eval(source); await tick();
-    return {dom,w,calls,dialogs:()=>dialogs,refresh:()=>refresh(),login:()=>{signedIn=true;},connect:()=>{socket=true;}};
+    return {dom,w,calls,dialogs:()=>dialogs,refresh:()=>w.dispatchEvent(new w.Event('focus')),login:()=>{signedIn=true;},connect:()=>{socket=true;}};
 }
 test('invitation survives sign-in, waits for the native socket, joins once, and leaves GroupJoined navigation to Jellyfin',async()=>{
     const p=await setup();

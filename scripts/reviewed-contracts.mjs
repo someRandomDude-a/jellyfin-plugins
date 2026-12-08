@@ -5,7 +5,9 @@ import { githubJson } from './latest-releases.mjs';
 
 export const reviewedContracts = {
     native: '16ff0f4174be4469fcd605f32e84462831b0d2322322e455140035f171bcbe24',
-    security: '6cabd80b88d56ae4a911483b2b02192b7bb5e77fc21e35cf95457aaeb06db714'
+    // Security v2.8.1 (cecd27fa): consumed contracts reviewed in
+    // docs/dev/security-contract-review.md; this is not automatic version approval.
+    security: '94220ee4a75173efbe320f877f152c3f7673d2f73f8e31e044101f5192e3d2a6'
 };
 export function contractFingerprint(tree, kind) {
     if (!['native', 'security'].includes(kind)) throw Error('Unknown source contract');

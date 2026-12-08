@@ -28,6 +28,8 @@ public sealed class Configuration : BasePluginConfiguration
     public string[] LibraryChannelIds { get; set; } = [];
     public Guid[] LibraryIds { get; set; } = [];
     public bool LibraryDisclosureAcknowledged { get; set; }
+    public bool LibraryArtworkEnabled { get; set; }
+    public string? LibraryEmbedTemplateV1 { get; set; }
     public DateTimeOffset? LibraryEnabledSince { get; set; }
 }
 

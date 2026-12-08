@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><Version>0.2.0</Version></PropertyGroup>
+  <PropertyGroup><Version>1.0.0</Version></PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="DiscordBridge.Tests" />
     <Compile Include="../../../../shared/Jellyfin.StorageSafety/InstallationIdentity.cs" Link="InstallationIdentity.cs" />
     <Compile Include="../../../../shared/Jellyfin.NativeUi/NativeAuthorization.cs" Link="NativeAuthorization.cs" />
     <Compile Include="../../../../shared/Jellyfin.NativeUi/NativeJsonBodyFilter.cs" Link="NativeJsonBodyFilter.cs" />

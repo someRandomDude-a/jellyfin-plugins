@@ -16,10 +16,86 @@ public sealed class LibraryOwnershipTests : IDisposable
     private readonly string root = Path.Combine(Path.GetTempPath(), "opencode", "library-owner-" + Guid.NewGuid().ToString("N"));
     private static readonly DateTimeOffset Now = DateTimeOffset.UtcNow;
     private static LibraryNotice Notice() => new(Guid.NewGuid(), Guid.NewGuid(), [Guid.NewGuid()], "movie", "A movie", "Available now", Now, [Guid.NewGuid()]);
+    [Fact] public void MissingLegacySavedScopeCannotBeImportedAsAllLibraries()
+    {
+        var source = Path.Combine(root, "hub.db"); var old = new LibraryNoticeStore(source);
+        old.SaveSettings(new(0, true) { LibraryIds = [Guid.NewGuid()] });
+        using var db = new SqliteConnection("Data Source=" + source); db.Open(); using var cmd = db.CreateCommand();
+        cmd.CommandText = "DELETE FROM library_notice_scope"; cmd.ExecuteNonQuery();
+        var owner = new LibraryNoticeStore(Path.Combine(root, "notifications.db"));
+        Assert.Throws<InvalidDataException>(() => owner.Import(source, true)); Assert.False(owner.Settings().Enabled);
+        Assert.Throws<InvalidDataException>(() => owner.Import(source, true));
+    }
+    [Theory] [InlineData(true)] [InlineData(false)]
+    public void LostOrInvalidSavedScopeNeverBecomesAllLibraries(bool missing)
+    {
+        var file = Path.Combine(root, "notifications.db"); var store = new LibraryNoticeStore(file);
+        store.SaveSettings(new(0, true) { LibraryIds = [Guid.NewGuid()] });
+        using var db = new SqliteConnection("Data Source=" + file); db.Open(); using var cmd = db.CreateCommand();
+        cmd.CommandText = missing ? "DELETE FROM library_notice_scope" : "UPDATE library_notice_scope SET json='null'"; cmd.ExecuteNonQuery();
+        Assert.Throws<InvalidDataException>(() => store.Settings());
+        Assert.Throws<InvalidDataException>(() => new LibraryNoticeStore(file).Settings());
+        Assert.Throws<InvalidDataException>(() => store.SaveSettings(new(1, true)));
+    }
+    [Fact] public void ImportPreservesLibraryScopeAndDoesNotOverwriteCurrentAdministratorSelection()
+    {
+        var source = Path.Combine(root, "hub.db"); var old = new LibraryNoticeStore(source);
+        var library = Guid.NewGuid(); old.SaveSettings(new(0, true) { LibraryIds = [library] });
+        var owner = new LibraryNoticeStore(Path.Combine(root, "notifications.db")); owner.Import(source, true);
+        Assert.Equal(new[] { library }, owner.Settings().LibraryIds);
+        var settings = owner.Settings(); var another = Guid.NewGuid();
+        owner.SaveSettings(settings with { LibraryIds = [another] });
+        owner.Import(source, true);
+        Assert.Equal(new[] { another }, owner.Settings().LibraryIds);
+        Assert.Equal(new[] { library }, old.Settings().LibraryIds);
+    }
+    [Fact] public void PublishedScopeLossDisablesIntakeUntilExplicitAdministratorReviewWithoutLosingHistory()
+    {
+        var source = Path.Combine(root, "hub.db"); var old = new LibraryNoticeStore(source);
+        old.SaveSettings(new(0, true) { LibraryIds = [Guid.NewGuid()] });
+        var file = Path.Combine(root, "notifications.db"); var owner = new LibraryNoticeStore(file);
+        var notice = Notice(); owner.Capture(notice.ItemId, notice.Kind, Now, notice); Assert.True(owner.TryDiscordClaim(notice.Id));
+        using (var db = new SqliteConnection("Data Source=" + file))
+        {
+            db.Open(); using var cmd = db.CreateCommand();
+            cmd.CommandText = "UPDATE library_notice_schema SET version=1; UPDATE library_notice_settings SET enabled=1; INSERT INTO library_notice_imports VALUES($source); DELETE FROM library_notice_scope; DROP TABLE library_notice_attention";
+            cmd.Parameters.AddWithValue("$source", source); cmd.ExecuteNonQuery();
+        }
+        var upgraded = new LibraryNoticeStore(file);
+        Assert.False(upgraded.Settings().Enabled);
+        Assert.True(JsonSerializer.SerializeToElement(upgraded.Health()).GetProperty("scopeReviewRequired").GetBoolean());
+        var job = Assert.Single(upgraded.Due(Now.AddMinutes(1))); Assert.Equal(notice.Id, job.Id); Assert.Equal(3, job.DiscordState);
+        upgraded.Import(source, true); Assert.False(upgraded.Settings().Enabled);
+        var restarted = new LibraryNoticeStore(file); Assert.False(restarted.Settings().Enabled);
+        var selected = Guid.NewGuid(); restarted.SaveSettings(restarted.Settings() with { Enabled = true, LibraryIds = [selected] });
+        Assert.Equal(new[] { selected }, new LibraryNoticeStore(file).Settings().LibraryIds);
+        Assert.False(JsonSerializer.SerializeToElement(restarted.Health()).GetProperty("scopeReviewRequired").GetBoolean());
+    }
+    [Fact] public void InvalidImportedScopeRollsBackSettingsHistoryAndImportReceipt()
+    {
+        var source = Path.Combine(root, "hub.db"); var old = new LibraryNoticeStore(source); old.SaveSettings(new(0, true));
+        using (var db = new SqliteConnection("Data Source=" + source))
+        {
+            db.Open(); using var cmd = db.CreateCommand(); cmd.CommandText = "UPDATE library_notice_scope SET json='null'"; cmd.ExecuteNonQuery();
+        }
+        var owner = new LibraryNoticeStore(Path.Combine(root, "notifications.db"));
+        Assert.Throws<InvalidDataException>(() => owner.Import(source, true)); Assert.False(owner.Settings().Enabled);
+        Assert.Throws<InvalidDataException>(() => owner.Import(source, true));
+    }
+    [Theory] [InlineData("library_notice_schema")] [InlineData("library_notices")] [InlineData("library_notice_settings")] [InlineData("library_notice_attention")]
+    public void MissingEstablishedModuleTablesAreNotReconstructed(string table)
+    {
+        var file = Path.Combine(root, "notifications.db"); _ = new LibraryNoticeStore(file);
+        using var db = new SqliteConnection("Data Source=" + file); db.Open(); using var cmd = db.CreateCommand();
+        cmd.CommandText = "DROP TABLE " + table; cmd.ExecuteNonQuery();
+        Assert.Throws<InvalidDataException>(() => new LibraryNoticeStore(file));
+        cmd.CommandText = "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=$table"; cmd.Parameters.AddWithValue("$table", table);
+        Assert.Equal(0L, cmd.ExecuteScalar());
+    }
     [Fact] public void ImportPreservesIdsUncertainSendsAndOriginalTablesWithoutReplayingOnRestart()
     {
         var source = Path.Combine(root,"hub.db"); var old = new LibraryNoticeStore(source); var notice = Notice();
-        old.SaveSettings(new(0,true)); old.Capture(notice.ItemId,notice.Kind,Now,notice); old.DiscordClaim(notice.Id);
+        old.SaveSettings(new(0,true)); old.Capture(notice.ItemId,notice.Kind,Now,notice); Assert.True(old.TryDiscordClaim(notice.Id));
         var current = new LibraryNoticeStore(Path.Combine(root,"notifications.db")); current.Import(source,true);
         var job = Assert.Single(current.Due(Now.AddMinutes(1))); Assert.Equal(notice.Id,job.Id); Assert.True(job.LegacyInbox);
         Assert.Equal(3,job.DiscordState); Assert.Equal("account-hub",job.Notice!.LegacySource); Assert.True(current.Settings().Enabled);
@@ -51,6 +127,7 @@ public sealed class LibraryOwnershipTests : IDisposable
         var notice=Notice() with{EnrichmentVersion=2}; var user=notice.Audience[0]; notice=notice with{WatchlistedAudience=[user]};
         var options=new NotificationOptions{DatabasePath=Path.Combine(root,"notifications.db")};
         Directory.CreateDirectory(root); var store=new NotificationStore(options,DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(root,"keys"))),TimeProvider.System);
+        store.SetPreference(user,new("notifications","category.library.watchlisted","in-app",true));
         var host=new Mock<INotificationHost>(); host.SetupGet(h=>h.NotificationRegistrations).Returns(Array.Empty<NotificationRegistration>()); host.Setup(h=>h.UserExistsAsync(user,It.IsAny<CancellationToken>())).ReturnsAsync(true);
         host.Setup(h=>h.CanAccessNotificationAsync(user,It.IsAny<NotificationEvent>(),It.IsAny<CancellationToken>())).ReturnsAsync(true);
         var services=new ServiceCollection(); services.AddSingleton(store); services.AddSingleton(new NotificationService(store,host.Object,options));

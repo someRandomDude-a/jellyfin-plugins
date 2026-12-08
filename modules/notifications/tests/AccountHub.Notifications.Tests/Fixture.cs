@@ -24,11 +24,10 @@ public sealed class FakeHost : INotificationHost
     public HashSet<Guid> Admins { get; } = [];
     public HashSet<Guid> Deleted { get; } = [];
     public HashSet<Guid> LibraryDenied { get; } = [];
+    public Func<Guid,NotificationEvent,Task<string?>> PushImage { get; set; } = (_,_)=>Task.FromResult<string?>(null);
+    public Task<string?> PushImageAsync(Guid user,NotificationEvent entry,CancellationToken ct)=>PushImage(user,entry);
     public Dictionary<Guid, string> Links { get; } = [];
     public bool DiscordAvailable { get; set; }
-    public bool SecurityCompatible { get; set; } = true;
-    public string SecurityAlertMode { get; set; } = "native";
-    public string? SecurityWebhookSecret { get; set; } = new('s', 32);
     public Dictionary<Guid, AuditEvent> Audit { get; } = [];
     public bool DenyStepUp { get; set; }
     public bool FailAudit { get; set; }

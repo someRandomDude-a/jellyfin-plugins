@@ -52,3 +52,21 @@ test('late Discord settings save cannot overwrite a new view or erase its secret
         assert(!d.querySelector('.bridgeStatus').textContent.includes('Settings saved'));
     } finally { dom.window.close(); }
 });
+test('Discord connection test posts valid JSON without sending or saving the token draft', async () => {
+    const { dom, w, d } = await fixture();
+    try {
+        const requests = [];
+        w.fetch = async (url, request) => {
+            requests.push({ url, method: request.method, body: request.body, contentType: request.headers['Content-Type'] });
+            return { ok: false, json: async () => ({ ok: false, error: { code: 'connection_unavailable' } }) };
+        };
+        const token = d.querySelector('.bridgeToken');
+        token.value = 'synthetic-token-draft';
+        d.querySelector('.bridgeTestConnection').click();
+        await turn();
+        assert.deepEqual(requests, [{
+            url: 'DiscordBridge/admin/v1/connection/test', method: 'POST', body: '{}', contentType: 'application/json'
+        }]);
+        assert.equal(token.value, 'synthetic-token-draft');
+    } finally { dom.window.close(); }
+});

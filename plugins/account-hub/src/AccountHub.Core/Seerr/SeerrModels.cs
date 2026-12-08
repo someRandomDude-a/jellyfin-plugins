@@ -11,15 +11,23 @@ public sealed record SeerrQuota(int? Limit, int? Days)
     }
 }
 public sealed record SeerrDesired(long Permissions, SeerrQuota MovieQuota, SeerrQuota TvQuota);
-public sealed record SeerrAccount(int Id, Guid? NativeId, long Permissions, string CreatedAt, string? Username = null);
-public sealed record SeerrCapabilities(string Fingerprint, string Version, long DefaultPermissions, SeerrQuota MovieQuota, SeerrQuota TvQuota, string Source);
+public sealed record SeerrAccount(int Id, Guid? NativeId, long Permissions, string CreatedAt, string? Username = null, bool Jellyfin = true);
+public sealed record SeerrCapabilities(string Fingerprint, string Version, long DefaultPermissions, SeerrQuota MovieQuota, SeerrQuota TvQuota, string Source)
+{
+    public string? LegacyFingerprint { get; init; }
+}
 public sealed record SeerrNativeUser(Guid Id, string Username, bool Administrator, bool Disabled);
 public interface ISeerrDirectory { SeerrNativeUser? Find(Guid id); }
+public interface ISeerrTemplateAuthority
+{
+    Task<bool> MatchesAsync(Guid templateId, Guid userId, SeerrDesired desired, CancellationToken ct);
+}
 public interface ISeerrSession
 {
     SeerrCapabilities Capabilities { get; }
     Task<SeerrAccount?> FindNativeAsync(Guid id, CancellationToken ct);
     Task<SeerrAccount?> FindAsync(int id, CancellationToken ct);
+    Task<IReadOnlyList<SeerrAccount>> ListAccountsAsync(CancellationToken ct) => throw new NotSupportedException();
     Task ImportAsync(Guid id, CancellationToken ct);
     Task<SeerrDesired> ReadDesiredAsync(int id, CancellationToken ct);
     Task ApplyAsync(int id, Guid nativeId, string createdAt, SeerrDesired desired, CancellationToken ct);
@@ -39,7 +47,13 @@ public sealed record SeerrJob
     public int? SeerrId { get; set; }
     public string? AccountCreatedAt { get; set; }
     public SeerrDesired? Desired { get; init; }
+    public Guid? TemplateId { get; init; }
+    // Null on published jobs: do not guess whether a non-null effective policy
+    // was explicit input or inherited from the saved link.
+    public bool? UsesLinkedDesired { get; init; }
     public bool ImportAttempted { get; set; }
+    public bool DeleteAttempted { get; set; }
+    public bool PolicyAttempted { get; set; }
     public int Attempts { get; set; }
     public long Due { get; set; }
     public long Updated { get; set; }
@@ -49,6 +63,7 @@ public sealed record SeerrJob
 }
 public sealed class SeerrState
 {
+    public string? Format { get; set; }
     public SeerrCapabilities? Capabilities { get; set; }
     public List<SeerrLink> Links { get; set; } = [];
     public List<SeerrJob> Jobs { get; set; } = [];

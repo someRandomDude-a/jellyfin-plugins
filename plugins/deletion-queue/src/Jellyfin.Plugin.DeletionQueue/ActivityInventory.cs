@@ -11,7 +11,24 @@ namespace Jellyfin.Plugin.DeletionQueue;
 public sealed class ActivityInventory(ILibraryManager library, IUserManager users, IUserDataManager data,
     ISessionManager sessions, QueueRuntime runtime, TargetResolver targets, TimeProvider clock)
 {
-    public bool Scan(VerifiedTarget target)
+    // Re-read live sessions at the individual effect boundary, even if Jellyfin
+    // has not delivered a playback event since preflight.
+    public bool LivePlaybackClear(VerifiedTarget target)
+    {
+        var live = sessions.Sessions.Take(1025).ToArray();
+        if (live.Length > 1024) return false;
+        var timer = Stopwatch.StartNew();
+        foreach (var session in live)
+        {
+            if (session.NowPlayingItem is not { } playing) continue;
+            if (timer.Elapsed > TimeSpan.FromSeconds(3) || playing.Id == target.JellyfinItemId) return false;
+            if (playing.Type is { } kind && kind is not (BaseItemKind.Movie or BaseItemKind.Series or BaseItemKind.Season or BaseItemKind.Episode)) continue;
+            if (library.GetItemById(playing.Id) is not { } native || targets.ActivityKey(native) is not { } key || key == target.ActivityKey) return false;
+        }
+        return true;
+    }
+
+    public bool Scan(VerifiedTarget target, QueueState observed, ActivityFence fence, long generation)
     {
         var timer = Stopwatch.StartNew();
         var allUsers = users.GetUsers().Take(501).ToArray();
@@ -22,7 +39,9 @@ public sealed class ActivityInventory(ILibraryManager library, IUserManager user
             IncludeItemTypes = [target.Kind == MediaKind.Series ? BaseItemKind.Series : BaseItemKind.Movie],
             HasAnyProviderIds = new() { ["Tmdb"] = [tmdb] }, Recursive = true, Limit = 201
         }).ToArray();
-        if (aliases.Length > 200 || target.JellyfinItemId != Guid.Empty && (aliases.Length == 0 || aliases.All(i => i.Id != target.JellyfinItemId))) return false;
+        var nativeAnchor = target.ArrTarget?.Scope == ArrScope.Season && library.GetItemById(target.JellyfinItemId) is MediaBrowser.Controller.Entities.TV.Season season
+            ? season.SeriesId : target.JellyfinItemId;
+        if (aliases.Length > 200 || nativeAnchor != Guid.Empty && (aliases.Length == 0 || aliases.All(i => i.Id != nativeAnchor))) return false;
         var items = new Dictionary<Guid, BaseItem>();
         foreach (var alias in aliases)
         {
@@ -35,21 +54,18 @@ public sealed class ActivityInventory(ILibraryManager library, IUserManager user
             foreach (var child in children) items[child.Id] = child;
         }
         if ((long)items.Count * allUsers.Length > 100000) return false;
-        // Jellyfin provides the latest playback timestamp, not a stream of all
-        // historical plays. Only retain evidence inside the saved lookback.
-        var snapshot = runtime.Read(); var policy = snapshot.Policy;
-        var activity = new Dictionary<Guid, DateTimeOffset>(); var now = clock.GetUtcNow();
+        // Jellyfin is authoritative for saved playback. A successful read with
+        // no record/timestamp means unplayed at this check, not a coverage gap.
+        var activity = allUsers.ToDictionary(user => user.Id, _ => DateTimeOffset.MinValue); var now = clock.GetUtcNow();
         foreach (var user in allUsers)
         foreach (var item in items.Values)
         {
             if (timer.Elapsed > TimeSpan.FromSeconds(3)) return false;
             var saved = data.GetUserData(user, item);
-            if (saved is null) return false;
-            if (saved.LastPlayedDate is { } at)
+            if (saved?.LastPlayedDate is { } at)
             {
                 var utc = new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc));
                 if (utc > now.AddMinutes(1)) return false;
-                if (utc < now.AddDays(-QueueRules.ActivityDays(snapshot, user.Id))) continue;
                 if (!activity.TryGetValue(user.Id, out var previous) || utc > previous) activity[user.Id] = utc;
             }
         }
@@ -57,22 +73,47 @@ public sealed class ActivityInventory(ILibraryManager library, IUserManager user
         var live = sessions.Sessions.Take(1025).ToArray(); if (live.Length > 1024) return false;
         if (live.Any(s => s.NowPlayingItem is { } playing && items.ContainsKey(playing.Id))) return false;
         var before = runtime.Read();
-        if (before.Policy.Revision != policy.Revision) return false;
-        if (!activity.Any(pair => pair.Value >= now.AddDays(-QueueRules.ActivityDays(before, pair.Key)) &&
-                !before.Activity.Any(a => a.UserId == pair.Key && a.Key == target.ActivityKey && a.At >= pair.Value)) &&
-            !before.Activity.Any(a => a.Key == target.ActivityKey && a.Sessions.Count > 0)) return true;
-        runtime.Write(Guid.NewGuid(), "inventory", "HistoricalActivityVerified", state =>
+        var recorded = observed.Activity.Where(a => a.Key == target.ActivityKey).ToDictionary(a => a.UserId);
+        bool IsCurrent(QueueState state)
         {
-            foreach (var (user, at) in activity.Where(a => a.Value >= now.AddDays(-QueueRules.ActivityDays(state, a.Key))))
+            if (!fence.Quiet || fence.Generation != generation ||
+                state.Policy.Revision != observed.Policy.Revision || state.CoverageSince != observed.CoverageSince ||
+                state.Preferences.Count != observed.Preferences.Count ||
+                observed.Preferences.Any(p => state.Preferences.GetValueOrDefault(p.Key)?.Revision != p.Value.Revision))
+                return false;
+            var count = 0;
+            foreach (var a in state.Activity)
             {
-                var old = state.Activity.SingleOrDefault(a => a.UserId == user && a.Key == target.ActivityKey);
-                if (old is null || old.At < at) QueueRules.RecordActivity(state, user, target.ActivityKey, null, false, at);
+                if (a.Key != target.ActivityKey) continue;
+                if (recorded.GetValueOrDefault(a.UserId)?.Revision != a.Revision) return false;
+                count++;
             }
-            // A completed live-session scan can clear abandoned session IDs after a restart, never the activity timestamp.
-            foreach (var a in state.Activity.Where(a => a.Key == target.ActivityKey && a.Sessions.Count > 0).ToArray())
-            { a.Sessions.Clear(); QueueRules.RecordActivity(state, a.UserId, target.ActivityKey, null, false, now); }
-            return true;
-        });
-        return true;
+            return count == recorded.Count;
+        }
+        if (!IsCurrent(before)) return false;
+        var changes = activity.Where(pair => recorded.GetValueOrDefault(pair.Key) is { } old
+            ? old.At != pair.Value || old.Sessions.Count > 0
+            : pair.Value >= now.AddDays(-QueueRules.ActivityDays(observed, pair.Key))).ToArray();
+        // A record for an account no longer enumerated is not cleared by this
+        // scan. Its existing activity/session evidence still gates evaluation.
+        if (changes.Length == 0) return true;
+        try
+        {
+            return runtime.Write(Guid.NewGuid(), "inventory", "HistoricalActivityVerified", state =>
+            {
+                // The native read ran outside the store lock. Never overwrite an
+                // event or another reconciliation that committed in the meantime.
+                if (!IsCurrent(state)) throw new QueueException("ActivityInventoryChanged");
+                var current = state.Activity.Where(a => a.Key == target.ActivityKey).ToDictionary(a => a.UserId);
+                foreach (var (user, at) in changes)
+                {
+                    current.GetValueOrDefault(user)?.Sessions.Clear();
+                    // Retain a revisioned tombstone when native history is cleared.
+                    QueueRules.RecordActivity(state, user, target.ActivityKey, null, false, at);
+                }
+                return true;
+            });
+        }
+        catch (QueueException e) when (e.Code == "ActivityInventoryChanged") { return false; }
     }
 }

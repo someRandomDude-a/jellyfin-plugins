@@ -37,10 +37,10 @@ public sealed class SelfServiceController(HubHost host, DiscordLinkService links
     {
         var actor = await host.CurrentUserAsync(HttpContext, ct);
         if (actor is null) return Error("unauthorized", 401);
-        if (body.GetProperty("confirmation").GetString() != "LINK MY DISCORD ACCOUNT") return Error("confirmation_required", 400);
+        var token = Token(body);
+        if (RequiredText(body, "confirmation", 100) != "LINK MY DISCORD ACCOUNT") return Error("confirmation_required", 400);
         if(!body.TryGetProperty("userId",out var reviewed)||reviewed.ValueKind!=JsonValueKind.String||!Guid.TryParse(reviewed.GetString(),out var reviewedId)||reviewedId!=actor.Value)return Error("account_changed",409);
         if (!bridge.Permitted(actor.Value, "link")) return Error("forbidden", 403);
-        var token = Token(body);
         if (!limiter.Allow("link-confirm:" + actor.Value, 10)) return Error("rate_limited", 429);
         var challenge=await links.LookupAsync(token,ct);if(challenge is null)return Error("link_expired",400);
         var username=await bridge.UsernameAsync(challenge.DiscordId,ct);
@@ -70,17 +70,23 @@ public sealed class SelfServiceController(HubHost host, DiscordLinkService links
     {
         if (Request.Query.Count != 0) throw new ArgumentException();
         var token = Token(body); Limit(token);
+        var password = RequiredText(body, "password", 1024);
         if (!await host.LocalPasswordFlowsAllowedAsync(ct)) return Error("password_login_disabled", 403);
-        var password = body.GetProperty("password").GetString()!;
-        if (password.Length > 1024) return Error("invalid_request", 400);
         await accounts.ResetWithTokenAsync(token, password, null, (id, cancellation) => host.RequireResetSessionAsync(HttpContext, id, cancellation), ct);
         return OkJson(new { status = "completed", message = "Password updated. Sign in again." });
     });
     private static string Token(JsonElement body)
     {
-        var token = body.GetProperty("token").GetString()!;
+        if (body.ValueKind != JsonValueKind.Object || body.EnumerateObject().Select(x => x.Name).Distinct(StringComparer.Ordinal).Count() != body.EnumerateObject().Count()) throw new ArgumentException();
+        var token = RequiredText(body, "token", 43);
         if (token.Length != 43 || token.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_'))) throw new ArgumentException();
         return token;
+    }
+    private static string RequiredText(JsonElement body, string name, int maximum)
+    {
+        if (body.ValueKind != JsonValueKind.Object || !body.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String || value.GetString() is not { } text || text.Length > maximum)
+            throw new ArgumentException();
+        return text;
     }
     private void CheckAnonymous()
     {

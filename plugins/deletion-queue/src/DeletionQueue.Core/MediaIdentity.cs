@@ -17,11 +17,15 @@ public static class MediaIdentity
         Check("Sonarr/Radarr target", saved.DestructiveScopeKey, current.DestructiveScopeKey);
         Check("Request ID", saved.RequestId, current.RequestId); Check("Request owner", saved.RequestOwnerId, current.RequestOwnerId);
         Check("Request-only operation", saved.RequestOnly, current.RequestOnly);
+        Check("Direct Arr target", saved.ArrTarget is null ? null : ArrRemovalRules.Fingerprint(saved.ArrTarget), current.ArrTarget is null ? null : ArrRemovalRules.Fingerprint(current.ArrTarget));
         if (!current.MappingVerified) differences.Add(new("Live mapping", "verified", "unverified"));
         return differences;
     }
 
-    public static string Fingerprint(VerifiedTarget target) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new {
+    public static string Fingerprint(VerifiedTarget target) => target.ArrTarget is null ? LegacyFingerprint(target) : Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new {
+        Native = LegacyFingerprint(target), Arr = ArrRemovalRules.Fingerprint(target.ArrTarget)
+    })));
+    private static string LegacyFingerprint(VerifiedTarget target) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new {
         target.Key, target.ActivityKey, target.JellyfinItemId, target.Kind, target.SeerrMediaId, target.Is4K,
         target.DestructiveScopeKey, target.RequestId, target.RequestOwnerId, target.RequestOnly
     })));
