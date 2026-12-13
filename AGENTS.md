@@ -114,6 +114,10 @@ the approved task rather than treating the old implementation as the policy.
   material limitations, unsaved changes and actionable failures must remain clear
   at the point of decision. Simplifying copy must not conceal disabled execution,
   imply success or readiness, weaken safeguards or change command semantics.
+- For a straightforward action, show the scope and consequences beside a
+  single confirmation control. When an action already has a reviewed summary,
+  confirm it there without a second confirmation prompt. Keep required preview
+  evidence, security proof, consent and independent approvals.
 
 ## Frontend changes and manual acceptance
 

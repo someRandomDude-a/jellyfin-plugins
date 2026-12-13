@@ -80,16 +80,16 @@ export function mountDomainPanel(root, client, { key, signal, dependency, onMuta
         return body.data;
     }
     const domain = path => 'domains/' + key + '/' + path;
-    function confirm(required) {
+    function verifyChange() {
         return new Promise(resolve => {
             if (disposed) { resolve(null); return; }
             const dialog = node('dialog'); dialog.className = 'dialog accountHubDialog hubConfirmationDialog'; dialog.setAttribute('aria-label', 'Authorize reviewed domain change');
             const form = node('form'), proof = field('Verification code', '', { secret: true });
-            const submit = node('button', 'Confirm reviewed change'), cancel = node('button', 'Cancel'); submit.type = 'submit'; let closed = false;
+            const submit = node('button', 'Verify'), cancel = node('button', 'Cancel'); submit.type = 'submit'; let closed = false;
             const close = value => { if (closed) return; closed = true; proof.input.value = ''; dialog.close(); dialog.remove(); closeDialog = undefined; resolve(value); };
             closeDialog = close; cancel.onclick = () => close(null); dialog.addEventListener('cancel', event => { event.preventDefault(); close(null); });
-            form.onsubmit = event => { event.preventDefault(); close({ confirmation: 'CONFIRM ACCOUNT HUB CHANGE', ...(required ? { stepUp: { code: proof.value() } } : {}) }); };
-            form.append(node('h2', 'Confirm changes'), ...(required ? [proof.root] : []), submit, cancel); dialog.append(form); document.body.append(dialog); dialog.showModal(); (required ? proof.input : submit).focus();
+            form.onsubmit = event => { event.preventDefault(); close({ confirmation: 'CONFIRM ACCOUNT HUB CHANGE', stepUp: { code: proof.value() } }); };
+            form.append(node('h2', 'Verify this change'), proof.root, submit, cancel); dialog.append(form); document.body.append(dialog); dialog.showModal(); proof.input.focus();
         });
     }
     function userFields(value = {}) {
@@ -138,8 +138,13 @@ export function mountDomainPanel(root, client, { key, signal, dependency, onMuta
         const command = pending; if (!command) throw Error('Preview the change again.');
         // Domain adapters are operational commands; the backend remains authoritative.
         const verification = await request('security/verification?risk=Operational');
+        if (disposed || pending !== command) return;
         if (typeof verification.required !== 'boolean') throw Error('Verification unavailable. Check Jellyfin Security.');
-        const grant = await confirm(verification.required); if (!grant || disposed) return;
+        const grant = verification.required ? await verifyChange() : { confirmation: 'CONFIRM ACCOUNT HUB CHANGE' };
+        if (!grant || disposed || pending !== command) {
+            if (grant?.stepUp) grant.stepUp.code = '';
+            return;
+        }
         let reply;
         try { reply = await request(domain('command'), 'POST', { ...command, ...grant }); }
         catch (error) {

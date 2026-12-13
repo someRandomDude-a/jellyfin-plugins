@@ -181,16 +181,14 @@
         }
         return artwork;
     }
-    function choiceList(panel, legend, choices, review, wholeSeries) {
+    function choiceList(panel, legend, choices, wholeSeries) {
         const fields = node('fieldset', undefined, 'dq-scope-choices');
         fields.append(node('legend', wholeSeries ? 'Individual seasons' : legend));
         const rows = node('div', undefined, wholeSeries ? 'dq-season-grid' : undefined);
         fields.append(rows);
         const name = 'dq-choice-' + command();
-        let selected;
-        const next = button('Review selection', () => { if (selected && panel.current()) return review(selected); });
-        const select = choice => { selected = choice; next.disabled = !choice; };
-        select(null);
+        const confirmation = proposalConfirmation(panel, 200);
+        const select = confirmation.select;
         const whole = node('input'); whole.type = 'checkbox';
         for (const choice of choices) {
             const row = node('label', undefined, wholeSeries ? 'dq-scope-choice dq-season-choice' : 'dq-scope-choice');
@@ -207,7 +205,7 @@
             rows.append(row);
         }
         if (!wholeSeries) {
-            panel.content.replaceChildren(fields, next);
+            panel.content.replaceChildren(fields, confirmation.content);
             fields.querySelector('input')?.focus();
             return;
         }
@@ -225,7 +223,7 @@
         const title = node('h3', legend, 'dq-scope-title');
         panel.content.replaceChildren(title, allSeasons);
         if (choices.length) panel.content.append(fields);
-        panel.content.append(next);
+        panel.content.append(confirmation.content);
         whole.focus();
     }
     async function chooseRemoval(itemId) {
@@ -239,13 +237,8 @@
                 return { itemId: guid(get(option, 'itemId')), existing, number, imageType: get(option, 'imageType'),
                     label: number === 0 ? 'Specials (Season 0)' : 'Season ' + number };
             }).filter(option => option.itemId);
-            const choose = () => {
-                panel.d.querySelector('.dq-error').textContent = '';
-                choiceList(panel, get(result, 'title') || 'Choose what to remove', choices.filter(option => option.number != null),
-                    selected => selected.existing ? proposal(selected.existing) : propose(selected.itemId, panel, choose, selected),
-                    choices.find(option => option.number == null));
-            };
-            if (choices.length) choose();
+            if (choices.length) choiceList(panel, get(result, 'title') || 'Choose what to remove',
+                choices.filter(option => option.number != null), choices.find(option => option.number == null));
             else panel.content.replaceChildren(node('p', 'No removal options are available.'));
         } catch (err) {
             if (!panel.current()) return;
@@ -253,55 +246,99 @@
             showError(err, panel.d);
         }
     }
-    async function propose(itemId, panel = removalPanel(), back, selected) {
-        panel.content.replaceChildren(node('p', 'Checking media and request ownership…'));
-        try {
-            const preview = await api(typeof itemId === 'object' ? 'targets/preview' : 'targets/items/' + itemId + '/preview', 'POST', typeof itemId === 'object' ? itemId : {}, panel.signal);
-            if (!panel.current()) return;
-            const selection = get(preview, 'selection'), season = get(preview, 'seasonNumber');
-            const isSeries = get(preview, 'kind') === 1 || get(preview, 'kind') === 'Series';
-            const requestOnly = get(preview, 'requestOnly');
-            if (selected && (guid(get(selection, 'itemId'))?.replaceAll('-', '').toLowerCase() !== itemId.replaceAll('-', '').toLowerCase()
-                || (season ?? null) !== (selected.number ?? null) || !isSeries || requestOnly)) {
-                const error = new Error('This selection changed. Choose what to remove again.');
-                safeErrors.add(error); throw error;
+    function proposalConfirmation(panel, delay = 0) {
+        const content = node('div', undefined, 'dq-confirm-selection');
+        const message = node('p'); message.setAttribute('role', 'status');
+        const details = node('div');
+        let selected, ready, timer, read;
+        const confirm = button('Confirm', () => {
+            if (ready && content.isConnected && panel.current()) return ready();
+        });
+        const retry = button('Try again', () => select(selected), 'emby-button button-flat');
+        confirm.disabled = true; retry.hidden = true;
+        content.append(message, details, confirm, retry);
+        const cancel = () => { clearTimeout(timer); read?.abort(); };
+        panel.signal.addEventListener('abort', cancel, { once: true });
+        function select(choice) {
+            cancel();
+            selected = choice;
+            ready = undefined;
+            confirm.textContent = 'Confirm';
+            confirm.disabled = true;
+            retry.hidden = true;
+            message.textContent = '';
+            details.replaceChildren();
+            panel.d.querySelector('.dq-error').textContent = '';
+            if (!choice) return;
+            if (choice.existing) {
+                message.textContent = 'A removal request is already in progress.';
+                confirm.textContent = 'Open request';
+                confirm.disabled = false;
+                ready = () => proposal(choice.existing);
+                return;
             }
-            const heading = node('h3', get(preview, 'title')); heading.tabIndex = -1;
-            panel.content.replaceChildren(heading);
-            const scope = requestOnly ? 'Pending request' : season != null ? 'Season ' + season : isSeries ? 'Whole series' : 'Movie';
-            panel.content.append(node('p', scope + (get(preview, 'is4K') ? ' · 4K' : ' · Standard')));
-            const handler = get(preview, 'handlerName');
-            if (handler) panel.content.append(node('p', `Handler: ${handler}`, 'dq-hint'));
-            else if (!get(preview, 'requestOnly')) explanation(panel.content);
-            if (get(preview, 'requestOnly')) panel.content.append(node('p', 'Automatic decline is unavailable. Request history is kept.', 'dq-warning'));
-            else if (!get(preview, 'executionAvailable')) panel.content.append(node('p', 'Automatic removal is currently unavailable for this item.', 'dq-warning'));
-            if (back) panel.content.append(button('Change selection', back, 'emby-button button-flat'));
-            panel.content.append(button(requestOnly ? 'Request decline' : season != null ? 'Request removal of season ' + season :
-                isSeries ? 'Request removal of entire series' : 'Request removal', async () => {
-                if (!panel.current() || !heading.isConnected) return;
-                panel.content.replaceChildren(node('p', 'Submitting request…'));
-                try {
-                    const p = await api('proposals', 'POST', { commandId: command(), selection,
-                        fingerprint: get(preview, 'fingerprint'), snapshot: get(preview, 'snapshot') });
-                    if (panel.current()) {
-                      const feedback = node('p', 'Removal requested.');
-                      feedback.setAttribute('role', 'status');
-                      panel.content.replaceChildren(feedback, button('View requests', () => queue('active', get(p, 'id'))));
-                      panel.d.querySelector('.dq-close').focus();
-                    }
-                    window.dispatchEvent(new Event('suite-removal-changed')); await loadNotices();
-                } catch (err) {
-                    if (!panel.current()) return;
-                    panel.content.replaceChildren(button('View requests', () => queue('active')));
-                    showError(err, panel.d);
-                }
-            }));
-            heading.focus();
-        } catch (err) {
-            if (!panel.current()) return;
-            panel.content.replaceChildren(back ? button('Change selection', back) : button('Try again', () => propose(itemId)));
-            showError(err, panel.d);
+            message.textContent = 'Checking this selection…';
+            const check = read = new AbortController();
+            if (delay) timer = setTimeout(() => void verify(choice, check.signal), delay);
+            else void verify(choice, check.signal);
         }
+        async function verify(choice, signal) {
+            if (signal.aborted || !panel.current()) return;
+            try {
+                const preview = await api(choice.selection ? 'targets/preview' : 'targets/items/' + choice.itemId + '/preview',
+                    'POST', choice.selection || {}, signal);
+                if (signal.aborted || !panel.current()) return;
+                const selection = get(preview, 'selection'), season = get(preview, 'seasonNumber');
+                const isSeries = get(preview, 'kind') === 1 || get(preview, 'kind') === 'Series';
+                const requestOnly = get(preview, 'requestOnly');
+                if ('number' in choice && (guid(get(selection, 'itemId'))?.replaceAll('-', '').toLowerCase() !== choice.itemId.replaceAll('-', '').toLowerCase()
+                    || (season ?? null) !== (choice.number ?? null) || !isSeries || requestOnly)) {
+                    const error = new Error('This selection changed. Select the target again.');
+                    safeErrors.add(error); throw error;
+                }
+                const scope = isSeries && season == null && !requestOnly ? ' (whole series)' : '';
+                const edition = get(preview, 'is4K') ? ' · 4K' : '';
+                message.textContent = `${requestOnly ? 'Request decline for' : 'Request removal of'} ${get(preview, 'title')}${scope}${edition}?`;
+                const handler = get(preview, 'handlerName');
+                if (handler) details.append(node('p', `Handler: ${handler}`, 'dq-hint'));
+                else if (!requestOnly) explanation(details);
+                if (requestOnly) details.append(node('p', 'Automatic decline is unavailable. Request history is kept.', 'dq-warning'));
+                else if (!get(preview, 'executionAvailable')) details.append(node('p', 'Automatic removal is unavailable for this item.', 'dq-warning'));
+                confirm.disabled = false;
+                ready = () => submit(preview);
+            } catch (err) {
+                if (signal.aborted || !panel.current()) return;
+                message.textContent = '';
+                retry.hidden = err.status === 403;
+                showError(err, panel.d);
+            }
+        }
+        async function submit(preview) {
+            ready = undefined;
+            panel.content.replaceChildren(node('p', 'Submitting request…'));
+            try {
+                const p = await api('proposals', 'POST', { commandId: command(), selection: get(preview, 'selection'),
+                    fingerprint: get(preview, 'fingerprint'), snapshot: get(preview, 'snapshot') });
+                if (panel.current()) {
+                    const feedback = node('p', get(preview, 'requestOnly') ? 'Decline requested.' : 'Removal requested.');
+                    feedback.setAttribute('role', 'status');
+                    panel.content.replaceChildren(feedback, button('View requests', () => queue('active', get(p, 'id'))));
+                    panel.d.querySelector('.dq-close').focus();
+                }
+                window.dispatchEvent(new Event('suite-removal-changed')); await loadNotices();
+            } catch (err) {
+                if (!panel.current()) return;
+                panel.content.replaceChildren(button('View requests', () => queue('active')));
+                showError(err, panel.d);
+            }
+        }
+        return { content, select };
+    }
+    function propose(itemId) {
+        const panel = removalPanel();
+        const confirmation = proposalConfirmation(panel);
+        panel.content.append(confirmation.content);
+        confirmation.select(typeof itemId === 'object' ? { selection: itemId } : { itemId });
     }
     function statusHelp(text) {
         const wrap = node('span', undefined, 'dq-help'), control = node('button', '?', 'emby-button button-flat dq-help-button'); control.type = 'button';
@@ -877,11 +914,7 @@
                 const panel = removalPanel();
                 const choices = candidates.map(request => ({ label: get(request, 'is4K') ? '4K request' : 'Standard request',
                     selection: { requestId: get(request, 'requestId'), is4K: get(request, 'is4K') } }));
-                const choose = () => {
-                    panel.d.querySelector('.dq-error').textContent = '';
-                    choiceList(panel, 'Choose a request', choices, selected => propose(selected.selection, panel, choose));
-                };
-                choose();
+                choiceList(panel, 'Choose a request', choices);
                 return;
             }
             if (!get(page, 'hasMore')) break;

@@ -102,8 +102,9 @@ test('Edit access exposes common and additional native fields in one reviewed ty
     input(w, 'Allow Live TV access').click(); input(w, 'Allow this user to edit subtitles').click();
     await click(w, 'Preview'); assert.equal(calls.find(c => c.path === 'policy/preview').body.managedFields.EnableLiveTvAccess, true);
     await click(w, 'Apply reviewed changes');
-    w.document.querySelector('dialog form').dispatchEvent(new w.Event('submit', { cancelable: true })); await turn();
+    assert.equal(w.document.querySelector('.hubConfirmationDialog'), null);
     const saved = calls.find(c => c.path === 'commands/policy.apply'); assert(saved);
+    assert.equal(saved.body.confirmation, 'CONFIRM ACCOUNT HUB CHANGE');
     assert.equal(saved.body.payload.managedFields.EnableSubtitleManagement, true);
     assert.deepEqual(saved.body.payload.managedFields.EnabledFolders, []);
     assert.equal(saved.body.payload.managedFields.MaxParentalRating, null);

@@ -67,8 +67,8 @@ test('Explicit same-command retry does not reissue uncertain effects and shows p
     let attempts = 0;
     const f = await fixture({ total: 3, respond: async (_url, _options, payload) => { if (payload && payload.route !== 'policy/preview' && ++attempts === 1) throw TypeError('Connection lost'); } });
     f.select('Select User 2', true); await f.click('Edit selected overrides'); await f.click('Preview user changes');
-    await f.click('Apply reviewed change'); await f.grant(); assert.match(f.root.textContent, /Use Retry to check this change/);
-    await f.click('Retry exact command'); await f.grant(); const writes = f.calls.filter(c => c.payload && c.payload.route !== 'policy/preview');
+    await f.click('Apply reviewed change'); assert.match(f.root.textContent, /Use Retry to check this change/);
+    await f.click('Retry exact command'); const writes = f.calls.filter(c => c.payload && c.payload.route !== 'policy/preview');
     assert.equal(writes.length, 2); assert.equal(writes[0].payload.commandId, writes[1].payload.commandId); assert.deepEqual(writes[0].payload.payload, writes[1].payload.payload);
     assert.match(f.root.querySelector('[aria-label="Command result"]').textContent, /applied/); assert.match(f.root.querySelector('[aria-label="Command result"]').textContent, /revision_changed/); f.close();
 });
@@ -96,14 +96,22 @@ test('Deletion Queue secret replacement never reads back a key and is erased on 
     f.cleanup(); assert.equal(secret.value, ''); assert(!f.root.textContent.includes('transient-replacement')); assert.equal(f.calls.filter(c => c.payload).length, 0); f.close();
 });
 
-test('Operational domain confirmation omits proof and unknown verification blocks dispatch', async () => {
-    for (const unknown of [false, true]) {
-        const f = await fixture({ total: 3, respond: async url => unknown && url.includes('/security/verification?') ? success({}) : undefined });
+test('Reviewed domain changes confirm once and require native proof when configured', async () => {
+    for (const mode of ['plain', 'unknown', 'proof']) {
+        const f = await fixture({ total: 3, respond: async url => !url.includes('/security/verification?') ? undefined :
+            success(mode === 'unknown' ? {} : { required: mode === 'proof' }) });
         try {
             f.select('Select User 2', true); await f.click('Edit selected overrides'); await f.click('Preview user changes'); await f.click('Apply reviewed change');
-            assert.equal(f.window.document.querySelector('dialog input[type=password]'), null);
-            if (unknown) { assert.equal(f.window.document.querySelector('dialog'), null); assert.match(f.root.textContent, /Verification unavailable/); }
-            else { await f.grant(); const write = f.calls.find(c => c.payload && c.payload.route !== 'policy/preview'); assert(write); assert.equal(write.payload.stepUp, undefined); }
+            const write = () => f.calls.find(c => c.payload && c.payload.route !== 'policy/preview');
+            if (mode === 'proof') {
+                assert.equal(write(), undefined);
+                await f.grant();
+                assert.equal(write().payload.stepUp.code, '123456');
+            } else {
+                assert.equal(f.window.document.querySelector('dialog'), null);
+                if (mode === 'unknown') { assert.match(f.root.textContent, /Verification unavailable/); assert.equal(write(), undefined); }
+                else { assert(write()); assert.equal(write().payload.stepUp, undefined); }
+            }
             assert.equal(f.calls.filter(c => c.url.includes('/security/verification?risk=Operational')).length, 1);
         } finally { f.close(); }
     }

@@ -142,8 +142,9 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
             const verification = await request('security/verification?risk=' + risk, 'GET', undefined, false, signal);
             if (scope !== generation || signal.aborted) throw new DOMException('View changed', 'AbortError');
             if (typeof verification.required !== 'boolean') throw Error('Verification unavailable. Check Jellyfin Security.');
-            const invitationDecision = /^invites\/[^/]+\/(?:approve|deny)$/.test(path);
-            const explicitAction = invitationDecision || ['group.save', 'assign-template'].includes(operation);
+             const invitationDecision = /^invites\/[^/]+\/(?:approve|deny)$/.test(path);
+             const reviewedAccess = path === 'commands/policy.apply' || /^group-policy\/commands\/(?:apply|reset)$/.test(path);
+             const explicitAction = invitationDecision || reviewedAccess || ['group.save', 'assign-template'].includes(operation);
             grant = explicitAction && !verification.required
                 ? { confirmation: 'CONFIRM ACCOUNT HUB CHANGE' }
                 : await confirmation(changeDescription(path, payload), signal, verification.required);
@@ -467,7 +468,15 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
             message.replaceChildren();
             for (const item of preview.users || []) { const section = make('section'); section.append(make('h3', userIds.length === 1 ? user.username : selectedUsername(item.userId)), accessDiff(item.before, item.after)); message.append(section); }
             if (preview.skippedAdmins?.length) message.append(make('p', preview.skippedAdmins.length + ' administrator(s) excluded.'));
-            apply.disabled = false; apply.onclick = modalAction(async () => { if (reviewedDraft !== draft || !dialog.isConnected || apply.disabled) return; apply.disabled = true; const current = await modalRequest('workspace'); const result = await modalRequest('commands/policy.apply', 'POST', { revision: current.revision, commandId: uuid(), payload: { userIds, managedFields } }, true); close(); await show(); status.textContent = resultSummary(result); });
+            apply.disabled = false; apply.onclick = modalAction(async () => {
+                if (reviewedDraft !== draft || !dialog.isConnected || apply.disabled) return;
+                apply.disabled = true;
+                const current = await modalRequest('workspace');
+                if (reviewedDraft !== draft || !dialog.isConnected) return;
+                const result = await modalRequest('commands/policy.apply', 'POST',
+                    { revision: current.revision, commandId: uuid(), payload: { userIds, managedFields } }, true);
+                close(); await show(); status.textContent = resultSummary(result);
+            });
         }), apply = make('button', 'Apply reviewed changes'); apply.disabled = true;
         const selectedUsername = id => id === user.id ? user.username : id;
         grid.addEventListener('input', invalidate); grid.addEventListener('change', invalidate);

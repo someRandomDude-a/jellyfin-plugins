@@ -5,10 +5,7 @@
   <div data-role="content"><div class="content-primary dq-workspace">
     <h1 class="sectionTitle">Deletion Requests</h1>
     <p id="dqError" class="dq-page-status" role="alert"></p>
-    <nav class="suiteSectionTabs" aria-label="Deletion Requests sections" data-workspace-nav>
-      <button type="button" data-workspace-tab="overview">Overview</button><button type="button" data-workspace-tab="requests">Requests</button><button type="button" data-workspace-tab="rules">Automatic rules</button><button type="button" data-workspace-tab="handlers">Handlers</button><button type="button" data-workspace-tab="manual">Manual Requests</button><button type="button" data-workspace-tab="connections">Connections</button><button type="button" data-workspace-tab="presentation">Artwork</button><button type="button" data-workspace-tab="diagnostics">Diagnostics</button>
-    </nav>
-    <section data-workspace-panel="overview" aria-labelledby="dqOverviewTitle">
+    <section class="dq-overview" aria-labelledby="dqOverviewTitle">
       <h2 id="dqOverviewTitle">Requests at a glance</h2>
       <div class="dq-summary">
         <button type="button" class="dq-summary-card" data-workspace-open="requests"><strong>View active requests →</strong><span data-active-requests hidden></span></button>
@@ -16,10 +13,19 @@
         <button type="button" class="dq-summary-card" data-workspace-open="manual"><strong>Manual Requests</strong><span>Set permissions and routes →</span></button>
       </div>
       <div data-workspace-summary role="status"></div>
-      <div class="dq-actions"><button is="emby-button" type="button" id="dqRemovalPause" class="raised" disabled>Pause automatic removal</button></div>
+      <div class="dq-actions dq-overview-actions">
+        <button is="emby-button" type="button" id="dqRemovalPause" class="raised" disabled>Pause automatic removal</button>
+        <button is="emby-button" type="button" id="dqRefresh" class="emby-button button-flat">Refresh status</button>
+      </div>
       <p id="dqRemovalPauseStatus" class="dq-page-status" role="status"></p>
-      <button is="emby-button" type="button" id="dqRefresh" class="emby-button button-flat">Refresh status</button>
+      <section class="ar-wiring-overview" data-rule-overview aria-labelledby="dqRoutingTitle">
+        <h3 id="dqRoutingTitle">Routing overview</h3>
+        <p class="dq-page-status" data-routing-status role="status"></p>
+      </section>
     </section>
+    <nav class="suiteSectionTabs" aria-label="Deletion Requests sections" data-workspace-nav>
+      <button type="button" data-workspace-tab="requests">Requests</button><button type="button" data-workspace-tab="rules">Automatic rules</button><button type="button" data-workspace-tab="handlers">Handlers</button><button type="button" data-workspace-tab="manual">Manual Requests</button><button type="button" data-workspace-tab="connections">Connections</button><button type="button" data-workspace-tab="presentation">Artwork</button><button type="button" data-workspace-tab="diagnostics">Diagnostics</button>
+    </nav>
     <section data-workspace-panel="manual" hidden>
       <h2>Manual Requests</h2>
       <details class="dq-settings-card"><summary>Account permissions</summary>

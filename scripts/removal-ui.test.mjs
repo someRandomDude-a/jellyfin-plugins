@@ -205,11 +205,13 @@ test('episode context opens scope choices and submits only the explicitly confir
     const series = '33333333333333333333333333333333', first = '44444444444444444444444444444444', second = '55555555555555555555555555555555';
     const preview = path => {
         const itemId = path.split('/').at(-2), seasonNumber = itemId === series ? null : itemId === first ? 1 : 2;
-        return { ok: true, status: 200, json: async () => ({ title: `Fixture · Season ${seasonNumber}`, kind: 'Series', seasonNumber,
+        return { ok: true, status: 200, json: async () => ({ title: seasonNumber === null ? 'Fixture' : `Fixture · Season ${seasonNumber}`, kind: 'Series', seasonNumber,
             selection: { itemId, is4K: false }, fingerprint: 'fingerprint-' + seasonNumber, snapshot: 'snapshot-' + seasonNumber }) };
     };
+    let releaseFirst;
     const f = await fixture(false, { removal: { canPropose: false, chooseScope: true, targetItemId: series, proposals: [] },
-        choices: { title: 'Fixture series', choices: [{ itemId: first, seasonNumber: 1, imageType: 'Primary' }, { itemId: second, seasonNumber: 2 }, { itemId: series }] }, preview });
+        choices: { title: 'Fixture series', choices: [{ itemId: first, seasonNumber: 1, imageType: 'Primary' }, { itemId: second, seasonNumber: 2 }, { itemId: series }] },
+        preview, beforeResponse: path => path.endsWith('/' + first + '/preview') ? new Promise(resolve => { releaseFirst = resolve; }) : undefined });
     try {
         f.d.querySelector('.itemAction').dispatchEvent(new f.w.MouseEvent('contextmenu',{bubbles:true}));
         const menu=f.d.createElement('div');menu.className='actionSheet';menu.getClientRects=()=>[{}];menu.innerHTML='<div class="actionSheetScroller"></div>';f.d.body.append(menu);await tick();
@@ -217,10 +219,9 @@ test('episode context opens scope choices and submits only the explicitly confir
         action.click();menu.remove();await tick();
         const control = text => [...f.d.querySelectorAll('dialog button')].find(b => b.textContent === text);
         const seasonControls = () => [...f.d.querySelectorAll('dialog input[type=radio]')];
-        const pick = number => { seasonControls()[number - 1].click(); control('Review selection').click(); };
         const whole = f.d.querySelector('dialog input[role=switch]');
         assert(whole);
-        assert(control('Review selection').disabled);
+        assert(control('Confirm').disabled);
         const artwork = f.d.querySelector('dialog img');
         assert.equal(artwork.getAttribute('src'), `https://test.invalid/suite/Items/${first}/Images/Primary?maxWidth=320&maxHeight=240`);
         seasonControls()[0].click();
@@ -228,24 +229,25 @@ test('episode context opens scope choices and submits only the explicitly confir
         assert(whole.checked);
         assert(seasonControls().every(input => !input.checked));
         whole.click();
-        assert(control('Review selection').disabled);
+        assert(control('Confirm').disabled);
         whole.click();
         seasonControls()[0].click();
         assert(!whole.checked);
         assert(!f.calls.some(c => c.path.endsWith('/preview')));
         whole.click();
-        control('Review selection').click();
-        await tick();
-        assert(control('Request removal of entire series'));
+        await waitFor(() => !control('Confirm').disabled);
+        const message = f.d.querySelector('dialog [role=status]');
+        assert.match(message.textContent, /Fixture \(whole series\)/);
         assert(f.calls.some(c => c.path.endsWith('/targets/items/' + series + '/preview')));
-        control('Change selection').click();
-        pick(1); await tick();
-        const stale = control('Request removal of season 1'); assert(stale);
-        control('Change selection').click();
-        pick(2); await tick();
-        stale.click(); await tick();
+        seasonControls()[0].click();
+        await waitFor(() => releaseFirst);
+        seasonControls()[1].click();
+        control('Confirm').click();
+        await waitFor(() => !control('Confirm').disabled);
+        releaseFirst(); await tick();
+        assert.match(message.textContent, /Fixture · Season 2/);
         assert(!f.calls.some(c => c.method === 'DELETE' || c.path.endsWith('/proposals')));
-        control('Request removal of season 2').click(); await tick();
+        control('Confirm').click(); await tick();
         const [submission] = f.calls.filter(c => c.method === 'POST' && c.path.endsWith('/proposals'));
         const { commandId, ...body } = JSON.parse(submission.body);
         assert(commandId);

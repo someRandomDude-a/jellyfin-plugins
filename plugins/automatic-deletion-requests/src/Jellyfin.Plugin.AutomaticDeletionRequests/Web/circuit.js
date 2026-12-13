@@ -528,15 +528,13 @@
             } catch (error) { if (current()) feedback.textContent = error?.importMessage || 'Could not export this draft.'; }
             finally { if (stamp === version) busy = false; }
         });
-        const heading = element('summary', title);
         if (guide) {
-            const guideButton = toolButton(heading, 'AI guide', event => {
-                event.preventDefault();
-                if (visible()) { section.open = true; authoringGuide(section, guide[0], guide[1]()); }
+            const guideButton = toolButton(actions, 'AI guide', () => {
+                if (visible()) authoringGuide(section, guide[0], guide[1]());
             });
             guideButton.classList.add('dq-ai-guide');
         }
-        section.append(heading);
+        section.append(element('summary', title));
         if (imports.length) section.append(caption, input, upload);
         section.append(actions, feedback, output);
         host.append(section);
@@ -927,7 +925,7 @@ ${catalog().map(f=>`- ${f.id}: ${f.label} (${f.source}, ${f.type}${f.unit?', '+f
         }
         const custom=[];
         const part = filterMode ? 'Library input and custom blocks' : 'Rule circuit and custom blocks';
-        jsonExchange(toolbar, {
+        jsonExchange(root, {
             title: 'Import / export blocks', label: 'Circuit JSON', valid: () => !disposed,
             guide: [part + ' guide', () => ruleGuide(part)],
             exports: [['Export circuit', 'removal-circuit.json', () => g]],

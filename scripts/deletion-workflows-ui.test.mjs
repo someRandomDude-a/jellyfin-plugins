@@ -151,7 +151,7 @@ test('handler history cannot replay preview/save commands or restore a previous 
     switchAccount();historyKey(w,'redo');await turn();assert.equal(calls.length,before);assert(!w.document.querySelector('[data-node-id]'));
 });
 async function setup(t, respond) {
-    const dom = new JSDOM('<main id="deletionQueueAdmin"><div><div data-workflow-settings></div></div><div data-manual-workspace></div></main>', { url: 'https://native.test/web/', runScripts: 'outside-only' });
+    const dom = new JSDOM('<main id="deletionQueueAdmin"><section data-rule-overview></section><div><div data-workflow-settings></div></div><div data-manual-workspace></div></main>', { url: 'https://native.test/web/', runScripts: 'outside-only' });
     // Scripted events do not start a native pointer; the fixture dispatches moves to their intended targets.
     dom.window.Element.prototype.setPointerCapture = () => {};
     dom.window.Element.prototype.releasePointerCapture = () => {};

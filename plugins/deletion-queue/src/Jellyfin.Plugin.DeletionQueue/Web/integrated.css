@@ -89,6 +89,7 @@
 }
 .dq-season-choice:has(:checked) .dq-season-selected,
 .dq-whole-choice:has(:checked) + .dq-scope-choices .dq-season-selected { display: grid; }
+.dq-confirm-selection > [role=status]:empty, .dq-confirm-selection > [hidden] { display: none; }
 .dq-season-art {
     position: relative; grid-area: 1 / 1 / 2 / -1; display: grid; place-items: center;
     aspect-ratio: 16 / 10; overflow: hidden; border-radius: .4em;

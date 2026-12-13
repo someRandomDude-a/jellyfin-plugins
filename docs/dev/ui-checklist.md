@@ -13,6 +13,13 @@ Backend changes also need this handoff when they alter frontend behaviour.
 
 ## 1.1 review
 
+- **Administrators, Deletion Requests:** Select a rule, library input, handler
+  and manual entry point from the routing overview. Check that the overview
+  stays above the tabs, retains its scroll position and highlights the selection
+  while the page scrolls gently to the editor. Switch tabs and return to your
+  draft. Open the JSON tools in both editors and check that the toolbar stays
+  the same size. Repeat with a narrow window, keyboard navigation, Light and
+  Dark, and the system reduced-motion setting.
 - **Administrators, Deletion Requests → Automatic rules:** Create a rule and check
   that **Target** starts at **Individual seasons**. Connect a TV library and use
   **Test rule** on two seasons of the same series with different viewing history.
@@ -25,12 +32,18 @@ Backend changes also need this handoff when they alter frontend behaviour.
   cards and check that they all highlight. Select a season and check that the
   switch turns off and only that card stays highlighted.
   Check real artwork and the fallback for a season without artwork. Use both
-  the keyboard and touch. **Review selection** should
-  identify the exact scope, and **Change selection** should discard the old
-  confirmation. An active request should open for its own scope. Try an owned
+  the keyboard and touch. The confirmation message should identify the exact
+  scope beside **Confirm**, and choosing another card should replace it. An
+  active request should open for its own scope. Try an owned
   season, a season owned by someone else, and a whole series that exceeds your
   ownership. Check loading, permission errors, Close and Escape, and native light
   and dark themes plus any installed skin used for media menus.
+- **Administrators, Account Hub → People and Access templates:** Preview access
+  changes and confirm them once from the preview. If native Security requires
+  verification, complete its prompt before any access changes take effect.
+- **Hosts, Private SyncPlay → Party members:** Check the compact confirmation
+  for kicking a member or revoking a guest link. Cancel or press Escape before
+  confirming and verify the participant stays connected.
 
 Use the [current disposable server](http://127.0.0.1:61738/suite/web/index.html#/home)
 (`jellyfin-suite-test-c1737e97`) and the synthetic accounts in the handoff.

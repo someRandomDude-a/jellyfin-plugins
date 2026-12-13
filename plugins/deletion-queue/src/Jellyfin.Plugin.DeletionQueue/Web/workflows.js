@@ -15,47 +15,36 @@
     status.className = 'dq-page-status'; status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); controls.append(body); root.append(status, controls);
     const handler = () => config?.handlers.find(h => h.id === selected);
     const graph = () => handler()?.graph;
-    let overview, overviewScroll = [0, 0], requestedHandler, selectedEntry;
+    let requestedHandler, selectedEntry;
     const manual = () => root.parentElement === manualHost;
     function paintOverview() {
-        const host = body.querySelector('[data-handler-overview]');
-        if (!host) return;
-        if (overview?.viewport.isConnected) overviewScroll = [overview.viewport.scrollLeft, overview.viewport.scrollTop];
-        overview?.dispose();
-        const routing = window.RemovalRouting;
-        overview = routing.mount(host, {
-            ...routing.readRules?.() || { filters: [], rules: [], libraries: [] },
-            handlers: config.handlers, entryPoints: config.entryPoints,
-            selected: manual() ? { kind: 'entry', id: selectedEntry } : { kind: 'handler', id: selected },
-            edit(kind, id) {
-                if (busy || !current(epoch)) return;
-                if (kind === 'handler') editHandler(id);
-                else if (kind === 'entry') editEntry(id);
-                else page.dispatchEvent(new CustomEvent('dq-edit-rule-card', { detail: { kind, id } }));
-            }
-        });
-        [overview.viewport.scrollLeft, overview.viewport.scrollTop] = overviewScroll;
+        page.dispatchEvent(new CustomEvent('dq-workflow-routing', { detail: config ? {
+            draft: { handlers: config.handlers, entryPoints: config.entryPoints },
+            selected: manual() ? { kind: 'entry', id: selectedEntry } : { kind: 'handler', id: selected }
+        } : null }));
     }
     function selectHandler(id) {
         if (!config?.handlers.some(h => h.id === id)) return;
-        selected = id; selectedNode = ''; boxed.clear(); live.clear(); sourcePort = null;
-        render();
-        body.querySelector('[data-handler-title]')?.focus();
+        if (selected !== id) {
+            selected = id; selectedNode = ''; boxed.clear(); live.clear(); sourcePort = null;
+            render();
+        }
+        ui()?.reveal?.(body.querySelector('[data-handler-title]'));
     }
-    page.addEventListener('dq-rule-routing-changed', () => { if (visible() && current(epoch)) paintOverview(); });
     function editHandler(id) {
-        if (!current(epoch)) return;
+        if (busy || !current(epoch)) return;
         if (!config) requestedHandler = id;
         page.querySelector('[data-workspace-tab="handlers"]')?.click();
         if (config) selectHandler(id);
     }
     function editEntry(id) {
-        if (!current(epoch)) return;
+        if (busy || !current(epoch)) return;
+        const same = selectedEntry === id;
         selectedEntry = id;
         page.querySelector('[data-workspace-tab="manual"]')?.click();
         if (!config) return;
-        render();
-        body.querySelector('[data-entry-id] input')?.focus();
+        if (!same && body.querySelector('[data-entry-id]')?.dataset.entryId !== id) render();
+        ui()?.reveal?.(body.querySelector('[data-entry-id] legend'));
     }
     page.addEventListener('dq-edit-handler', event => editHandler(event.detail));
     page.addEventListener('dq-edit-entry', event => editEntry(event.detail));
@@ -246,15 +235,13 @@
     function renderContent() {
         redrawSignals=()=>{}; reportView=undefined;
         const restoreFocus=body.contains(document.activeElement);
-        if (overview?.viewport.isConnected) overviewScroll = [overview.viewport.scrollLeft, overview.viewport.scrollTop];
         const scroll = [...body.querySelectorAll('.dq-workflow-viewport,.dq-inspector')].map(e => [e.className, e.scrollLeft, e.scrollTop]);
         body.replaceChildren();
         if (!config) { renderSavebar(); return; }
         renderSavebar();
-        const toolbar = make('div', undefined, 'dq-actions'), overviewHost = make('section');
-        overviewHost.dataset.handlerOverview = '';
+        const toolbar = make('div', undefined, 'dq-actions');
         if (!manual()) body.append(toolbar);
-        overviewHost.append(make('h3', 'Canvas overview')); body.append(overviewHost); paintOverview();
+        paintOverview();
         if (manual()) { renderEntries(); return; }
         button(toolbar, 'New handler', () => {
             if (config.handlers.length === 50) { status.textContent = 'Handler limit: 50.'; return; }
@@ -295,7 +282,7 @@
             const layout = make('div', undefined, 'dq-editor-layout'), main = make('div'); layout.append(main); body.append(layout);
             renderCanvas(main, h.graph);
         }
-        renderExchange(toolbar, h);
+        renderExchange(body, h);
         if (h) renderBlockExchange(body, h);
         renderDefaults();
         for (const [cls, left, top] of scroll) { const element = body.getElementsByClassName(cls)[0]; if (element) { element.scrollLeft = left; element.scrollTop = top; } }
@@ -839,7 +826,8 @@
         });
         if (!entry) return;
         const row = make('fieldset', undefined, 'dq-settings-card'); row.dataset.entryId = entry.id;
-        row.append(make('legend', 'Edit entry point')); section.append(row);
+        const legend = make('legend', 'Edit entry point'); legend.tabIndex = -1;
+        row.append(legend); section.append(row);
         field(row, 'Name', entry.name ?? window.RemovalRouting.entryName(entry), v => { entry.name = v; paintOverview(); }).maxLength = 100;
         field(row, 'Description', entry.description, v => { entry.description = v; paintOverview(); }).maxLength = 1000;
         check(row, 'Enabled', entry.enabled !== false, v => { entry.enabled = v; paintOverview(); });
@@ -1066,8 +1054,9 @@ ${catalog.comparisons.map(c=>`- ${c.type}: ${c.operators.join(', ')}`).join('\n'
         if (token !== ApiClient.accessToken()) keepDraft(null);
         else if (config) keepDraft(dirty ? { config, baseline: savedSnapshot, selected } : null);
         active = false; epoch++;live.clear();redrawSignals=()=>{};reportView=undefined;canvasNotice=()=>{};boxed.clear();extraInputs.clear();previewTarget='';edits.clear();layoutInitialized.clear();canvasViews.clear();savedSnapshot='';config = catalog = null; dirty = false; trace = []; previewYaml = ''; sourcePort = null;
+        selectedEntry = requestedHandler = undefined;
         newerConfiguration = null;
-        overview?.dispose(); overview = null;
+        paintOverview();
         body.replaceChildren(); controls.disabled = true;
     }
     function show() { if (active) return; active = true; if (token !== ApiClient.accessToken()) retainedDraft = null; token = ApiClient.accessToken(); epoch++; controls.disabled = false; render(); if (visible()) load(); }
