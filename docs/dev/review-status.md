@@ -25,6 +25,13 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
   error content was absent from the emitted messages and evidence. The
   combination artifact includes only structured verdicts, and fixture failures
   do not create a separate copy of the raw Docker log.
+- The revised installed Chromium checks passed for authorization, wiring,
+  public signup, synthetic account linking, Diagnostics and scoped commands.
+  The first protected release run stopped on a Sonarr registry rate limit.
+  The retry passed external integrations, the suite and all three package
+  builds, then stopped before publication when `jsdom` 31.3.0 became current.
+  The refreshed test dependency and lockfile require acceptance on the new
+  source commit.
 
 ### 1.1 Account Hub layouts and Notifications (2026-12-13 UTC)
 
