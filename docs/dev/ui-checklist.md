@@ -13,6 +13,14 @@ Backend changes also need this handoff when they alter frontend behaviour.
 
 ## 1.1 review
 
+- **Administrators, Deletion Requests → Automatic rules:** Create a rule and check
+  that **Target** starts at **Individual seasons**. Connect a TV library and use
+  **Test rule** on two seasons of the same series with different viewing history.
+  Verify the displayed series and season, the separate values, and the empty
+  results when a rule's target does not exist in its selected library. Check
+  **Whole series** and **Movies** as separate targets and open a previously saved
+  rule to verify its existing scope. Use light and dark themes.
+
 Use the [current disposable server](http://127.0.0.1:61738/suite/web/index.html#/home)
 (`jellyfin-suite-test-c1737e97`) and the synthetic accounts in the handoff.
 The [numbered inventory](1.1-tasklist.md) records automated evidence and gaps.

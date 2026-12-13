@@ -7,6 +7,20 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 
 ## Current suite
 
+### Published v1.1.0 (2026-12-13 UTC)
+
+- The [protected release run](https://github.com/someRandomDude-a/jellyfin-plugins/actions/runs/49095079456)
+  passed Windows and Linux tests, installed and external integrations, and
+  validation of 15 packages. It published `v1.1.0` at
+  `b7a0d81171abafaba2f8215e930fbce0a1964f18` and updated the three catalogs.
+  All 63 downloaded assets matched GitHub's SHA-256 digests. Each public
+  catalog matched the published version, URL and checksum for all five plugins.
+  GitHub reports `immutable: false` for this release.
+- The published migration baseline is Account Hub core
+  `202612090001_InvitationLinkLifetime` and Notifications delivery revision 3.
+  Physical-device, broader skin and live-provider acceptance remain tracked
+  in [the numbered review](1.1-tasklist.md).
+
 ### 1.1 release privacy review (2026-12-13 UTC)
 
 - Reviewed diagnostic projection, invitation credential storage and command

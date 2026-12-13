@@ -29,7 +29,7 @@ public sealed class RuleStoreTests : IDisposable
         document.Remove("SchemaVersion");File.WriteAllText(FilePath,document.ToJsonString());
         var receipt=Assert.Single(Store().Read(s=>s.Submitted["old-rule"]));
         Store().Write(s=>true);
-        Assert.Equal(1,JsonDocument.Parse(File.ReadAllText(FilePath)).RootElement.GetProperty("SchemaVersion").GetInt32());
+        Assert.Equal(2,JsonDocument.Parse(File.ReadAllText(FilePath)).RootElement.GetProperty("SchemaVersion").GetInt32());
         Assert.Equal(receipt,Assert.Single(Store().Read(s=>s.Submitted["old-rule"])));
     }
     [Fact]public void CutoverPreservesPublishedEnablementAndResumesFromAnUncommittedTemporaryFile(){
@@ -43,7 +43,7 @@ public sealed class RuleStoreTests : IDisposable
         File.WriteAllText(FilePath+".pending","{");
 
         var loaded=Store().Read(s=>s);
-        Assert.Equal(1,loaded.SchemaVersion);
+        Assert.Equal(2,loaded.SchemaVersion);
         Assert.True(loaded.Configuration.Enabled);
         Assert.Equal((actor,library,7L),(loaded.Configuration.ActorId,loaded.Configuration.LibraryId,loaded.Configuration.Revision));
         Assert.Equal(time,loaded.LastRun);
@@ -57,6 +57,32 @@ public sealed class RuleStoreTests : IDisposable
         Seed();var document=System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(FilePath))!.AsObject();
         document.Remove("SchemaVersion");document["schemaVersion"]=999;File.WriteAllText(FilePath,document.ToJsonString());
         Assert.Throws<InvalidOperationException>(()=>Store().Read(s=>s.Configuration));
+    }
+    [Fact]
+    public void PublishedVersionOneRulesRetainTheirOldTargetAndReceipts()
+    {
+        var receipt = Guid.NewGuid();
+        Store().Write(state =>
+        {
+            state.Submitted["original"] = [receipt];
+            state.Configuration = state.Configuration with
+            {
+                Rules = [new("original", "Original rule", true, "all",
+                    [new("title", "contains", JsonSerializer.SerializeToElement("Fixture"))])]
+            };
+            return true;
+        });
+        var published = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(FilePath))!.AsObject();
+        published["SchemaVersion"] = 1;
+        File.WriteAllText(FilePath, published.ToJsonString());
+        File.WriteAllText(FilePath + ".pending", "{");
+        var upgraded = Store().Read(state => state);
+        var rule = Assert.Single(upgraded.Configuration.Rules);
+        Assert.Null(rule.TargetScope);
+        Assert.True(rule.Enabled);
+        Assert.Equal(receipt, Assert.Single(upgraded.Submitted["original"]));
+        Assert.Equal(2, upgraded.SchemaVersion);
+        Assert.False(File.Exists(FilePath + ".pending"));
     }
 
     [Fact] public void MissingEstablishedStateFailsClosedAcrossNewStoreInstances() {

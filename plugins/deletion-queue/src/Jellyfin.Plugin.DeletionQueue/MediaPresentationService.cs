@@ -214,12 +214,13 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
     private bool CurrentRule(RulePresentationIntent intent, Configuration? configuration)
     {
         if (intent.Version != 1 || configuration is not { Enabled: true } || configuration.ActorId != intent.ActorId ||
-            configuration.Revision != intent.RuleRevision || !configuration.Rules.Any(rule => rule.Id == intent.RuleId && rule.Enabled) ||
+            configuration.Revision != intent.RuleRevision ||
+            configuration.Rules.SingleOrDefault(rule => rule.Id == intent.RuleId && rule.Enabled) is not { } rule ||
             intent.LibraryId == Guid.Empty ||
             identity?.Account(intent.ActorId) is not { Enabled: true, Administrator: true } ||
             targets?.Accessible(intent.ActorId, intent.ItemId) != true ||
             !library.GetItemList(new InternalItemsQuery { ParentId = intent.LibraryId, Recursive = true, ItemIds = [intent.ItemId],
-                IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series], Limit = 2 }).Any(item => item.Id == intent.ItemId)) return false;
+                 IncludeItemTypes = RuleTargets.Kinds(rule.TargetScope), Limit = 2 }).Any(item => item.Id == intent.ItemId)) return false;
         return true;
     }
 

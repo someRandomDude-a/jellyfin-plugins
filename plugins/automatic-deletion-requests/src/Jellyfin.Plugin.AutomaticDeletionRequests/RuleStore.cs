@@ -15,6 +15,7 @@ public sealed class RuleState
 }
 public sealed class RuleStore(IApplicationPaths paths)
 {
+    internal const int CurrentSchemaVersion = 2;
     private const int MaximumBytes = 2_000_000;
     private static readonly JsonSerializerOptions Json = new(){PropertyNameCaseInsensitive=true};
     private readonly object gate = new();
@@ -56,7 +57,7 @@ public sealed class RuleStore(IApplicationPaths paths)
     {
         if (!File.Exists(file)) {
             if (File.Exists(file + ".installed") || File.Exists(file + ".pending")) throw new InvalidOperationException("Rule storage unavailable");
-            return new() { SchemaVersion = 1 };
+            return new() { SchemaVersion = CurrentSchemaVersion };
         }
         RuleState state;
         using (var stream = File.OpenRead(file))
@@ -66,14 +67,17 @@ public sealed class RuleStore(IApplicationPaths paths)
         }
         // Keep the published enablement choice. The runner still verifies current
         // administrator authority, library scope and request eligibility.
-        var legacy = state.SchemaVersion == 0;
-        if (legacy) state.SchemaVersion = 1;
-        Validate(state);
-        if ((legacy || !File.Exists(file + ".installed")) && !AutomationOwnership.LegacyRuntimeLoaded)
+        while (state.SchemaVersion is 0 or 1)
         {
-            if (legacy) Save(state);
-            else MarkInstalled();
+            if (state.Configuration?.Rules?.Any(rule => rule?.TargetScope is not null) == true)
+                throw new InvalidOperationException("Explicit rule targets require a newer rule schema");
+            ValidateContents(state);
+            if (AutomationOwnership.LegacyRuntimeLoaded) return state;
+            state.SchemaVersion++;
+            Save(state);
         }
+        Validate(state);
+        if (!File.Exists(file + ".installed") && !AutomationOwnership.LegacyRuntimeLoaded) MarkInstalled();
         return state;
     }
     private void MarkInstalled()
@@ -84,7 +88,11 @@ public sealed class RuleStore(IApplicationPaths paths)
     }
     private static void Validate(RuleState state)
     {
-        if (state.SchemaVersion != 1) throw new InvalidOperationException("Unsupported rule storage schema; use a compatible plugin or restore the original stopped storage set");
+        if (state.SchemaVersion != CurrentSchemaVersion) throw new InvalidOperationException("Unsupported rule storage schema; use a compatible plugin or restore the original stopped storage set");
+        ValidateContents(state);
+    }
+    private static void ValidateContents(RuleState state)
+    {
         RuleEngine.Validate(state.Configuration);
         if (state.Submitted is null || state.Submitted.Count > 1000 || state.Submitted.Any(pair =>
                 pair.Key is not { Length: > 0 and <= 100 } || !pair.Key.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') ||

@@ -1,10 +1,40 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using DeletionQueue.Core;
 
 namespace DeletionQueue.Infrastructure;
 
 public static class SeerrOwnership
 {
+    public static JsonElement? ForSeason(JsonElement info, bool is4K, int season)
+    {
+        if (season < 0 || info.ValueKind != JsonValueKind.Object ||
+            !info.TryGetProperty("seasons", out var inventory) || inventory.ValueKind != JsonValueKind.Array ||
+            inventory.GetArrayLength() > 1000 || !info.TryGetProperty("requests", out var requests) ||
+            requests.ValueKind != JsonValueKind.Array || requests.GetArrayLength() > 64) return null;
+        var rows = inventory.EnumerateArray().ToArray();
+        if (rows.Any(row => Number(row, "seasonNumber", -1) < 0) ||
+            rows.Select(row => Number(row, "seasonNumber")).Distinct().Count() != rows.Length) return null;
+        var selected = rows.Where(row => Number(row, "seasonNumber") == season).ToArray();
+        if (selected.Length != 1) return null;
+        var matching = new List<JsonElement>();
+        foreach (var request in requests.EnumerateArray())
+        {
+            if (request.ValueKind != JsonValueKind.Object || !request.TryGetProperty("is4k", out var edition) ||
+                edition.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;
+            if (edition.GetBoolean() != is4K) continue;
+            if (!request.TryGetProperty("seasons", out var requested) || requested.ValueKind != JsonValueKind.Array ||
+                requested.GetArrayLength() > 1000) return null;
+            var numbers = requested.EnumerateArray().Select(row => Number(row, "seasonNumber", -1)).ToArray();
+            if (numbers.Any(number => number < 0) || numbers.Distinct().Count() != numbers.Length) return null;
+            if (numbers.Contains(season)) matching.Add(request);
+        }
+        var scoped = JsonNode.Parse(info.GetRawText())!.AsObject();
+        scoped["seasons"] = JsonSerializer.SerializeToNode(selected);
+        scoped["requests"] = JsonSerializer.SerializeToNode(matching);
+        return JsonSerializer.SerializeToElement(scoped);
+    }
+
     // A singular requester is metadata only, never a grant of consent/authority.
     // Missing, malformed or mixed owners must remain unknown, not guessed.
     public static async Task<Guid?> RequesterAsync(JsonElement info, bool is4K,

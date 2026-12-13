@@ -136,13 +136,22 @@ public sealed class TargetResolver(ILibraryManager library, IUserManager users, 
         bool Maps(string property) => Guid.TryParse(Text(info, property), out var id) && id == nativeId;
         var standard = Maps("jellyfinMediaId"); var high = Maps("jellyfinMediaId4k");
         if (standard == high) throw new QueueException("SeerrMetadataUnverified");
+        var seasonOnly = target.ArrTarget?.Scope == ArrScope.Season;
+        if (seasonOnly)
+        {
+            if (target.ArrTarget?.SeasonNumber is not { } selected ||
+                SeerrOwnership.ForSeason(info, high, selected) is not { } scoped)
+                throw new QueueException("SeerrMetadataUnverified");
+            info = scoped;
+        }
         // Native mapping selects the observed request edition. Seerr need not own
         // an Arr service record and this never changes the pinned removal scope.
         metadata["seerr.is4k"] = high;
         metadata["seerr.requestOnly"] = false;
-        if (info.TryGetProperty(high ? "status4k" : "status", out var availability) && availability.ValueKind == JsonValueKind.Number)
+        var availabilitySource = seasonOnly ? info.GetProperty("seasons")[0] : info;
+        if (availabilitySource.TryGetProperty(high ? "status4k" : "status", out var availability) && availability.ValueKind == JsonValueKind.Number)
             metadata["seerr.status"] = availability.Clone();
-        if (info.TryGetProperty("mediaAddedAt", out var added) && added.ValueKind == JsonValueKind.String && added.TryGetDateTimeOffset(out var date))
+        if (!seasonOnly && info.TryGetProperty("mediaAddedAt", out var added) && added.ValueKind == JsonValueKind.String && added.TryGetDateTimeOffset(out var date))
             metadata["seerr.mediaAddedAt"] = date;
         var completeRequests = info.TryGetProperty("requests", out var requests) && requests.ValueKind == JsonValueKind.Array && requests.GetArrayLength() <= 64 &&
             requests.EnumerateArray().All(r => r.ValueKind == JsonValueKind.Object && Number(r, "id") > 0 && Number(r, "status") is >= 1 and <= 5 &&

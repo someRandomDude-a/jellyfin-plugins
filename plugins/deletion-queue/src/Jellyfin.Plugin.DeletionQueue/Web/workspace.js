@@ -88,6 +88,7 @@
             QueueBusy: 'Deletion Requests is busy. Wait a moment before retrying.',
             RateLimited: 'Too many requests. Wait before retrying.',
             RevisionChanged: 'These settings changed. Review your draft and refresh before saving again.',
+            DisableRuleBeforeChangingTarget: 'Save the rule disabled before enabling it with a different target.',
             TargetUnavailable: 'Choose another movie or series. This item is missing or inaccessible.',
             ArtworkInputsChanged: 'Refresh the artwork inputs or choose another preset.',
             InvalidArtworkPreset: 'Check the artwork preset name and layouts. You can save up to 25 presets.',

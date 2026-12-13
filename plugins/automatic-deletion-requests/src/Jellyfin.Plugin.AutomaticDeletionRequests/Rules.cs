@@ -11,6 +11,8 @@ public sealed record Condition(string Field, string Operator, JsonElement Value)
 }
 public sealed record Rule(string Id, string Name, bool Enabled, string Match, Condition[] Conditions)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? TargetScope { get; init; }
     public RuleCircuit? Circuit { get; init; }
     public Guid? LibraryId { get; init; }
     public float CanvasX { get; init; } = 540;
@@ -42,6 +44,7 @@ public static class RuleEngine
             config.Enabled && (config.ActorId == Guid.Empty || config.Filters is null && config.LibraryId == Guid.Empty) ||
             config.Rules.Select(r => r.Id).Distinct().Count() != config.Rules.Length) throw new InvalidOperationException("Invalid rule configuration");
         foreach (var r in config.Rules) {
+            if (r.TargetScope is not (null or "season" or "series" or "movie")) throw new InvalidOperationException("Invalid rule target scope");
             if (r.NoMatchDays is < 1 or > 365) throw new InvalidOperationException("Invalid no-match expiry");
             if (r.HandlerId is not { Length: > 0 and <= 100 } || !r.HandlerId.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')) throw new InvalidOperationException("Invalid request handler");
             if (r.LibraryId == Guid.Empty) throw new InvalidOperationException("Invalid library scope");
@@ -62,6 +65,12 @@ public static class RuleEngine
                 }
                 if(!field.Operators.Contains(c.Operator))throw new InvalidOperationException("Invalid comparison");
                 if(c.ReferenceField is {} reference){
+                    if (field.Type == "list" && c.Operator == "contains-all")
+                    {
+                        if (MetadataCatalog.Find(reference) is not { Type: "list" } right || right.ElementType != field.ElementType)
+                            throw new InvalidOperationException("List containment requires compatible lists");
+                        continue;
+                    }
                     if(field.Type=="list"&&c.Operator is "contains" or "not-contains"){
                         if(MetadataCatalog.Find(reference)?.Type!=field.ElementType)throw new InvalidOperationException("List membership requires a compatible element type");
                         continue;
@@ -91,7 +100,8 @@ public static class RuleEngine
                 if(config.Rules.Any(r=>r.Id==filter.Id))throw new InvalidOperationException("Card types must have distinct identities");
                 if(filter.Id is not {Length:>0 and <=100} || !filter.Id.All(c=>char.IsAsciiLetterOrDigit(c)||c is '-' or '_') || filter.Name is not {Length:>0 and <=100} || filter.LibraryId==Guid.Empty || filter.Predicate is null || filter.Outputs is null || filter.Outputs.Length>50 || filter.Outputs.Distinct().Count()!=filter.Outputs.Length || filter.Outputs.Any(id=>!config.Rules.Any(r=>r.Id==id)) || !float.IsFinite(filter.X) || !float.IsFinite(filter.Y) || Math.Abs(filter.X)>10000 || Math.Abs(filter.Y)>10000)throw new InvalidOperationException("Invalid library filter");
                 if(filter.Description is null || filter.Description.Length>1000)throw new InvalidOperationException("Invalid card description");
-                if (filter.Predicate.Circuit?.Nodes.Any(CircuitRules.Presentation) == true)
+            if (filter.Predicate.TargetScope is not null) throw new InvalidOperationException("Library inputs inherit the rule target scope");
+            if (filter.Predicate.Circuit?.Nodes.Any(CircuitRules.Presentation) == true)
                     throw new InvalidOperationException("Library filters cannot change media presentation");
                 Validate(new(0,false,Guid.Empty,Guid.Empty,24,[filter.Predicate]));
             }
@@ -167,6 +177,13 @@ public static class RuleEngine
             }
             if(c.ReferenceField is {} reference){if(!evidence.TryGetValue(reference,out var other)||!ValidEvidence(c with{Field=reference},other))return null;
                 c=c with{Value=other};}
+            if (c.ReferenceField is not null && c.Operator == "contains-all" &&
+                MetadataCatalog.Find(c.Field)?.ElementType == "user")
+            {
+                var actual = UserIds(value);
+                var required = UserIds(c.Value);
+                return actual is null || required is null ? null : required.IsSubsetOf(actual);
+            }
             if (MetadataCatalog.Find(c.Field)?.ElementType == "user" && c.Operator is "contains" or "not-contains")
             {
                 if (!Guid.TryParse(c.Value.GetString(), out var user) || user == Guid.Empty) return null;
@@ -183,6 +200,16 @@ public static class RuleEngine
         catch (Exception e) when (e is InvalidOperationException or FormatException or OverflowException) { return null; }
     }
     private static bool ValidList(JsonElement value)=>value.ValueKind==JsonValueKind.Array&&value.GetArrayLength()<=1000&&value.EnumerateArray().All(v=>v.ValueKind==JsonValueKind.String&&v.GetString()!.Length<=500);
+    private static HashSet<Guid>? UserIds(JsonElement list)
+    {
+        var ids = new HashSet<Guid>();
+        foreach (var entry in list.EnumerateArray())
+        {
+            if (!Guid.TryParse(entry.GetString(), out var id) || id == Guid.Empty) return null;
+            ids.Add(id);
+        }
+        return ids;
+    }
     private static bool ValidEvidence(Condition condition, JsonElement value) => MetadataCatalog.Find(condition.Field)?.Type switch {
         "text" => value.ValueKind == JsonValueKind.String,
         "date" => value.ValueKind == JsonValueKind.String && value.TryGetDateTimeOffset(out _),

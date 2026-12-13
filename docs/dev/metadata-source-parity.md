@@ -11,8 +11,20 @@ were copied. Maintainerr remains credited for the workflow and condition researc
 ### Native JSON exchange
 
 Only native Deletion Requests JSON is supported. Imports start disabled. Review
-library IDs, handlers and conditions, then Test against representative media before
-enabling. Do not use third-party watch history or names as native Jellyfin IDs.
+library IDs, target scope, handlers and conditions, then Test against representative
+media before enabling. New rules default to individual seasons; whole series and
+movies are separate scope choices. Existing rules retain their saved behavior.
+Do not use third-party watch history or names as native Jellyfin IDs.
+
+Season rules evaluate each season independently. Use **Series title** and **Season
+number** to select a particular season. Jellyfin episode playback, completion,
+latest addition and stream fields use that season's episodes. Series descriptors
+such as genres, ratings, people and provider IDs use the parent series. Sonarr monitored
+state, counters, airing dates and file aggregates use the selected season; fields
+that describe the parent record (such as its quality profile, series type and
+latest regular season) retain their series meaning. Seerr requester and request
+metadata require the matching edition and an explicit request for that season.
+Fields the provider does not report at season scope remain unavailable.
 
 ### Typed condition calculations and membership
 
@@ -36,7 +48,10 @@ User-ID lists accept user metadata; text lists accept text metadata. For example
 This tests whether the uniquely mapped requester finished every episode. It does
 not mean every server user finished the show. Missing/ambiguous requester evidence
 and malformed/missing viewer evidence stay unknown, including under NOT/OR.
-GUID membership compares identities rather than textual GUID formatting. These
+GUID membership compares identities rather than textual GUID formatting. For
+“everyone who started finished”, compare **All episodes watched by** → **contains
+all** → **Episode watchers**, and also require **Episode watchers** count greater
+than zero. These
 facts still use native aggregates, not an invented exhaustive watch history.
 
 Field and second-operand selectors wire the corresponding typed source cards.
@@ -118,7 +133,8 @@ delay remain the responsibility of the selected request handler.
   qualities/codecs/audio languages, all-file cutoff status and latest file-added
   date. Specials are excluded from latest-regular-season calculations. Date,
   file and series identity omissions remain unknown, and no date authorizes
-  removal. The destructive target remains the entire verified series.
+  removal. The removal target is the exact verified season or whole series
+  selected by the rule.
 - `exists` / `not-exists` now distinguish explicit provider-confirmed absence
   from missing keys, legacy nulls, failed reads and ambiguous matches. Existing
   null/owner evidence is **not** reinterpreted as confirmed absence. Empty but
@@ -142,9 +158,8 @@ Maintainerr includes functionality beyond this iteration, notably:
   above is not substituted for complete history or smart membership.
 - Seerr release-date projection for seasons/episodes and precise approval-time
   semantics; no inferred timestamp is presented as an authoritative approval date.
-- Arbitrarily selected Sonarr episode/season scopes and file ranks remain
-  unsupported. Latest-regular-season and whole-series file projections above
-  have explicit semantics; they are not aliases for a user-selected child scope.
+- Individual episode targets and file ranks remain unsupported. Latest-regular-season
+  projections describe the parent series, not the selected season.
 - Every upstream client-side setting variation. Plex/Tautulli/Ombi/Emby and other
   unrelated sources are not included.
 

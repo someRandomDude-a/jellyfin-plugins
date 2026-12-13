@@ -1,19 +1,36 @@
 # Published upgrade path
 
+## v1.1.1 season targets
+
+The verified published baseline for this change is **v1.1.0**, commit
+`b7a0d81171abafaba2f8215e930fbce0a1964f18`. The automatic-rule store advances
+from revision `1` to `2`, retaining the shipped unversioned-to-`1` step.
+The migration preserves enabled state, revisions, library bindings, handlers,
+receipts and timestamps. Missing scope continues to mean movies and whole
+series for published rules. The season default applies to new rule drafts.
+Rule exchange documents with explicit targets use version 2 so an older
+importer cannot silently ignore the target. Queue storage, consent, approval
+and claim formats are unchanged.
+
 ## 1.1 from v1.0.0
+
+The current published baseline is **v1.1.0**, tag commit
+`b7a0d81171abafaba2f8215e930fbce0a1964f18`. It ships Account Hub core revision
+`202612090001_InvitationLinkLifetime` and Notifications delivery revision 3.
+The other published format revisions listed below are unchanged.
 
 The preceding published release is **v1.0.0**, commit
 `a4f5e3d2c93ab1ffda55995607aff80a0158ad3c`. The GitHub tag and release record
 were checked, and the Linux x64 manifest and all five archives matched the
 published SHA-256 digests.
 
-The Account Hub core baseline is `202611040001_InvitationProfiles`. The sole
-unpublished step, `202612090001_InvitationLinkLifetime`, adds a nullable
+The Account Hub core revision in v1.0.0 is `202611040001_InvitationProfiles`. The
+v1.1.0 step, `202612090001_InvitationLinkLifetime`, adds a nullable
 unstarted lifetime to invitations. Published rows keep their absolute expiry,
 token and protected link capsule. New approval-required web links record a
 duration until first reveal; replacement preserves any started expiry.
-Notifications standalone delivery storage ships at revision 2 in the same
-verified release. Its single unpublished step, `2 → 3`, adds recipient-owned
+Notifications standalone delivery storage ships at revision 2 in v1.0.0.
+Its v1.1.0 step, `2 → 3`, adds recipient-owned
 viewed-expiry preferences. It leaves first-view timestamps, inbox and History
 rows, existing type defaults and delivery claims untouched. Published
 revision-1 migration inputs still apply the shipped `1 → 2` step first.

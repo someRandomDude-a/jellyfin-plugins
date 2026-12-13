@@ -132,7 +132,19 @@
             const testingFields = node('div'); testingFields.className = 'dq-test-fields';
             const library = field(filter ? header : testingFields,filter?'Jellyfin library':'Test library','',filter?.libraryId||incoming[0]?.libraryId||firstLibrary(),libraryChoices);
             library.onchange=()=>{testLibraryId=library.value;scope.value='';if(filter){filter.libraryId=library.value;sync(true);}else testSource=incoming.find(f=>f.libraryId===testLibraryId)||null;void findMedia();};
-            if(!filter) {const enabled = field(card, 'Enable rule', 'checkbox', rule.enabled);enabled.disabled=!connected.length; enabled.onchange = () => { rule.enabled = enabled.checked; sync(true); };
+             if(!filter) {
+                  const targets = [['season','Individual seasons'],['series','Whole series'],['movie','Movies']];
+                  if (!rule.targetScope) targets.push(['','Movies and whole series (existing scope)']);
+                  const target = field(header, 'Target', '', rule.targetScope || '', targets);
+                  target.onchange = () => edits.transaction(() => {
+                      rule.targetScope = target.value || null;
+                      rule.enabled = false;
+                      testSessions.delete(metadata.id);
+                      render();
+                      el('arRuleCards').querySelector('[data-rule-target]')?.focus();
+                  });
+                  target.dataset.ruleTarget = '';
+                  const enabled = field(card, 'Enable rule', 'checkbox', rule.enabled);enabled.disabled=!connected.length; enabled.onchange = () => { rule.enabled = enabled.checked; sync(true); };
                  if (!connected.length) card.append(node('p','Connect a library input to enable this rule.'));
                  const settings = node('details'); settings.className = 'dq-rule-options'; settings.append(node('summary','Removal request settings')); card.append(settings);
                  const selectedHandler=rule.handlerId??'default',available=handlers.map(h=>[h.id,h.name+(h.enabled?'':' (disabled)')]);
@@ -203,7 +215,8 @@
                 note.textContent='Finding media…';
                 const collectionId=scope.value.startsWith('collection:')?scope.value.slice(11):null;
                 try {
-                    const response=testSource?await call('POST','/media/testable',{filter:testSource,search:search.value,collectionId}):await call('GET','/media?libraryId='+encodeURIComponent(testLibraryId)+'&search='+encodeURIComponent(search.value)+(collectionId?'&collectionId='+encodeURIComponent(collectionId):''));
+                    const targetScope = rule.targetScope || undefined;
+                    const response=testSource?await call('POST','/media/testable',{filter:testSource,search:search.value,collectionId,targetScope}):await call('GET','/media?libraryId='+encodeURIComponent(testLibraryId)+'&search='+encodeURIComponent(search.value)+(collectionId?'&collectionId='+encodeURIComponent(collectionId):'')+(targetScope?'&targetScope='+encodeURIComponent(targetScope):''));
                     if(current!==searchEpoch||!media.isConnected)return;
                     const found=testSource?response.items:response;
                     for(const item of found){const option=node('option',item.title+(item.year?' ('+item.year+')':''));option.value=item.id;media.append(option);}
@@ -423,10 +436,10 @@
         const title=el('arNewTitle');if(!title.reportValidity())return;
         const type=el('arNewType').value;const card={id:newId(),name:title.value.trim(),description:el('arNewDescription').value};if(!card.name)return;
         if(type==='filter'){if(filters.length>=50)return;filters.push({...card,libraryId:firstLibrary(),predicate:defaultPredicate(),outputs:[],x:40,y:40+filters.length*160});}
-        else{if(rules.length>=50)return;rules.push({...card,enabled:false,reviewBeforeSubmission:true,handlerId:handlers.find(h=>h.id==='default'&&h.enabled)?.id||handlers.find(h=>h.enabled)?.id||'default',match:'all',conditions:[{field:'added',operator:'older-days',value:90}],canvasX:540,canvasY:40+rules.length*160});}
+        else{if(rules.length>=50)return;rules.push({...card,targetScope:'season',enabled:false,reviewBeforeSubmission:true,handlerId:handlers.find(h=>h.id==='default'&&h.enabled)?.id||handlers.find(h=>h.enabled)?.id||'default',match:'all',conditions:[{field:'added',operator:'older-days',value:90}],canvasX:540,canvasY:40+rules.length*160});}
         selected={kind:type,id:card.id};dialog.close();title.value='';el('arNewDescription').value='';render();
     };
-    function ruleDocument(rules, filters) { return { version: 1, format: 'deletion-requests-rules', rules, filters, view }; }
+    function ruleDocument(rules, filters) { return { version: rules.some(rule => rule.targetScope) ? 2 : 1, format: 'deletion-requests-rules', rules, filters, view }; }
     async function importRules(document, current, replace = false) {
         const baseRevision = revision;
         const value = JSON.parse(document), candidates = Array.isArray(value) ? value : value?.rules;
