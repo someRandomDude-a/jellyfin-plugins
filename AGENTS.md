@@ -114,6 +114,10 @@ the approved task rather than treating the old implementation as the policy.
   material limitations, unsaved changes and actionable failures must remain clear
   at the point of decision. Simplifying copy must not conceal disabled execution,
   imply success or readiness, weaken safeguards or change command semantics.
+- For a straightforward action, show the scope and consequences beside a
+  single confirmation control. When an action already has a reviewed summary,
+  confirm it there without a second confirmation prompt. Keep required preview
+  evidence, security proof, consent and independent approvals.
 
 ## Frontend changes and manual acceptance
 
@@ -168,8 +172,8 @@ the approved task rather than treating the old implementation as the policy.
   from the published release inventory and immutable source, not GitHub's Latest
   marker or an unpublished local tag. Record the release tag, commit, format
   baselines and final consolidated revisions in the migration review/status guides.
-  The recorded release anchor is **v1.0.0**, commit
-  **a4f5e3d2c93ab1ffda55995607aff80a0158ad3c**; reverify it before consolidation and
+  The recorded release anchor is **v1.1.0**, commit
+  **b7a0d81171abafaba2f8215e930fbce0a1964f18**; reverify it before consolidation and
   update this anchor when a newer actual release is published. Details belong in
   `docs/dev/migration-consolidation-review.md` and `docs/dev/review-status.md`.
 - After every authorized release is actually published, update the recorded anchor

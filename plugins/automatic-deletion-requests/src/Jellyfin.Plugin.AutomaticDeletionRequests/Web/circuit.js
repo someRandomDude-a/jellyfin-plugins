@@ -17,6 +17,9 @@
     const textField = f => ['text','user'].includes(definition(f)?.type);
     const ops = f => definition(f)?.operators|| (booleanField(f)||definition(f)?.type==='user'?['equals','not-equals']:definition(f)?.type==='date'?['older-days','newer-days']:textField(f)?['equals','not-equals','contains']:['equals','not-equals','greater','less']);
     const singleList=op=>['contains','not-contains','contains-partial','not-contains-partial'].includes(op);
+    const referenceFits=(condition,left,right)=>!!right&&(condition.conversion?.startsWith('difference-')?right.type==='date':
+        left?.type==='list'?(condition.operator==='contains-all'?right.type==='list'&&right.elementType===left.elementType:right.type===(left.elementType||'text')):
+        right.type===left?.type&&right.unit===left?.unit);
     const absoluteDate=(field,op)=>definition(field)?.type==='date'&&['before','after','equals','not-equals'].includes(op);
     const noOperand=op=>['exists','not-exists','is-unknown'].includes(op);
     const userField=f=>f?.type==='user'||f?.type==='list'&&f.elementType==='user';
@@ -525,15 +528,13 @@
             } catch (error) { if (current()) feedback.textContent = error?.importMessage || 'Could not export this draft.'; }
             finally { if (stamp === version) busy = false; }
         });
-        const heading = element('summary', title);
         if (guide) {
-            const guideButton = toolButton(heading, 'AI guide', event => {
-                event.preventDefault();
-                if (visible()) { section.open = true; authoringGuide(section, guide[0], guide[1]()); }
+            const guideButton = toolButton(actions, 'AI guide', () => {
+                if (visible()) authoringGuide(section, guide[0], guide[1]());
             });
             guideButton.classList.add('dq-ai-guide');
         }
-        section.append(heading);
+        section.append(element('summary', title));
         if (imports.length) section.append(caption, input, upload);
         section.append(actions, feedback, output);
         host.append(section);
@@ -625,7 +626,7 @@
 Write native JSON only. Ask the administrator for placeholders or a redacted sample export; do not ask for passwords, API keys, session tokens, personal history or production paths. Do not invent library, handler or Jellyfin user IDs. Return JSON plus a short explanation of what will and will not match. Import from a file or paste JSON. Added rules get new IDs and are disabled; existing rules are unchanged. Replace draft requires confirmation and switches off scheduled rules in the draft. Test is read-only.
 
 ## Documents
-- Rule set: { "version":1, "format":"deletion-requests-rules", "rules":[rule], "filters":[filter] }. Wrap one rule in the same rules array. Include every rule referenced by a library input's outputs array, or use [] to import it disconnected. A filter has id, name, libraryId (a local Jellyfin library GUID), predicate (a rule) and outputs (rule IDs). A disabled predicate means no extra filter: items still have to be in that library. Any independently matching connected library input may qualify.
+ - Rule set: { "version":2, "format":"deletion-requests-rules", "rules":[rule], "filters":[filter] }. Set targetScope to "season", "series" or "movie" on each rule. Version 1 rules keep their original movies-and-whole-series scope. Include every rule referenced by a library input's outputs array, or use [] to import it disconnected. A filter has id, name, libraryId (a local Jellyfin library GUID), predicate (a rule without targetScope) and outputs (rule IDs). A disabled predicate means no extra filter: items still have to be in that library. Any independently matching connected library input may qualify.
 - Rule: { "id":"rule-id", "name":"Rule name", "enabled":false, "match":"all", "handlerId":"default", "conditions":[condition] }. At least one declared condition is required, even with a circuit. A circuit, when present, controls evaluation. A flat rule uses "all" (AND) or "any" (OR). Use the intended saved handler ID and connect a library before enabling. reviewBeforeSubmission:true stages candidates for review. noMatchDays (1–365, default 30) sets the expiry window after a confirmed miss.
 - A saved enabled rule can submit a request or change presentation when run. Submission review is separate from consent and administrator approval, and only Deletion Requests dispatches removal. Radarr handles movies and Sonarr handles whole series or seasons after opt-in and exact verification. Seerr supplies optional requester metadata.
 - Import custom block takes a complete reusable circuit: { "version":3, "nodes":[node], "zoom":1, "panX":0, "panY":0 }. After import, place it from the palette and connect its Boolean output. Each node has id, kind, x, y and inputs (source node IDs). Use "metadata" with source and no inputs, "condition" with condition and matching metadata input, and one "delete" result with one Boolean input. No "start" node in formats 2 or 3. Nested "custom" nodes have a circuit and no inputs. A custom block cannot run arbitrary code or access the parent graph.
@@ -641,7 +642,7 @@ Write native JSON only. Ask the administrator for placeholders or a redacted sam
 
 ## Example disabled rule to import
 \`\`\`json
-${JSON.stringify({version:1,format:'deletion-requests-rules',rules:[{id:'older-media',name:'Review older media',enabled:false,match:'all',handlerId:'default',reviewBeforeSubmission:true,conditions:[{field:'added',operator:'older-days',value:90}]}],filters:[]},null,2)}
+ ${JSON.stringify({version:2,format:'deletion-requests-rules',rules:[{id:'older-seasons',name:'Review older seasons',targetScope:'season',enabled:false,match:'all',handlerId:'default',reviewBeforeSubmission:true,conditions:[{field:'jellyfin.lastEpisodeAdded',operator:'older-days',value:90}]}],filters:[]},null,2)}
 \`\`\`
 
 ## Example custom circuit
@@ -924,7 +925,7 @@ ${catalog().map(f=>`- ${f.id}: ${f.label} (${f.source}, ${f.type}${f.unit?', '+f
         }
         const custom=[];
         const part = filterMode ? 'Library input and custom blocks' : 'Rule circuit and custom blocks';
-        jsonExchange(toolbar, {
+        jsonExchange(root, {
             title: 'Import / export blocks', label: 'Circuit JSON', valid: () => !disposed,
             guide: [part + ' guide', () => ruleGuide(part)],
             exports: [['Export circuit', 'removal-circuit.json', () => g]],
@@ -999,7 +1000,7 @@ ${catalog().map(f=>`- ${f.id}: ${f.label} (${f.source}, ${f.type}${f.unit?', '+f
                 const type = typeOf(from, field);
                 return index === newArtworkInput ? n.artworkInputs.length < 12 && Object.hasOwn(artworkTypes, type) : typeOfInput(n, index) === type;
             }
-            if(n.kind!=='condition')return !['metadata','value'].includes(n.kind)&&from.kind!=='metadata'&&typeOf(from)==='boolean';if(from.kind==='value')return !n.condition.usersField&&n.valueInput&&index===n.inputs.length-1&&!noOperand(n.condition.operator)&&(!n.condition.referenceField||!!n.condition.conversion)&&valueFits(n,from);if(from.kind!=='metadata'||n.valueInput&&index===n.inputs.length-1)return false;const f=definition(field);if(!f||f.source!==from.source)return false;if(index===0)return true;if(n.condition.usersField)return index===1&&userField(f);const left=definition(n.condition.field);return n.condition.conversion?.startsWith('difference-')?f.type==='date':left?.type==='list'?f.type===(left.elementType||'text'):f.type===left?.type&&f.unit===left?.unit;
+            if(n.kind!=='condition')return !['metadata','value'].includes(n.kind)&&from.kind!=='metadata'&&typeOf(from)==='boolean';if(from.kind==='value')return !n.condition.usersField&&n.valueInput&&index===n.inputs.length-1&&!noOperand(n.condition.operator)&&(!n.condition.referenceField||!!n.condition.conversion)&&valueFits(n,from);if(from.kind!=='metadata'||n.valueInput&&index===n.inputs.length-1)return false;const f=definition(field);if(!f||f.source!==from.source)return false;if(index===0)return true;if(n.condition.usersField)return index===1&&userField(f);return referenceFits(n.condition,definition(n.condition.field),f);
         }
         function connect(target,index,source){if(!source)return false;const n=g.nodes.find(n=>n.id===target),from=g.nodes.find(n=>n.id===source);if(!compatible(n,index,from)){message.textContent='Incompatible input type or unit. No connection was changed.';return false;}
             if(n.inputs[index]===source&&(from.kind!=='metadata'||linkingField===fieldAt(n,index))){clearLink();return true;}
@@ -1218,12 +1219,12 @@ ${catalog().map(f=>`- ${f.id}: ${f.label} (${f.source}, ${f.type}${f.unit?', '+f
                         const conversions=raw.conversions||(raw.type==='date'?['age-days','age-hours','difference-days','difference-hours']:raw.type==='list'?['count']:[]);
                          if(c.field==='jellyfin.lastPlayedAt')control(block,c.usersField||'',[['','All media activity'],...catalog().filter(userField).map(f=>[f.id,f.label])],v=>{if(v&&!bindField(n,1,v))return;delete c.referenceField;delete c.conversion;n.valueInput=false;if(v)c.usersField=v;else delete c.usersField;n.inputs=n.inputs.slice(0,v?2:1);c.operator='older-days';c.value=30;save();render();},'Last played user source');
                          if(!c.usersField&&conversions.length)control(block,c.conversion||'none',[['none','Use original value'],...conversions.map(v=>[v,({'age-days':'Age → days (now − date)','age-hours':'Age → hours (now − date)','difference-days':'Subtract another date → days','difference-hours':'Subtract another date → hours',count:'List → item count','text-number':'Text → number (strict)','boolean-number':'Boolean → number (true = 1)','unix-seconds':'Date → Unix seconds'})[v]||v])],v=>{delete c.referenceField;n.valueInput=false;n.inputs=n.inputs.slice(0,1);if(v==='none'){delete c.conversion;c.operator=ops(c.field)[0];c.value=defaultValue(c.field,c.operator);}else{c.conversion=v;c.operator='greater';c.value=30;if(v.startsWith('difference-')){c.referenceField=c.field;n.inputs.push('');}}save();render();},'Metadata conversion');
-                         const comparable=['equals','not-equals','greater','less','before','after',...(raw.type==='list'?['contains','not-contains']:[])];control(block,c.operator,c.conversion?comparable.slice(0,4):c.referenceField?ops(c.field).filter(op=>comparable.includes(op)):ops(c.field),v=>{c.operator=v;c.value=c.conversion?30:defaultValue(c.field,v);if(noOperand(v)){n.valueInput=false;n.inputs=n.inputs.slice(0,c.usersField?2:1);}save();render();});
+                          const comparable=['equals','not-equals','greater','less','before','after',...(raw.type==='list'?['contains','not-contains','contains-all']:[])];control(block,c.operator,c.conversion?comparable.slice(0,4):c.referenceField?ops(c.field).filter(op=>comparable.includes(op)):ops(c.field),v=>{c.operator=v;c.value=c.conversion?30:defaultValue(c.field,v);if(c.referenceField&&!referenceFits(c,raw,definition(c.referenceField))){c.referenceField=c.field;n.inputs[1]='';}if(noOperand(v)){n.valueInput=false;n.inputs=n.inputs.slice(0,c.usersField?2:1);}save();render();});
                          if(!c.usersField&&!c.conversion&&comparable.includes(c.operator))control(block,n.valueInput?'node':c.referenceField?'metadata':'value',[['value','Compare with a value'],['node','Compare with a value node'],['metadata','Compare with metadata']],v=>{n.valueInput=v==='node';if(v==='metadata'){c.referenceField=c.field;n.inputs=[n.inputs[0],''];}else{delete c.referenceField;n.inputs=n.inputs.slice(0,1);if(n.valueInput){g.version=3;n.inputs.push('');}}save();render();},'Comparison operand');
                           if(!c.usersField&&!n.valueInput&&!noOperand(c.operator))btn(block,'Use value node',()=>{if(g.nodes.length>=128||c.referenceField&&!c.conversion)return;const contract=valueContract(c),position=nearInput(g.nodes,n,node=>{const card=stage.querySelector('[data-id="'+CSS.escape(node.id)+'"]');return {width:card?.offsetWidth||230,height:card?.offsetHeight||180};}),valueNode={id:id(),kind:'value',...position,inputs:[],valueType:contract.type,valueUnit:contract.unit,value:copy(c.value)};g.version=3;g.nodes.push(valueNode);n.valueInput=true;n.inputs.push(valueNode.id);save();render();});
                          if(n.valueInput){control(block,n.inputs.at(-1),[['','Choose compatible value'],...g.nodes.filter(source=>source.kind==='value'&&valueFits(n,source)).map(source=>[source.id,source.name||'Value · '+source.valueType])],source=>{if(source)connect(n.id,n.inputs.length-1,source);else{n.inputs[n.inputs.length-1]='';save();render();}},'Value node');}
                         if(c.referenceField)block.append(el('p','Connect operand 2: '+(definition(c.referenceField)?.label||c.referenceField)));
-                        if(c.referenceField){const eligible=catalog().filter(field=>c.conversion?.startsWith('difference-')?field.type==='date':raw.type==='list'?field.type===(raw.elementType||'text'):field.type===raw.type&&field.unit===raw.unit);control(block,n.inputs[1]?c.referenceField:'',[['','Choose second metadata field'],...eligible.map(field=>[field.id,field.source+' · '+field.label])],field=>{if(!field||!bindField(n,1,field))return;c.referenceField=field;save();render();},'Second metadata field');}
+                         if(c.referenceField){const eligible=catalog().filter(field=>referenceFits(c,raw,field));control(block,n.inputs[1]?c.referenceField:'',[['','Choose second metadata field'],...eligible.map(field=>[field.id,field.source+' · '+field.label])],field=>{if(!field||!bindField(n,1,field))return;c.referenceField=field;save();render();},'Second metadata field');}
                          if(!n.valueInput&&(!c.referenceField||c.conversion)&&!noOperand(c.operator)){
                         const list=f.type==='list'&&!c.operator.startsWith('count-')&&!singleList(c.operator);
                         let values=!c.conversion&&booleanField(c.field)?['true','false']:null;

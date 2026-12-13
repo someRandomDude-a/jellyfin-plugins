@@ -113,6 +113,20 @@ public sealed class SeerrDelegationTests
             (_, _) => Task.FromResult(Json($$"""{"id":{{returnedId}},"jellyfinUserId":"{{owner}}"}""")), default));
     }
 
+    [Fact]
+    public async Task SingleSeasonOwnershipCannotAuthorizeASiblingOrBroadenToUnreportedNativeFiles()
+    {
+        var owner = Guid.NewGuid();
+        Task<JsonElement> User(int id, CancellationToken _) => Task.FromResult(Json($$"""{"id":{{id}},"jellyfinUserId":"{{owner}}"}"""));
+        var info = Json("""
+            {"seasons":[{"seasonNumber":1,"status":5},{"seasonNumber":2,"status":2}],
+             "requests":[{"id":10,"status":2,"is4k":false,"requestedBy":{"id":1},"seasons":[{"seasonNumber":1}]}]}
+            """);
+        Assert.True(await SeerrOwnership.OwnsAsync(SeerrOwnership.ForSeason(info, false, 1)!.Value, owner, false, true, User, default));
+        Assert.False(await SeerrOwnership.OwnsAsync(SeerrOwnership.ForSeason(info, false, 2)!.Value, owner, false, true, User, default));
+        Assert.False(await SeerrOwnership.OwnsAsync(info, owner, false, true, User, default, new HashSet<int> { 1, 2 }));
+    }
+
     [Fact] public async Task MissingOrExcessiveOwnershipEvidenceFailsClosed()
     {
         var owner = Guid.NewGuid();

@@ -40,12 +40,39 @@ public sealed class TargetResolver(ILibraryManager library, IUserManager users, 
             !user.HasPermission(Jellyfin.Database.Implementations.Enums.PermissionKind.IsDisabled);
     }
     public string? ActivityKey(Guid itemId) => library.GetItemById(itemId) is { } item ? ActivityKey(item) : null;
-    public Guid ContextItem(Guid userId, Guid itemId) {
+    public Guid ContextItem(Guid userId, Guid itemId) => ContextItem(userId, itemId, out _);
+
+    internal Guid ContextItem(Guid userId, Guid itemId, out bool television) {
         var user=users.GetUserById(userId) ?? throw new QueueException("TargetUnavailable");
         var item=library.GetItemById<BaseItem>(itemId,user) ?? throw new QueueException("TargetUnavailable");
         var target=item switch {Episode episode=>episode.SeriesId,_=>itemId};
         if(!Accessible(userId,target))throw new QueueException("TargetUnavailable");
+        television = item is Episode or Season or Series;
         return target;
+    }
+
+    internal (string Title, Season[] Seasons, Guid SeriesId) TelevisionChoices(Guid userId, Guid itemId)
+    {
+        var context = ContextItem(userId, itemId);
+        var user = users.GetUserById(userId) ?? throw new QueueException("TargetUnavailable");
+        var series = library.GetItemById<BaseItem>(context, user) switch
+        {
+            Series show => show,
+            Season season => library.GetItemById<BaseItem>(season.SeriesId, user) as Series,
+            _ => null
+        } ?? throw new QueueException("TargetUnavailable");
+
+        const int maxSeasons = 1000;
+        var seasons = library.GetItemList(new InternalItemsQuery(user)
+        {
+            ParentId = series.Id, IncludeItemTypes = [BaseItemKind.Season], Limit = maxSeasons + 1
+        });
+        if (seasons.Count > maxSeasons) throw new QueueException("TargetUnavailable");
+        return (series.Name ?? "Series", seasons.OfType<Season>()
+            .Where(row => row.SeriesId == series.Id && row.IndexNumber is >= 0 &&
+                library.GetItemById<BaseItem>(row.Id, user) is Season visible &&
+                visible.SeriesId == series.Id && visible.IndexNumber == row.IndexNumber)
+            .OrderBy(row => row.IndexNumber).ThenBy(row => row.Id).ToArray(), series.Id);
     }
     public bool Accessible(Guid userId, Guid itemId)
     {
@@ -136,13 +163,22 @@ public sealed class TargetResolver(ILibraryManager library, IUserManager users, 
         bool Maps(string property) => Guid.TryParse(Text(info, property), out var id) && id == nativeId;
         var standard = Maps("jellyfinMediaId"); var high = Maps("jellyfinMediaId4k");
         if (standard == high) throw new QueueException("SeerrMetadataUnverified");
+        var seasonOnly = target.ArrTarget?.Scope == ArrScope.Season;
+        if (seasonOnly)
+        {
+            if (target.ArrTarget?.SeasonNumber is not { } selected ||
+                SeerrOwnership.ForSeason(info, high, selected) is not { } scoped)
+                throw new QueueException("SeerrMetadataUnverified");
+            info = scoped;
+        }
         // Native mapping selects the observed request edition. Seerr need not own
         // an Arr service record and this never changes the pinned removal scope.
         metadata["seerr.is4k"] = high;
         metadata["seerr.requestOnly"] = false;
-        if (info.TryGetProperty(high ? "status4k" : "status", out var availability) && availability.ValueKind == JsonValueKind.Number)
+        var availabilitySource = seasonOnly ? info.GetProperty("seasons")[0] : info;
+        if (availabilitySource.TryGetProperty(high ? "status4k" : "status", out var availability) && availability.ValueKind == JsonValueKind.Number)
             metadata["seerr.status"] = availability.Clone();
-        if (info.TryGetProperty("mediaAddedAt", out var added) && added.ValueKind == JsonValueKind.String && added.TryGetDateTimeOffset(out var date))
+        if (!seasonOnly && info.TryGetProperty("mediaAddedAt", out var added) && added.ValueKind == JsonValueKind.String && added.TryGetDateTimeOffset(out var date))
             metadata["seerr.mediaAddedAt"] = date;
         var completeRequests = info.TryGetProperty("requests", out var requests) && requests.ValueKind == JsonValueKind.Array && requests.GetArrayLength() <= 64 &&
             requests.EnumerateArray().All(r => r.ValueKind == JsonValueKind.Object && Number(r, "id") > 0 && Number(r, "status") is >= 1 and <= 5 &&
@@ -158,7 +194,26 @@ public sealed class TargetResolver(ILibraryManager library, IUserManager users, 
         }
         if (!completeRequests) return false; // Malformed evidence is not a known empty/owned request set.
         var own = false;
-        try { metadata["seerr.ownRequest"] = own = await SeerrOwnership.OwnsAsync(info, caller, high, target.Kind == MediaKind.Series, seerr.UserAsync, ct); }
+        try
+        {
+            // Whole-series removal covers native files even if Seerr's inventory
+            // omits a season or marks it unavailable.
+            IReadOnlySet<int>? nativeSeasons = null;
+            if (target.ArrTarget?.Scope == ArrScope.Series)
+            {
+                var episodes = library.GetItemList(new InternalItemsQuery
+                {
+                    ParentId = nativeId, Recursive = true, IncludeItemTypes = [BaseItemKind.Episode],
+                    IncludeAlternateVersions = true, Limit = 10001
+                });
+                if (episodes.Count > 10000 || episodes.Any(row => row is not Episode episode ||
+                    episode.SeriesId != nativeId || episode.ParentIndexNumber is null or < 0))
+                    throw new QueueException("OwnershipScanIncomplete");
+                nativeSeasons = episodes.Cast<Episode>().Select(episode => episode.ParentIndexNumber!.Value).ToHashSet();
+            }
+            metadata["seerr.ownRequest"] = own = await SeerrOwnership.OwnsAsync(info, caller, high,
+                target.Kind == MediaKind.Series, seerr.UserAsync, ct, nativeSeasons);
+        }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch { /* Failed ownership evidence is unavailable, never false/empty. */ }
         try

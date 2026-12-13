@@ -5,6 +5,7 @@ using Jellyfin.Data.Enums;
 using Jellyfin.Data;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
+using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Entities;
 using Microsoft.AspNetCore.Authorization;
@@ -37,6 +38,21 @@ public static class NativeAccess
     }
 }
 public sealed record AutomaticSubmissionHistory(Func<global::DeletionQueue.Core.QueueState> Read);
+
+public static class RuleTargets
+{
+    public static BaseItemKind[] Kinds(string? scope) => scope switch
+    {
+        null => [BaseItemKind.Movie, BaseItemKind.Series],
+        "movie" => [BaseItemKind.Movie],
+        "series" => [BaseItemKind.Series],
+        "season" => [BaseItemKind.Season],
+        _ => throw new InvalidOperationException("Invalid rule target scope")
+    };
+
+    public static string Title(BaseItem item) =>
+        item is Season season ? $"{season.SeriesName} · {season.Name}" : item.Name;
+}
 
 public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserManager users, DeletionRequestsClient queue, ArrMetadata? arr=null,JellyfinMetadata? native=null,
     global::Jellyfin.Plugin.DeletionQueue.WorkflowPlaybackMetadata? playback = null,
@@ -76,22 +92,23 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
         ct.ThrowIfCancellationRequested();
     }
     private async Task<Dictionary<string,JsonElement>> FactsAsync(BaseItem item,EvidencePlan plan,CancellationToken ct) {
-        var facts = NativeFacts(item, plan.Fields);
-        if(native is not null)try{foreach(var field in native.Read(item,plan.Fields,ct))facts[field.Key]=field.Value;}
+        var parent = item is Season season && season.SeriesId != Guid.Empty ? library.GetItemById(season.SeriesId) as Series : null;
+        var facts = NativeFacts(item, plan.Fields, parent);
+        if(native is not null)try{foreach(var field in native.Read(item,plan.Fields,ct,parent))facts[field.Key]=field.Value;}
         catch(OperationCanceledException)when(ct.IsCancellationRequested){throw;}
         catch{/* Incomplete native aggregates remain unknown, independently of scalar facts. */}
-        if(arr is not null)try{foreach(var field in await arr.ReadAsync(item,plan.Fields,ct))facts[field.Key]=field.Value;}
+        if(arr is not null)try{foreach(var field in await arr.ReadAsync(item,plan.Fields,ct,parent))facts[field.Key]=field.Value;}
         catch(OperationCanceledException)when(ct.IsCancellationRequested){throw;}
         catch{/* Unavailable external metadata remains unknown; native facts survive. */}
         return facts;
     }
-    public async Task<object> TestableAsync(LibraryFilter filter,string search,CancellationToken ct,Guid? authorizer=null,Guid? collectionId=null) {
+    public async Task<object> TestableAsync(LibraryFilter filter,string search,CancellationToken ct,Guid? authorizer=null,Guid? collectionId=null,string? targetScope=null) {
         RuleEngine.Validate(new(0,false,Guid.Empty,Guid.Empty,24,[]) {Filters=[filter with{Outputs=[]}]});
         NativeAccess.RequireLibraries(library,[filter.LibraryId]);
         if(search.Length>100)throw new InvalidOperationException("Search too long");
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);deadline.CancelAfter(TimeSpan.FromSeconds(20));
         if(collectionId is {} collection && library.GetItemById(collection) is not MediaBrowser.Controller.Entities.Movies.BoxSet)throw new InvalidOperationException("Collection unavailable");
-        var query=new InternalItemsQuery{ParentId=collectionId is null?filter.LibraryId:Guid.Empty,AncestorIds=collectionId is null?[]:[filter.LibraryId],DescendantOfId=collectionId,Recursive=true,IncludeItemTypes=[BaseItemKind.Movie,BaseItemKind.Series],SearchTerm=search,Limit=51};
+        var query=new InternalItemsQuery{ParentId=collectionId is null?filter.LibraryId:Guid.Empty,AncestorIds=collectionId is null?[]:[filter.LibraryId],DescendantOfId=collectionId,Recursive=true,IncludeItemTypes=RuleTargets.Kinds(targetScope),SearchTerm=search,Limit=51};
         if(Guid.TryParse(search,out var itemId)){query.ItemIds=[itemId];query.SearchTerm=null;}
         var candidates=library.GetItemList(query);var result=new List<object>();var config=store.Read(s=>s.Configuration);var now=DateTimeOffset.UtcNow;
         var plan = EvidencePlan.From(RuleEngine.GetConditions(filter.Predicate));
@@ -103,7 +120,7 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
                 catch { /* Unknown evidence cannot enter a test path. */ }
             }
             AddScopedPlayback(item, plan, evidence, now, deadline.Token);
-            if(RuleEngine.Matches(filter.Predicate,evidence,now))result.Add(new{item.Id,title=item.Name,year=item.ProductionYear});
+            if(RuleEngine.Matches(filter.Predicate,evidence,now))result.Add(new{item.Id,title=RuleTargets.Title(item),year=item.ProductionYear});
         }
         return new{items=result,limited=candidates.Count>50,previewOnly=true};
     }
@@ -114,7 +131,7 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
         RuleEngine.Validate(new(0,false,Guid.Empty,Guid.Empty,24,[rule]) { Filters=filters?.Select(f=>f with{Outputs=f.Outputs.Where(id=>id==rule.Id).ToArray()}).ToArray() });
         if(itemId==Guid.Empty || libraryId==Guid.Empty)throw new InvalidOperationException("Select media and a library");
         NativeAccess.RequireLibraries(library,new[]{libraryId}.Concat((filters??[]).Select(f=>f.LibraryId)));
-        var item=library.GetItemList(new InternalItemsQuery { ParentId=libraryId,Recursive=true,ItemIds=[itemId],IncludeItemTypes=[BaseItemKind.Movie,BaseItemKind.Series],Limit=2 }).SingleOrDefault() ?? throw new InvalidOperationException("Media outside selected library");
+        var item=library.GetItemList(new InternalItemsQuery { ParentId=libraryId,Recursive=true,ItemIds=[itemId],IncludeItemTypes=RuleTargets.Kinds(rule.TargetScope),Limit=2 }).SingleOrDefault() ?? throw new InvalidOperationException("Media outside selected library or rule target");
         var conditions = RuleEngine.GetConditions(rule).ToArray();
         var plan = EvidencePlan.From(conditions.Concat((filters ?? []).SelectMany(f => RuleEngine.GetConditions(f.Predicate))), rule.Circuit);
         var evidence=await FactsAsync(item,plan,ct);
@@ -147,37 +164,44 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
         var previewEvidence = MetadataEvidence.Preview(conditions, evidence,
             rule.Circuit?.Nodes.SelectMany(node => node.ArtworkFields ?? []).OfType<string>());
         var actions = scoped == true && rule.Circuit is { } circuit ? PresentationActions(circuit, evidence, trace) : [];
-        var report = new { itemId=item.Id,title=item.Name,trace,conditions=comparisons,matches,previewOnly=true,evaluatedAt=now,evidence=previewEvidence, presentationActions=actions };
+        var report = new { itemId=item.Id,title=RuleTargets.Title(item),trace,conditions=comparisons,matches,previewOnly=true,evaluatedAt=now,evidence=previewEvidence, presentationActions=actions };
         return new { report.itemId, report.title, report.trace, report.conditions, report.matches, report.previewOnly, report.evaluatedAt,
             report.evidence, report.presentationActions, yaml=global::DeletionQueue.Core.Workflows.WorkflowDocuments.Yaml(report) };
     }
     private readonly SemaphoreSlim gate = new(1);
-    private static Dictionary<string, JsonElement> NativeFacts(BaseItem item, string[] fields)
+    private static Dictionary<string, JsonElement> NativeFacts(BaseItem item, string[] fields, Series? parent)
     {
         var facts = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        var showDetails = item is Season ? parent : item;
         foreach (var field in fields)
         {
             object? value;
             switch (field)
             {
                 case "title": value = item.Name; break;
-                case "year": value = item.ProductionYear; break;
+                case "year": value = showDetails?.ProductionYear; break;
                 case "added": value = item.DateCreated == default ? null :
                     new DateTimeOffset(DateTime.SpecifyKind(item.DateCreated, DateTimeKind.Utc)); break;
-                case "rating": value = item.CommunityRating; break;
-                case "kind": value = item is Movie ? "movie" : "series"; break;
-                case "jellyfin.genres": value = item.Genres; break;
-                case "jellyfin.tags": value = item.Tags; break;
-                case "jellyfin.studios": value = item.Studios; break;
-                case "jellyfin.officialRating": value = item.OfficialRating; break;
-                case "jellyfin.criticRating": value = item.CriticRating; break;
+                case "rating": value = showDetails?.CommunityRating; break;
+                case "kind": value = item switch { Movie => "movie", Season => "season", _ => "series" }; break;
+                case "jellyfin.seasonNumber": value = (item as Season)?.IndexNumber; break;
+                case "jellyfin.seriesTitle": value = item is Season ? parent?.Name : (item as Series)?.Name; break;
+                case "jellyfin.genres": value = showDetails?.Genres; break;
+                case "jellyfin.tags": value = showDetails?.Tags; break;
+                case "jellyfin.studios": value = showDetails?.Studios; break;
+                case "jellyfin.officialRating": value = showDetails?.OfficialRating; break;
+                case "jellyfin.criticRating": value = showDetails?.CriticRating; break;
                 case "jellyfin.premiereDate": value = item.PremiereDate; break;
-                case "jellyfin.endDate": value = item.EndDate; break;
-                case "jellyfin.originalTitle": value = item.OriginalTitle; break;
-                case "jellyfin.productionLocations": value = item.ProductionLocations; break;
+                case "jellyfin.endDate": value = showDetails?.EndDate; break;
+                case "jellyfin.originalTitle": value = showDetails?.OriginalTitle; break;
+                case "jellyfin.productionLocations": value = showDetails?.ProductionLocations; break;
                 case "jellyfin.runtimeMinutes": value = item.RunTimeTicks is { } ticks ? TimeSpan.FromTicks(ticks).TotalMinutes : null; break;
                 default: continue;
             }
+            if (value is null && item is Season && parent is null && field is
+                "jellyfin.seriesTitle" or "jellyfin.genres" or "jellyfin.tags" or "jellyfin.studios" or "jellyfin.officialRating" or
+                "jellyfin.criticRating" or "jellyfin.endDate" or "jellyfin.originalTitle" or "jellyfin.productionLocations")
+                continue;
             facts[field] = value is null && field.StartsWith("jellyfin.", StringComparison.Ordinal)
                 ? MetadataEvidence.Absent : JsonSerializer.SerializeToElement(value);
         }
@@ -198,7 +222,8 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
                 return Contract.Serialize(new { matches = false, evaluation = (bool?)null });
             var routes=Routes(snapshot,rule);
             NativeAccess.RequireLibraries(library,routes.Select(f=>f.LibraryId));
-            var memberships=routes.Select(f=>f.LibraryId).Distinct().ToDictionary(id=>id,id=>library.GetItemList(new InternalItemsQuery { ParentId=id,Recursive=true,ItemIds=[request.ItemId],IncludeItemTypes=[BaseItemKind.Movie,BaseItemKind.Series],Limit=2 }).FirstOrDefault(i=>i.Id==request.ItemId));
+            var kinds = RuleTargets.Kinds(rule.TargetScope);
+            var memberships=routes.Select(f=>f.LibraryId).Distinct().ToDictionary(id=>id,id=>library.GetItemList(new InternalItemsQuery { ParentId=id,Recursive=true,ItemIds=[request.ItemId],IncludeItemTypes=kinds,Limit=2 }).FirstOrDefault(i=>i.Id==request.ItemId));
             var item = memberships.Values.FirstOrDefault(i => i is not null);
             if (item is null)
                 return Contract.Serialize(new { matches = false, evaluation =
@@ -254,6 +279,7 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
             var presentationQueued = 0; var presentationBlocked = 0; var presentationChanged = false;
             foreach (var rule in selected) {
                 var routes = Routes(snapshot, rule);
+                var kinds = RuleTargets.Kinds(rule.TargetScope);
                 var circuit = rule.Circuit;
                  var presentationBlocks = circuit?.Nodes.Where(CircuitRules.Presentation).ToArray() ?? [];
                  var hasPresentation = presentationBlocks.Length > 0;
@@ -277,7 +303,7 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
                         ct.ThrowIfCancellationRequested();
                         if(!store.Read(s=>s.Configuration.Revision==snapshot.Revision))throw new InvalidOperationException("Configuration changed; run stopped");
                         var limit = anchor is null ? pageSize : pageSize + 1;
-                        var rows=library.GetItemList(new InternalItemsQuery{ParentId=scope,Recursive=true,IncludeItemTypes=[BaseItemKind.Movie,BaseItemKind.Series],StartIndex=anchor is null ? offset : offset - 1,Limit=limit,
+                         var rows=library.GetItemList(new InternalItemsQuery{ParentId=scope,Recursive=true,IncludeItemTypes=kinds,StartIndex=anchor is null ? offset : offset - 1,Limit=limit,
                             OrderBy=[(ItemSortBy.SortName,Jellyfin.Database.Implementations.Enums.SortOrder.Ascending),
                                 (ItemSortBy.DateCreated,Jellyfin.Database.Implementations.Enums.SortOrder.Ascending)]});
                         if (rows.Count > limit || anchor is { } previous && (rows.Count == 0 || rows[0].Id != previous))
@@ -291,7 +317,7 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
                              // for traversal, but all its routes participate in matching.
                              bool InScope(Guid libraryId) => libraryId == scope ||
                                  library.GetItemList(new InternalItemsQuery { ParentId = libraryId, Recursive = true, ItemIds = [item.Id],
-                                     IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series], Limit = 2 }).Any(i => i.Id == item.Id);
+                                      IncludeItemTypes = kinds, Limit = 2 }).Any(i => i.Id == item.Id);
                             if (scopes.Take(scopeIndex).Any(InScope)) continue;
                 ct.ThrowIfCancellationRequested();
                 scanned++;
@@ -333,7 +359,7 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
                  if (!proposes) continue;
                 var latest = latestByItem.GetValueOrDefault(item.Id);
                  var prior = (latest is not null || legacyReceipts?.Contains(item.Id) == true) && !RequestContributions.CanReplaceReceipt(latest, rule.Id);
-                matched++;if(matches.Count<100)matches.Add(new { ruleId = rule.Id, itemId = item.Id, title = item.Name, handlerId = rule.HandlerId, alreadySubmitted = prior });
+                 matched++;if(matches.Count<100)matches.Add(new { ruleId = rule.Id, itemId = item.Id, title = RuleTargets.Title(item), handlerId = rule.HandlerId, alreadySubmitted = prior });
                  if (preview || prior || !queue.Available) continue;
                 if (!store.Read(s => s.Configuration.Enabled && s.Configuration.Revision == snapshot.Revision) || !NativeAccess.Administrator(users,snapshot.ActorId)) throw new InvalidOperationException("Configuration or native authorization changed; run stopped");
                 JsonElement submitted;
@@ -370,7 +396,7 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
 public sealed record SaveRules(Configuration Configuration, bool ConfirmAutomation);
 public sealed record TestCircuit(Rule Rule, Guid ItemId, Guid LibraryId) { public LibraryFilter[]? Filters {get;init;} }
 public sealed record RuleDocument(Rule[] Rules, LibraryFilter[]? Filters, CanvasView? View, int Version = 1, string? Format = null);
-public sealed record TestableMedia(LibraryFilter Filter,string Search) { public Guid? CollectionId { get; init; } }
+public sealed record TestableMedia(LibraryFilter Filter,string Search) { public Guid? CollectionId { get; init; } public string? TargetScope { get; init; } }
 public sealed record RunRule(long Revision,bool ConfirmSubmission);
 public sealed class RuleApiFilter : IExceptionFilter
 {
@@ -386,14 +412,14 @@ public sealed class RuleApiFilter : IExceptionFilter
 public sealed class RuleController(RuleStore store, RuleRunner runner, IUserManager users, DeletionRequestsClient queue, ILibraryManager library,
     Jellyfin.Plugin.DeletionQueue.QueueRuntime? runtime = null) : ControllerBase
 {
-    [HttpPost("media/testable")] public async Task<IActionResult> Testable(TestableMedia body,CancellationToken ct) {NativeAccess.Require(users,User);Response.Headers.CacheControl="no-store";return Ok(await runner.TestableAsync(body.Filter,body.Search,ct,Guid.Parse(User.FindFirstValue("Jellyfin-UserId")!),body.CollectionId));}
+    [HttpPost("media/testable")] public async Task<IActionResult> Testable(TestableMedia body,CancellationToken ct) {NativeAccess.Require(users,User);Response.Headers.CacheControl="no-store";return Ok(await runner.TestableAsync(body.Filter,body.Search,ct,Guid.Parse(User.FindFirstValue("Jellyfin-UserId")!),body.CollectionId,body.TargetScope));}
     [HttpPost("test")] public async Task<IActionResult> Test(TestCircuit body,CancellationToken ct) { NativeAccess.Require(users,User);Response.Headers.CacheControl="no-store";return Ok(await runner.TestAsync(body.Rule,body.ItemId,body.LibraryId,ct,body.Filters,Guid.Parse(User.FindFirstValue("Jellyfin-UserId")!))); }
-    [HttpGet("media")] public IActionResult Media([FromQuery]Guid libraryId,[FromQuery]string search="",[FromQuery]Guid? collectionId=null) {
+    [HttpGet("media")] public IActionResult Media([FromQuery]Guid libraryId,[FromQuery]string search="",[FromQuery]Guid? collectionId=null,[FromQuery]string? targetScope=null) {
         NativeAccess.Require(users,User);Response.Headers.CacheControl="no-store";
         if(libraryId==Guid.Empty||search.Length>100)return BadRequest();
         NativeAccess.RequireLibraries(library,[libraryId]);
         if(collectionId is {} collection && library.GetItemById(collection) is not MediaBrowser.Controller.Entities.Movies.BoxSet)throw new InvalidOperationException("Collection unavailable");
-        return Ok(library.GetItemList(new InternalItemsQuery{ParentId=collectionId is null?libraryId:Guid.Empty,AncestorIds=collectionId is null?[]:[libraryId],DescendantOfId=collectionId,Recursive=true,SearchTerm=search,IncludeItemTypes=[BaseItemKind.Movie,BaseItemKind.Series],Limit=50}).Select(i=>new{i.Id,title=i.Name,year=i.ProductionYear}));
+        return Ok(library.GetItemList(new InternalItemsQuery{ParentId=collectionId is null?libraryId:Guid.Empty,AncestorIds=collectionId is null?[]:[libraryId],DescendantOfId=collectionId,Recursive=true,SearchTerm=search,IncludeItemTypes=RuleTargets.Kinds(targetScope),Limit=50}).Select(i=>new{i.Id,title=RuleTargets.Title(i),year=i.ProductionYear}));
     }
     [HttpGet] public IActionResult Get() {
         NativeAccess.Require(users, User);
@@ -419,7 +445,8 @@ public sealed class RuleController(RuleStore store, RuleRunner runner, IUserMana
         var document = json.ValueKind == JsonValueKind.Array
             ? new RuleDocument(global::DeletionQueue.Core.Workflows.WorkflowDocuments.Decode<Rule[]>(json), null, null)
             : global::DeletionQueue.Core.Workflows.WorkflowDocuments.Decode<RuleDocument>(json);
-        if (document.Version != 1 || document.Format is not (null or "deletion-requests-rules"))
+        if (document.Rules is null || document.Version is not (1 or 2) || document.Format is not (null or "deletion-requests-rules") ||
+            document.Version == 1 && document.Rules.Any(rule => rule?.TargetScope is not null))
             throw new InvalidOperationException("Unsupported rule document version");
         var configuration = new Configuration(0, false, Guid.Empty, Guid.Empty, 24, document.Rules)
         { Filters = document.Filters, View = document.View ?? new(1, 0, 0) };
@@ -447,6 +474,9 @@ public sealed class RuleController(RuleStore store, RuleRunner runner, IUserMana
         };
         try { RuleEngine.Validate(configuration); }
         catch (InvalidOperationException) { throw new global::DeletionQueue.Core.QueueException("InvalidRuleConfiguration"); }
+        if (saved.Rules.Any(old => old.Enabled && configuration.Rules.Any(rule =>
+                rule.Id == old.Id && rule.Enabled && rule.TargetScope != old.TargetScope)))
+            throw new global::DeletionQueue.Core.QueueException("DisableRuleBeforeChangingTarget");
         if (runtime is not null) {
             var queueState = runtime.Read();
             var workflows = queueState.RequestWorkflows;

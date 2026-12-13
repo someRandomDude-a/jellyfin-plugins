@@ -578,7 +578,7 @@
     page.addEventListener('dq-section',event=>{
         if (event.detail?.section === 'requests') void loadRequests();
         else requestsVersion++;
-        if (statusNeedsRefresh && ['overview', 'diagnostics'].includes(event.detail?.section)) void refresh();
+        if (statusNeedsRefresh) void refresh();
         if (event.detail?.section !== 'connections') el('dqKey').value = '';
         if (event.detail?.section === 'diagnostics') void refreshJournal();
         else { el('dqJournalDisclosure').open = false; el('dqJournal').replaceChildren(); }

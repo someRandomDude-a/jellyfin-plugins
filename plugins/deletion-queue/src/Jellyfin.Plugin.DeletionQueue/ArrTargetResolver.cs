@@ -86,7 +86,9 @@ public sealed class ArrTargetResolver(ILibraryManager library, IUserManager user
             // Preserve request identity across equivalent connections; pin exact files.
             var season = native.Season?.ToString(CultureInfo.InvariantCulture) ?? "all";
             var key = $"arr|{native.SeriesOrMovie.Id:D}|{native.Scope}|{season}";
-            var title = current.Item.Name ?? "Media";
+            var title = native.Scope == ArrScope.Season
+                ? $"{current.SeriesOrMovie.Name} · {current.Item.Name}"
+                : current.Item.Name ?? "Media";
             var resolved = new VerifiedTarget(key, native.ActivityKey, "", itemId, title[..Math.Min(title.Length, 512)],
                 native.Scope == ArrScope.Movie ? MediaKind.Movie : MediaKind.Series, 0, false, true, false, true,
                 DestructiveScopeKey: $"arr|{source}|{target.ServiceId}|{native.Scope}|{season}") { ArrTarget = target };

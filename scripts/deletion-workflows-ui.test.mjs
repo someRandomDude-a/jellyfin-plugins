@@ -151,7 +151,7 @@ test('handler history cannot replay preview/save commands or restore a previous 
     switchAccount();historyKey(w,'redo');await turn();assert.equal(calls.length,before);assert(!w.document.querySelector('[data-node-id]'));
 });
 async function setup(t, respond) {
-    const dom = new JSDOM('<main id="deletionQueueAdmin"><div><div data-workflow-settings></div></div><div data-manual-workspace></div></main>', { url: 'https://native.test/web/', runScripts: 'outside-only' });
+    const dom = new JSDOM('<main id="deletionQueueAdmin"><section data-rule-overview></section><div><div data-workflow-settings></div></div><div data-manual-workspace></div></main>', { url: 'https://native.test/web/', runScripts: 'outside-only' });
     // Scripted events do not start a native pointer; the fixture dispatches moves to their intended targets.
     dom.window.Element.prototype.setPointerCapture = () => {};
     dom.window.Element.prototype.releasePointerCapture = () => {};
@@ -163,6 +163,27 @@ async function setup(t, respond) {
     } };
     w.eval(canvasSource);w.eval(routingSource);w.eval(source); await turn(); return { w, calls, switchAccount: () => token = 'session-b' };
 }
+test('opening a handler from routing focuses it after loading only if its section is still active', async t => {
+    for (const leave of [false, true]) {
+        const pending = deferred(), data = fixture();
+        const { w, calls } = await setup(t, () => pending.promise);
+        installModal(w);
+        const page = w.document.querySelector('#deletionQueueAdmin');
+        const navigate = section => page.dispatchEvent(new w.CustomEvent('dq-section', { detail: { section } }));
+        page.dispatchEvent(new w.CustomEvent('dq-rule-routing', {
+            detail: { rules: [], filters: [], libraries: [], saved: data.configuration }
+        }));
+        navigate('handlers');
+        page.querySelector('.ar-wiring-card[data-kind=handler]').click();
+        if (leave) navigate('requests');
+        pending.resolve(data);
+        await turn();
+        const title = page.querySelector('[data-handler-title]');
+        assert.equal(title.textContent, 'Default');
+        assert.equal(w.document.activeElement === title, !leave);
+        assert.deepEqual(calls.map(call => call.method), ['GET']);
+    }
+});
 test('workflow save is deduplicated and revision/confirmation bound', async t => {
     const wait = deferred(); const { w, calls } = await setup(t, c => c.method === 'PUT' ? wait.promise : undefined);
     const save = button(w, 'Save handlers and entry points'); save.click(); save.click(); await turn();

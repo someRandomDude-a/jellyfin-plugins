@@ -24,39 +24,34 @@
     let handlers=[], entryPoints=[];
     let artworkPresets=[], collectionPresets=[], artworkFields=[];
     const workspace = page.closest('#deletionQueueAdmin');
-    let overview, overviewScroll = [0, 0], refreshHandlers = false;
-    window.RemovalRouting.readRules = () => active && (ApiClient.accessToken?.() ?? null) === session
-        ? { filters: filters || [], rules, libraries: nativeLibraries } : { filters: [], rules: [], libraries: [] };
+    const overviewHost = workspace.querySelector('[data-rule-overview]');
+    const routingStatus = overviewHost.querySelector('[data-routing-status]');
+    let refreshHandlers = false;
     function paintOverview() {
-        const host = page.querySelector('[data-rule-overview]');
-        if (!host) return;
-        if (overview?.viewport.isConnected) overviewScroll = [overview.viewport.scrollLeft, overview.viewport.scrollTop];
-        overview?.dispose();
-        overview = window.RemovalRouting.mount(host, { ...window.RemovalRouting.readRules(), handlers, entryPoints, selected, edit });
-        [overview.viewport.scrollLeft, overview.viewport.scrollTop] = overviewScroll;
+        if (!active || revision === null || (ApiClient.accessToken?.() ?? null) !== session) return;
+        routingStatus.textContent = '';
+        workspace.dispatchEvent(new CustomEvent('dq-rule-routing', {
+            detail: { filters: filters || [], rules, libraries: nativeLibraries, saved: { handlers, entryPoints }, selected }
+        }));
     }
     function edit(kind, id) {
         if (!active || mutationBusy || (ApiClient.accessToken?.() ?? null) !== session) return;
-        if (kind === 'handler') {
-            workspace.dispatchEvent(new CustomEvent('dq-edit-handler', { detail: id }));
-            return;
-        }
-        if (kind === 'entry') {
-            workspace.dispatchEvent(new CustomEvent('dq-edit-entry', { detail: id }));
-            return;
-        }
         if (!(kind === 'filter' ? filters : rules)?.some(item => item.id === id)) return;
+        const same = selected?.kind === kind && selected.id === id;
         selected = { kind, id };
         workspace.querySelector('[data-workspace-tab="rules"]')?.click();
-        render();
-        page.querySelector('.ar-rule legend')?.focus();
+        if (!same) render();
+        const heading = page.querySelector('.ar-rule legend');
+        if (window.DeletionRequestsUI?.reveal) window.DeletionRequestsUI.reveal(heading);
+        else heading?.focus({ preventScroll: true });
     }
     workspace.addEventListener('dq-edit-rule-card', event => edit(event.detail.kind, event.detail.id));
     workspace.addEventListener('dq-handlers-saved', event => {
         if (!active) return;
         ({ handlers, entryPoints } = event.detail);
+        paintOverview();
         if (page.closest('[hidden]')) refreshHandlers = true;
-        else if (page.querySelector('[data-rule-overview]')) render();
+        else if (revision !== null) render();
     });
     workspace.addEventListener('dq-presentation-presets-saved', event => {
         if (!active || (ApiClient.accessToken?.() ?? null) !== session) return;
@@ -103,22 +98,33 @@
         // emby-input/select/checkbox before its constructor has run.
         host.append(row); return input;
     }
+    const reviewHost = el('arRuleReviews');
+    const reviewButton = node('button', 'Load pending matches');
+    reviewButton.type = 'button'; reviewButton.className = 'emby-button button-flat';
+    reviewButton.onclick = () => loadReviews(reviewHost, 0);
+    reviewHost.append(reviewButton);
     function render() {
+        const restoreScroll = window.SuiteAdminUI?.preserveScroll?.(el('arRuleCards'));
+        try { renderEditor(); }
+        finally { restoreScroll?.(); }
+    }
+    function renderEditor() {
         refreshHandlers = false;
         live.clear();previewContext=null;
         editors.forEach(e=>e.dispose());editors=[];
         const cards = el('arRuleCards');
-        if (overview?.viewport.isConnected) overviewScroll = [overview.viewport.scrollLeft, overview.viewport.scrollTop];
+        const oldCard = cards.firstElementChild;
+        const sameCard = oldCard && oldCard.dataset.editorId === selected?.id && oldCard.dataset.editorKind === selected?.kind;
+        const expanded = new Set(sameCard ? [...oldCard.querySelectorAll(':scope > details[open][data-rule-options]')].map(e => e.dataset.ruleOptions) : []);
         cards.replaceChildren();
         migrateFilters();
-        const host = node('section'); host.className = 'ar-wiring-overview'; host.dataset.ruleOverview = ''; host.append(node('h3', 'Canvas overview')); cards.append(host);
-        const reviewHost=node('details');reviewHost.className='dq-settings-card';reviewHost.append(node('summary','Matches awaiting review'));cards.append(reviewHost);
-        reviewHost.append(button('Load pending matches',()=>loadReviews(reviewHost,0)));
         const filter=selected?.kind==='filter'?filters.find(f=>f.id===selected.id):null;
         const list=filter?[filter.predicate]:rules.filter(r=>r.id===selected?.id);
         for (const rule of list) {
             const index=rules.indexOf(rule), metadata=filter||rule;
             const card = node('fieldset'), legend = node('legend'); card.className = 'ar-rule'; legend.tabIndex = -1; card.append(legend);
+            card.dataset.editorId = metadata.id;
+            card.dataset.editorKind = selected.kind;
             const title = node('span', metadata.name);
             const type = node('span', filter ? 'Library input' : 'Rule'); type.className = 'dq-preview-badge';
             legend.append(title, type);
@@ -132,9 +138,22 @@
             const testingFields = node('div'); testingFields.className = 'dq-test-fields';
             const library = field(filter ? header : testingFields,filter?'Jellyfin library':'Test library','',filter?.libraryId||incoming[0]?.libraryId||firstLibrary(),libraryChoices);
             library.onchange=()=>{testLibraryId=library.value;scope.value='';if(filter){filter.libraryId=library.value;sync(true);}else testSource=incoming.find(f=>f.libraryId===testLibraryId)||null;void findMedia();};
-            if(!filter) {const enabled = field(card, 'Enable rule', 'checkbox', rule.enabled);enabled.disabled=!connected.length; enabled.onchange = () => { rule.enabled = enabled.checked; sync(true); };
+             if(!filter) {
+                  const targets = [['season','Individual seasons'],['series','Whole series'],['movie','Movies']];
+                  if (!rule.targetScope) targets.push(['','Movies and whole series (existing scope)']);
+                  const target = field(header, 'Target', '', rule.targetScope || '', targets);
+                  target.onchange = () => edits.transaction(() => {
+                      rule.targetScope = target.value || null;
+                      rule.enabled = false;
+                      testSessions.delete(metadata.id);
+                      render();
+                       el('arRuleCards').querySelector('[data-rule-target]')?.focus({ preventScroll: true });
+                  });
+                  target.dataset.ruleTarget = '';
+                  const enabled = field(card, 'Enable rule', 'checkbox', rule.enabled);enabled.disabled=!connected.length; enabled.onchange = () => { rule.enabled = enabled.checked; sync(true); };
                  if (!connected.length) card.append(node('p','Connect a library input to enable this rule.'));
-                 const settings = node('details'); settings.className = 'dq-rule-options'; settings.append(node('summary','Removal request settings')); card.append(settings);
+                  const settings = node('details'); settings.className = 'dq-rule-options'; settings.append(node('summary','Removal request settings')); card.append(settings);
+                  settings.dataset.ruleOptions = 'settings'; settings.open = expanded.has('settings');
                  const selectedHandler=rule.handlerId??'default',available=handlers.map(h=>[h.id,h.name+(h.enabled?'':' (disabled)')]);
                  if(!available.some(([id])=>id===selectedHandler))available.unshift([selectedHandler,selectedHandler==='default'&&!handlers.length?'Default handler':'Saved handler unavailable']);
                  const handler=field(settings,'Request handler','',selectedHandler,available);handler.onchange=()=>{rule.handlerId=handler.value;sync(true);};
@@ -152,6 +171,7 @@
             }
             const connections = node('details');
             connections.className = 'dq-rule-options'; connections.append(node('summary', filter ? 'Connected rules' : 'Library inputs'));
+            connections.dataset.ruleOptions = 'connections'; connections.open = expanded.has('connections');
             const routeChoices = filter ? rules : filters;
             if (!routeChoices.length) connections.append(node('p',filter?'Add a rule to connect this input.':'Add a library input to run this rule.'));
             for (const item of routeChoices) {
@@ -161,7 +181,7 @@
                     if (filter) { filter.outputs = toggle.checked ? [...new Set([...filter.outputs,item.id])] : filter.outputs.filter(id=>id!==item.id); render(); }
                     else routeSource(item,toggle.checked);
                     const next = el('arRuleCards').querySelector(`[data-route-choice="${CSS.escape(item.id)}"]`);
-                    if (next) { next.closest('details').open = true; next.focus(); }
+                     if (next) { next.closest('details').open = true; next.focus({ preventScroll: true }); }
                 });
             }
             card.append(connections);
@@ -203,7 +223,8 @@
                 note.textContent='Finding media…';
                 const collectionId=scope.value.startsWith('collection:')?scope.value.slice(11):null;
                 try {
-                    const response=testSource?await call('POST','/media/testable',{filter:testSource,search:search.value,collectionId}):await call('GET','/media?libraryId='+encodeURIComponent(testLibraryId)+'&search='+encodeURIComponent(search.value)+(collectionId?'&collectionId='+encodeURIComponent(collectionId):''));
+                    const targetScope = rule.targetScope || undefined;
+                    const response=testSource?await call('POST','/media/testable',{filter:testSource,search:search.value,collectionId,targetScope}):await call('GET','/media?libraryId='+encodeURIComponent(testLibraryId)+'&search='+encodeURIComponent(search.value)+(collectionId?'&collectionId='+encodeURIComponent(collectionId):'')+(targetScope?'&targetScope='+encodeURIComponent(targetScope):''));
                     if(current!==searchEpoch||!media.isConnected)return;
                     const found=testSource?response.items:response;
                     for(const item of found){const option=node('option',item.title+(item.year?' ('+item.year+')':''));option.value=item.id;media.append(option);}
@@ -279,7 +300,7 @@
     }
     function showDraft() { const status = page.querySelector('[data-rule-draft]'); if (status) status.textContent = savedDraft && draftState() !== savedDraft ? 'Unsaved changes' : ''; }
     function sync(updateOverview = false) {
-        if (updateOverview) { paintOverview(); workspace.dispatchEvent(new Event('dq-rule-routing-changed')); }
+        if (updateOverview) paintOverview();
         const editor = el('arRules'), next = JSON.stringify(ruleDocument(rules, filters), null, 2);
         if (editor.value === generatedJson) {
             editor.value = generatedJson = next; editor.dispatchEvent(new Event('suite-code-update'));
@@ -339,6 +360,7 @@
         if (!active || loadPromise) return loadPromise;
         const generation = epoch, form = el('arForm'), retry = el('arRetry');
         form.inert = true; form.setAttribute('aria-busy', 'true');
+        if (revision === null) routingStatus.textContent = 'Loading routing…';
         if (retry) retry.hidden = true;
         loadPromise = (async () => {
             try {
@@ -362,7 +384,10 @@
                 }
                 edits.reset(); form.inert = false;
             } catch (error) {
-                if (active && generation === epoch && retry) retry.hidden = false;
+                if (active && generation === epoch && retry) {
+                    retry.hidden = false;
+                    if (revision === null) routingStatus.textContent = 'Routing unavailable. Retry in Automatic rules.';
+                }
                 throw error;
             } finally {
                 loadPromise = null;
@@ -423,10 +448,10 @@
         const title=el('arNewTitle');if(!title.reportValidity())return;
         const type=el('arNewType').value;const card={id:newId(),name:title.value.trim(),description:el('arNewDescription').value};if(!card.name)return;
         if(type==='filter'){if(filters.length>=50)return;filters.push({...card,libraryId:firstLibrary(),predicate:defaultPredicate(),outputs:[],x:40,y:40+filters.length*160});}
-        else{if(rules.length>=50)return;rules.push({...card,enabled:false,reviewBeforeSubmission:true,handlerId:handlers.find(h=>h.id==='default'&&h.enabled)?.id||handlers.find(h=>h.enabled)?.id||'default',match:'all',conditions:[{field:'added',operator:'older-days',value:90}],canvasX:540,canvasY:40+rules.length*160});}
+        else{if(rules.length>=50)return;rules.push({...card,targetScope:'season',enabled:false,reviewBeforeSubmission:true,handlerId:handlers.find(h=>h.id==='default'&&h.enabled)?.id||handlers.find(h=>h.enabled)?.id||'default',match:'all',conditions:[{field:'added',operator:'older-days',value:90}],canvasX:540,canvasY:40+rules.length*160});}
         selected={kind:type,id:card.id};dialog.close();title.value='';el('arNewDescription').value='';render();
     };
-    function ruleDocument(rules, filters) { return { version: 1, format: 'deletion-requests-rules', rules, filters, view }; }
+    function ruleDocument(rules, filters) { return { version: rules.some(rule => rule.targetScope) ? 2 : 1, format: 'deletion-requests-rules', rules, filters, view }; }
     async function importRules(document, current, replace = false) {
         const baseRevision = revision;
         const value = JSON.parse(document), candidates = Array.isArray(value) ? value : value?.rules;
@@ -545,12 +570,18 @@
             { draft: draftState(), revision, savedDraft, savedActive, enabledConfiguration, selected });
         newerRules = null;
         active=false;epoch++;live.clear();previewContext=null;testSessions.clear();edits.clear();layoutInitialized.clear();revision=null;dialog.close();el('arNewTitle').value='';el('arNewDescription').value='';editors.forEach(e=>e.dispose());editors=[];rules=[];filters=null;selected=null;savedNames.clear();savedDraft='';
-        overview?.dispose(); overview=null;
+        workspace.dispatchEvent(new CustomEvent('dq-rule-routing', { detail: null })); routingStatus.textContent = '';
+        reviewHost.open = false; reviewHost.querySelector('[data-reviews]')?.remove();
         generatedJson='';resetExchange();el('arRuleCards').replaceChildren();
     }
     page.addEventListener('viewhide',hide);
     page.addEventListener('dq-rules-hide',hide);
-    workspace.addEventListener('dq-section',event=>{if(event.detail.section==='rules'){if(refreshHandlers)render();else previewContext?.schedule();}else live.clear();});
+    workspace.addEventListener('dq-section', event => {
+        if (event.detail.section === 'rules') {
+            if (refreshHandlers && revision !== null) render();
+            else previewContext?.schedule();
+        } else live.clear();
+    });
     function show() {
         if (active) return;
         const current = ApiClient.accessToken?.() ?? null;

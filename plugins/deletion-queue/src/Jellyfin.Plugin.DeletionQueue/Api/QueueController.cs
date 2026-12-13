@@ -3,6 +3,7 @@ using DeletionQueue.Infrastructure;
 using DeletionQueue.Core.Workflows;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Entities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -83,7 +84,7 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
         var entry = RequireManualIntake(state, identity.Caller(User), target);
         QueueRules.RequireHistoricalIntake(state, target, clock.GetUtcNow());
         return Ok(new { target.Title, target.Fingerprint, Snapshot = QueueRules.Snapshot(state, target, caller.Id),
-            target.Kind, target.Is4K, Selection = selection, target.RequestOnly,
+            target.Kind, target.Is4K, Selection = selection, target.RequestOnly, SeasonNumber = target.ArrTarget?.SeasonNumber,
             HandlerName = entry is null ? null : state.RequestWorkflows?.Handlers.SingleOrDefault(handler => handler.Id == entry.HandlerId)?.Name,
             ExecutionAvailable = QueueRuntime.DirectArrExecutionIntegrated && ArrRemovalRules.ExecutionEnabled(state, target) });
     }
@@ -103,7 +104,8 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
     public async Task<IActionResult> ItemRemoval(Guid id)
     {
         var caller = identity.Caller(User);
-        var selectedId=id;id=targets.ContextItem(caller.Id,id);
+        var selectedId = id;
+        id = targets.ContextItem(caller.Id, id, out var television);
         if (!targets.Accessible(caller.Id, id)) throw new QueueException("TargetUnavailable");
         var state = runtime.Read(); var now = clock.GetUtcNow();
         var matching = state.Proposals.Where(p => p.Target.JellyfinItemId == id && targets.Accessible(caller.Id, p)).ToArray();
@@ -114,7 +116,8 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
         if (matching.Any(p => !p.Terminal) && !matching.Any(p => !p.Terminal && QueueRules.VotingEligible(state, p, caller.Id, now))) {
             canPropose = false; reason = "ConsentNotPermitted";
         }
-        if (canPropose && !matching.Any(p => !p.Terminal)) {
+        var chooseScope = television && authority != ProposalAuthority.Denied && RequestWorkflowRules.ManualAllowed(state, caller);
+        if (!television && canPropose && !matching.Any(p => !p.Terminal)) {
             try {
                 VerifiedTarget target;
                 target = await targets.ResolveForIntakeAsync(caller, new(id, null, false), HttpContext.RequestAborted);
@@ -124,11 +127,44 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
             } catch (QueueException e) { canPropose = false; reason = e.Code; }
         }
         return Ok(new {
-            CanPropose = canPropose, Reason = reason, TargetItemId=id, WholeSeries=selectedId!=id,
+            CanPropose = !television && canPropose, ChooseScope = chooseScope, Reason = reason, TargetItemId=id, WholeSeries=selectedId!=id,
             Proposals = matching.Where(p => !p.Terminal && (QueueRules.VotingEligible(state, p, caller.Id, now) ||
                 p.OwnerId == caller.Id && QueueRules.HistoricalMediaNeedsReview(p))).OrderByDescending(p => p.CreatedAt)
                 .Select(p => QueueRules.Project(state, p, caller.Id, now, QueueRuntime.DirectArrExecutionIntegrated)).ToArray()
         });
+    }
+
+    [HttpGet("targets/items/{id:guid}/removal-choices")]
+    public IActionResult ItemRemovalChoices(Guid id)
+    {
+        var caller = identity.Caller(User);
+        var state = runtime.Read();
+        if (QueueRules.Authority(state, caller.Id) == ProposalAuthority.Denied || !RequestWorkflowRules.ManualAllowed(state, caller))
+            throw new QueueException("ProposalNotPermitted");
+        var (title, seasons, seriesId) = targets.TelevisionChoices(caller.Id, id);
+        var itemIds = seasons.Select(season => season.Id).Append(seriesId).ToHashSet();
+        var now = clock.GetUtcNow();
+        var existing = new Dictionary<Guid, Guid>();
+        foreach (var p in state.Proposals.Where(p => !p.Terminal && itemIds.Contains(p.Target.JellyfinItemId)).OrderByDescending(p => p.CreatedAt))
+        {
+            if (existing.ContainsKey(p.Target.JellyfinItemId)) continue;
+            QueueRules.Expire(state, p, now);
+            if (!p.Terminal && (QueueRules.VotingEligible(state, p, caller.Id, now) ||
+                p.OwnerId == caller.Id && QueueRules.HistoricalMediaNeedsReview(p)) && targets.Accessible(caller.Id, p))
+                existing.Add(p.Target.JellyfinItemId, p.Id);
+        }
+        var choices = seasons.Select(season => Choice(season.Id, season.IndexNumber,
+            season.HasImage(ImageType.Thumb, 0) ? "Thumb" : season.HasImage(ImageType.Primary, 0) ? "Primary" : null))
+            .Append(Choice(seriesId, null, null));
+        return Ok(new { Title = title, Choices = choices.ToArray() });
+
+        object Choice(Guid itemId, int? seasonNumber, string? imageType) => new
+        {
+            ItemId = itemId,
+            SeasonNumber = seasonNumber,
+            ImageType = imageType,
+            ProposalId = existing.TryGetValue(itemId, out var proposalId) ? (Guid?)proposalId : null
+        };
     }
 
     [HttpPost("proposals")]

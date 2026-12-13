@@ -20,21 +20,30 @@ public sealed class AutomaticRequests(QueueRuntime runtime, TargetResolver targe
         var actor = identity.Account(request.ActorId);
         if (!actor.Enabled || !actor.Administrator) throw new QueueException("AccessDenied");
         if (!request.PreviewOnly && !notifications.Ready) throw new QueueException("NotificationsRequired");
-        (string Handler, bool Review) Selection()
+        (string Handler, bool Review, string? Scope) Selection()
         {
-            if (rules is null) return (WorkflowPresets.DefaultHandlerId, false);
+            if (rules is null) return (WorkflowPresets.DefaultHandlerId, false, null);
             var configuration = rules.ReadForQueue(s => s.Configuration);
             var rule = configuration.Rules.SingleOrDefault(r => r.Id == request.RuleId && r.Enabled);
             if (!configuration.Enabled || configuration.Revision != request.ConfigurationRevision || configuration.ActorId != request.ActorId || rule is null)
                 throw new QueueException("AutomaticRuleVerificationRequired");
-            return (rule.HandlerId, rule.ReviewBeforeSubmission);
+            return (rule.HandlerId, rule.ReviewBeforeSubmission, rule.TargetScope);
         }
-        var selection = request.PreviewOnly ? (WorkflowPresets.DefaultHandlerId, false) : Selection();
+        var selection = request.PreviewOnly ? (WorkflowPresets.DefaultHandlerId, false, (string?)null) : Selection();
         var selectedHandler = selection.Item1;
         VerifiedTarget target;
         var metadata = new Dictionary<string, object?>();
         target = await targets.ResolveForIntakeAsync(actor, new(request.ItemId, null, false), ct, metadata);
         if (request.PreviewOnly) return Contract.Serialize(metadata!);
+        var expectedScope = selection.Item3 switch
+        {
+            "season" => ArrScope.Season,
+            "series" => ArrScope.Series,
+            "movie" => ArrScope.Movie,
+            _ => (ArrScope?)null
+        };
+        if (expectedScope is { } scope ? target.ArrTarget?.Scope != scope : target.ArrTarget?.Scope == ArrScope.Season)
+            throw new QueueException("AutomaticRuleVerificationRequired");
         Guid? requesterId=metadata.TryGetValue("seerr.requesterId",out var mapped)&&mapped is string value&&Guid.TryParse(value,out var verified)?verified:null;
         var owner=actor;
         if(requesterId is {} known) {
@@ -43,6 +52,8 @@ public sealed class AutomaticRequests(QueueRuntime runtime, TargetResolver targe
             // Re-resolve under the real requester's current native visibility and
             // own-request permissions; the administrator is not impersonated.
             target=await targets.ResolveForIntakeAsync(owner,new(request.ItemId,null,target.Is4K),ct);
+            if (expectedScope is { } requesterScope && target.ArrTarget?.Scope != requesterScope)
+                throw new QueueException("AutomaticRuleVerificationRequired");
         }
         if (reviewed is not null && (checks is null || !await checks.MatchesAsync(new(request.ActorId, request.ItemId, request.RuleId), ct)))
             throw new QueueException("AutomaticRuleVerificationRequired");

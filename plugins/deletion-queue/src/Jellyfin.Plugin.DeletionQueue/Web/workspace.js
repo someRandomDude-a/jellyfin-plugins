@@ -88,6 +88,7 @@
             QueueBusy: 'Deletion Requests is busy. Wait a moment before retrying.',
             RateLimited: 'Too many requests. Wait before retrying.',
             RevisionChanged: 'These settings changed. Review your draft and refresh before saving again.',
+            DisableRuleBeforeChangingTarget: 'Save the rule disabled before enabling it with a different target.',
             TargetUnavailable: 'Choose another movie or series. This item is missing or inaccessible.',
             ArtworkInputsChanged: 'Refresh the artwork inputs or choose another preset.',
             InvalidArtworkPreset: 'Check the artwork preset name and layouts. You can save up to 25 presets.',
@@ -171,7 +172,13 @@
             return drafts.get(name);
         };
     })();
-    window.DeletionRequestsUI = { confirm: (message, options) => modal(message, { ...options, confirm: true }), prompt: (message, value) => modal(message, { input: true, value }), chooseAccounts: accounts => modal('Choose the accounts to include.', { title: 'Choose accounts', accounts }), review: (title, content, actions, status) => modal('', { title, review: { content, actions, status } }), failure, responseCode, mergeDraft, commandId, editorDraft };
+    function reveal(target) {
+        if (!target?.isConnected || target.closest('[hidden]')) return;
+        target.focus({ preventScroll: true });
+        const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        target.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: reducedMotion ? 'instant' : 'smooth' });
+    }
+    window.DeletionRequestsUI = { confirm: (message, options) => modal(message, { ...options, confirm: true }), prompt: (message, value) => modal(message, { input: true, value }), chooseAccounts: accounts => modal('Choose the accounts to include.', { title: 'Choose accounts', accounts }), review: (title, content, actions, status) => modal('', { title, review: { content, actions, status } }), failure, responseCode, mergeDraft, commandId, editorDraft, reveal };
     for (const event of ['viewhide', 'viewdestroy', 'pagehide']) page.addEventListener(event, () => pendingDialog?.());
     window.addEventListener('hashchange', () => pendingDialog?.());
     window.addEventListener('storage', () => pendingDialog?.());
@@ -191,10 +198,11 @@
     page.addEventListener('viewdestroy',()=>{disposeDiagnostics?.();disposeDiagnostics=undefined;});
     nav.setAttribute('role', 'tablist');
     function select(tab, focus) {
+        if (focus) tab.focus({ preventScroll: true });
+        if (tab.getAttribute('aria-selected') === 'true') return;
         for (const item of tabs) { const selected = item === tab; item.setAttribute('aria-selected', String(selected)); item.tabIndex = selected ? 0 : -1; }
         for (const panel of panels) panel.hidden = panel.dataset.workspacePanel !== tab.dataset.workspaceTab;
         diagnosticsSelected=tab.dataset.workspaceTab==='diagnostics';syncDiagnostics();
-        if (focus) tab.focus();
         // Section changes are not page navigation: preserve drafts, requests and
         // secret cleanup lifecycle instead of firing Jellyfin viewhide/hashchange.
         page.dispatchEvent(new CustomEvent('dq-section', { detail: { section: tab.dataset.workspaceTab } }));
@@ -209,12 +217,17 @@
     }
     function openSection(section) {
         const tab = tabs.find(item => item.dataset.workspaceTab === section);
-        if (tab && !tab.disabled) select(tab, true);
+        if (!tab || tab.disabled) return;
+        select(tab, false);
+        reveal(tab);
     }
     for (const button of page.querySelectorAll('[data-workspace-open]')) button.addEventListener('click', () => {
         if (button.dataset.workspaceOpen === 'requests') {
             const filter = page.querySelector('#dqRequestFilter');
-            filter.value = 'active';
+            if (filter.value !== 'active') {
+                filter.value = 'active';
+                if (tabs[0].getAttribute('aria-selected') === 'true') filter.dispatchEvent(new Event('change'));
+            }
         }
         openSection(button.dataset.workspaceOpen);
     });

@@ -142,26 +142,24 @@
             }
         } finally { joining = false; }
     }
-    function confirm(title, text, run, { compact = false, label = 'Confirm' } = {}) {
+    function confirm(title, text, run, label = 'Confirm') {
         let pending = false;
-        const popup = UI.dialog(title, compact ? () => !pending : undefined);
+        const popup = UI.dialog(title, () => !pending);
         const warning = description(text, popup.content);
-        const actions = compact ? UI.element('div', null, popup.content, 'privateSyncPlayConfirmActions') : popup.content;
+        const actions = UI.element('div', null, popup.content, 'privateSyncPlayConfirmActions');
         const cancel = action('Cancel', actions, () => popup.dialog.close());
-        if (compact) {
-            popup.dialog.classList.add('privateSyncPlayCompactConfirm');
-            popup.close.remove();
-            cancel.autofocus = true;
-            warning.id = popup.dialog.id + '-warning';
-            popup.dialog.setAttribute('aria-describedby', warning.id);
-        }
+        popup.dialog.classList.add('privateSyncPlayCompactConfirm');
+        popup.close.remove();
+        cancel.autofocus = true;
+        warning.id = popup.dialog.id + '-warning';
+        popup.dialog.setAttribute('aria-describedby', warning.id);
         action(label, actions, async () => {
-            if (compact) pending = cancel.disabled = true;
+            pending = cancel.disabled = true;
             try {
                 await run();
                 popup.dialog.close();
             } finally {
-                if (compact) pending = cancel.disabled = false;
+                pending = cancel.disabled = false;
             }
         }, 'delete');
         popup.dialog.showModal();
@@ -802,7 +800,7 @@
                     'Everyone will leave, guest streams will end, and links will stop working.', async () => {
                         await request('PrivateSyncPlay/Groups/' + me.party.id, 'DELETE');
                         panel.dialog.close();
-                    }, { compact: true, label: 'End party' }), 'delete', 'end-party');
+                    }, 'End party'), 'delete', 'end-party');
                 panel.updateParty = (next, data) => {
                     const party = next.party;
                     access.textContent = party.isOwner || party.canEditQueue ? '' : party.canControlPlayback ? 'Queue is read only.' : 'Playback is read only.';

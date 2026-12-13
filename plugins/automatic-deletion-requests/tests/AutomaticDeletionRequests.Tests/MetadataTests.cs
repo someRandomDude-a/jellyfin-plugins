@@ -72,6 +72,74 @@ public sealed class MetadataTests
         data.LastPlayedDate=null;facts=native.Read(movie,fields,default);Assert.False(facts.ContainsKey("jellyfin.lastViewedAt"));Assert.False(facts.ContainsKey("jellyfin.seenSinceAddedBy"));
     }
     [Fact]
+    public void SeasonPlaybackAndWatchListsExcludeSiblingSeasonEvidence()
+    {
+        var viewer = new Jellyfin.Database.Implementations.Entities.User("viewer", "auth", "reset") { Id = Guid.NewGuid() };
+        var season = new Season { Id = Guid.NewGuid(), SeriesId = Guid.NewGuid(), IndexNumber = 2 };
+        var episode = new Episode { Id = Guid.NewGuid(), SeriesId = season.SeriesId, ParentIndexNumber = 2, DateCreated = DateTime.UtcNow.AddDays(-35) };
+        var sibling = new Episode { Id = Guid.NewGuid(), SeriesId = season.SeriesId, ParentIndexNumber = 1, DateCreated = DateTime.UtcNow };
+        BaseItem[] results = [episode];
+        var played = DateTime.UtcNow.AddDays(-16);
+        var metadata = new JellyfinMetadata(
+            Fake<ILibraryManager>((method, args) => method.Name switch
+            {
+                "GetItemById" => season,
+                "GetItemList" when ((InternalItemsQuery)args[0]!).ParentId == season.Id => results,
+                _ => throw new NotSupportedException(method.Name)
+            }),
+            Fake<IUserManager>(method => method.Name == "GetUsers" ? new[] { viewer } : throw new NotSupportedException(method.Name)),
+            Fake<IUserDataManager>((method, args) => args[1] == episode
+                ? new UserItemData { Key = "episode", Played = true, LastPlayedDate = played }
+                : new UserItemData { Key = "season" }));
+        var fields = new[] { "jellyfin.lastPlayedAt", "jellyfin.lastEpisodeAdded", "jellyfin.seenBy", "jellyfin.watchers" };
+        var facts = metadata.Read(season, fields, default);
+        Assert.Equal(played, facts["jellyfin.lastPlayedAt"].GetDateTime());
+        Assert.Equal(episode.DateCreated, facts["jellyfin.lastEpisodeAdded"].GetDateTime());
+        Assert.Equal(viewer.Id, facts["jellyfin.seenBy"][0].GetGuid());
+        Assert.Equal(viewer.Id, facts["jellyfin.watchers"][0].GetGuid());
+        results = [episode, sibling];
+        Assert.Throws<InvalidOperationException>(() => metadata.Read(season, fields, default));
+    }
+
+    [Fact]
+    public void WatcherContainmentMatchesExactNativeIdentities()
+    {
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var condition = new Condition("jellyfin.allEpisodesSeenBy", "contains-all", V(null)) { ReferenceField = "jellyfin.watchers" };
+        var rule = new Rule("finished-season", "Finished season", false, "all", [condition]) { TargetScope = "season" };
+        RuleEngine.Validate(new(0, false, Guid.Empty, Guid.Empty, 24, [rule]));
+        var facts = new Dictionary<string, JsonElement>
+        {
+            [condition.Field] = V(new[] { first.ToString("N") }),
+            ["jellyfin.watchers"] = V(new[] { first.ToString("D"), second.ToString("D") })
+        };
+        Assert.False(RuleEngine.Matches(rule, facts, DateTimeOffset.UtcNow));
+        facts["jellyfin.watchers"] = V(new[] { first.ToString("D") });
+        Assert.True(RuleEngine.Matches(rule, facts, DateTimeOffset.UtcNow));
+        facts["jellyfin.watchers"] = V(new[] { "not-a-user" });
+        Assert.Null(RuleEngine.TestCondition(condition, facts, DateTimeOffset.UtcNow));
+    }
+
+    [Fact]
+    public async Task SeasonRequesterEvidenceDoesNotBorrowSiblingRequests()
+    {
+        using var body = JsonDocument.Parse("""
+            {"seasons":[{"seasonNumber":1,"status":5},{"seasonNumber":2,"status":5}],
+             "requests":[{"id":1,"is4k":false,"status":2,"requestedBy":{"id":11},"seasons":[{"seasonNumber":1}]},
+                         {"id":2,"is4k":false,"status":2,"requestedBy":{"id":22},"seasons":[{"seasonNumber":2}]}]}
+            """);
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        Task<JsonElement> User(int id, CancellationToken _) => Task.FromResult(V(new { id, jellyfinUserId = id == 11 ? first : second }));
+        var season = DeletionQueue.Infrastructure.SeerrOwnership.ForSeason(body.RootElement, false, 2)!.Value;
+        Assert.Equal(new[] { second }, await DeletionQueue.Infrastructure.SeerrOwnership.RequesterIdsAsync(season, false, User, _ => true, default));
+        Assert.False(await DeletionQueue.Infrastructure.SeerrOwnership.OwnsAsync(season, first, false, true, User, default));
+        Assert.True(await DeletionQueue.Infrastructure.SeerrOwnership.OwnsAsync(season, second, false, true, User, default));
+        Assert.Null(DeletionQueue.Infrastructure.SeerrOwnership.ForSeason(body.RootElement, false, 3));
+    }
+
+    [Fact]
     public void NativeWatchlistAndEpisodeCompletionUseDifferentEvidence()
     {
         var user = new Jellyfin.Database.Implementations.Entities.User("viewer", "auth", "reset") { Id = Guid.NewGuid() };
@@ -202,6 +270,59 @@ public sealed class MetadataTests
                 Assert.Equal(known,RuleEngine.Matches(new("date","Date",true,"all",[condition]){Circuit=graph},facts,DateTimeOffset.UtcNow));
             }
         }finally{server.Stop();}
+    }
+    [Fact]
+    public async Task SonarrSeasonMetadataUsesOnlyTheSelectedSeasonsFilesAndPlaybackSchedule()
+    {
+        var socket = new TcpListener(IPAddress.Loopback, 0);
+        socket.Start();
+        var port = ((IPEndPoint)socket.LocalEndpoint).Port;
+        socket.Stop();
+        using var server = new HttpListener();
+        server.Prefixes.Add($"http://127.0.0.1:{port}/");
+        server.Start();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var fixture = new ArrMetadataFixture();
+        fixture.Connect(ArrSource.Sonarr, $"http://127.0.0.1:{port}", "fixture-key");
+        var bodies = new (string Path, string Body)[]
+        {
+            ("/api/v3/series?tvdbId=42", """
+                [{"id":9,"tvdbId":42,"monitored":true,"seasons":[{"seasonNumber":1,"monitored":true},
+                 {"seasonNumber":2,"monitored":false,"statistics":{"episodeCount":1,"episodeFileCount":1,"totalEpisodeCount":1,"sizeOnDisk":1048576}}]}]
+                """),
+            ("/api/v3/episode?seriesId=9", """
+                [{"seriesId":9,"seasonNumber":1,"episodeFileId":7,"airDateUtc":"2090-01-01T00:00:00Z"},
+                 {"seriesId":9,"seasonNumber":2,"episodeFileId":8,"airDateUtc":"2000-01-01T00:00:00Z"}]
+                """),
+            ("/api/v3/episodefile?seriesId=9", """
+                [{"id":7,"seriesId":9,"mediaInfo":{"videoCodec":"sibling-codec"},"dateAdded":"2020-01-01T00:00:00Z"},
+                 {"id":8,"seriesId":9,"mediaInfo":{"videoCodec":"selected-codec"},"dateAdded":"2010-01-01T00:00:00Z"}]
+                """)
+        };
+        var respond = Task.Run(async () =>
+        {
+            foreach (var (path, body) in bodies)
+            {
+                var request = await server.GetContextAsync().WaitAsync(deadline.Token);
+                Assert.Equal("GET", request.Request.HttpMethod);
+                Assert.Equal(path, request.Request.RawUrl);
+                request.Response.ContentType = "application/json";
+                await request.Response.OutputStream.WriteAsync(System.Text.Encoding.UTF8.GetBytes(body), deadline.Token);
+                request.Response.Close();
+            }
+        }, deadline.Token);
+        var series = new Series { Id = Guid.NewGuid() };
+        series.ProviderIds["Tvdb"] = "42";
+        var season = new Season { Id = Guid.NewGuid(), SeriesId = series.Id, IndexNumber = 2 };
+        var facts = await fixture.Metadata.ReadAsync(season,
+            ["sonarr.monitored", "sonarr.sizeOnDisk", "sonarr.fileVideoCodecs", "sonarr.latestFileAdded", "sonarr.nextEpisodeAirs"],
+            deadline.Token, series);
+        await respond;
+        Assert.False(facts["sonarr.monitored"].GetBoolean());
+        Assert.Equal(1d, facts["sonarr.sizeOnDisk"].GetDouble());
+        Assert.Equal("selected-codec", Assert.Single(facts["sonarr.fileVideoCodecs"].EnumerateArray()).GetString());
+        Assert.Equal(2010, facts["sonarr.latestFileAdded"].GetDateTimeOffset().Year);
+        Assert.True(MetadataEvidence.IsAbsent(facts["sonarr.nextEpisodeAirs"]));
     }
     private static JsonElement V(object? value)=>JsonSerializer.SerializeToElement(value);
     private static RuleCircuit Circuit(string source="jellyfin")=>new(2,[

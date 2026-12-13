@@ -10,6 +10,7 @@
       <form id="arForm" novalidate><input id="arHours" type="hidden" value="24" />
         <div class="dq-editor-toolbar"><button is="emby-button" id="arAddRule" type="button" class="raised">Add rule or library input</button><label class="checkboxContainer"><input is="emby-checkbox" id="arEnabled" type="checkbox" /><span>Run rules on a schedule</span></label></div>
         <div id="arRuleCards"></div>
+        <details id="arRuleReviews" class="dq-settings-card"><summary>Matches awaiting review</summary></details>
         <div data-rule-exchange></div>
         <div class="dq-savebar dq-sticky-save"><button is="emby-button" type="submit" class="raised button-submit dq-primary-save" aria-keyshortcuts="Control+S Meta+S">Save automation</button><button is="emby-button" type="button" id="arReload" class="button-flat">Reload saved</button><span data-rule-draft role="status"></span></div>
       </form>

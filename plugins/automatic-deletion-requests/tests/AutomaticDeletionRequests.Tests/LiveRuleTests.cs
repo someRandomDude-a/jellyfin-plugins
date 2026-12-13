@@ -7,6 +7,8 @@ using Jellyfin.Plugin.AutomaticDeletionRequests;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
+using MediaBrowser.Controller.Entities.TV;
+using Jellyfin.Data.Enums;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Tasks;
@@ -73,6 +75,55 @@ public sealed class LiveRuleTests
         Assert.Equal(TaskTriggerInfoType.DailyTrigger, trigger.Type); Assert.Equal(TimeSpan.FromHours(3).Ticks, trigger.TimeOfDayTicks);
         Assert.Equal(typeof(RuleRunner).Assembly,typeof(Jellyfin.Plugin.DeletionQueue.Plugin).Assembly);
         Assert.DoesNotContain(typeof(RuleRunner).Assembly.GetTypes(),t=>t.Name=="RuleMaintenanceTask");
+    }
+    [Fact]
+    public async Task SeasonRuleRecheckRequiresTheSameSeasonItemAndLibrary()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "automatic-season-" + Guid.NewGuid().ToString("N"));
+        using var provider = new ServiceCollection().BuildServiceProvider();
+        try
+        {
+            var store = new RuleStore(Fake<IApplicationPaths>((method, _) =>
+                method.Name == "get_DataPath" ? root : throw new NotSupportedException()));
+            var actor = new User("fixture", "auth", "reset") { Id = Guid.NewGuid() };
+            var users = Fake<IUserManager>((method, _) => method.Name switch
+            {
+                "GetUserById" => actor,
+                "GetUserDto" => new UserDto { Id = actor.Id, Policy = new UserPolicy { IsAdministrator = true } },
+                _ => throw new NotSupportedException()
+            });
+            var series = new Series { Id = Guid.NewGuid(), Name = "Synthetic series" };
+            var season = new Season { Id = Guid.NewGuid(), SeriesId = series.Id, IndexNumber = 2, Name = "Season 2" };
+            var other = new Season { Id = Guid.NewGuid(), SeriesId = series.Id, IndexNumber = 1, Name = "Season 1" };
+            var libraryId = Guid.NewGuid();
+            var rule = new Rule("season", "Season 2", true, "all",
+                [new("jellyfin.seasonNumber", "equals", JsonSerializer.SerializeToElement(2))]) { TargetScope = "season" };
+            store.Write(state => { state.Configuration = new(1, true, actor.Id, libraryId, 24, [rule]); return true; });
+            var library = Fake<ILibraryManager>((method, args) => method.Name switch
+            {
+                "GetVirtualFolders" => VirtualFolders(method, libraryId),
+                "GetItemById" when args[0] is Guid id && id == series.Id => series,
+                "GetItemList" when args[0] is InternalItemsQuery query => Query(query),
+                _ => throw new NotSupportedException()
+            });
+            BaseItem[] Query(InternalItemsQuery query)
+            {
+                Assert.Equal(libraryId, query.ParentId);
+                Assert.Equal(BaseItemKind.Season, Assert.Single(query.IncludeItemTypes));
+                return new BaseItem[] { season, other }.Where(item => query.ItemIds.Contains(item.Id)).ToArray();
+            }
+            var runner = new RuleRunner(store, library, users, new(provider));
+            async Task<bool> Matches(Guid itemId)
+            {
+                using var result = JsonDocument.Parse(await runner.ValidateAsync(
+                    Contract.Serialize(new AutomaticRuleCheck(actor.Id, itemId, rule.Id)), default));
+                return result.RootElement.GetProperty("matches").GetBoolean();
+            }
+            Assert.True(await Matches(season.Id));
+            Assert.False(await Matches(other.Id));
+            Assert.False(await Matches(series.Id));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
     [Fact]
     public async Task LiveLifecycleSeparatesUnknownNoMatchAndIndependentTrueBranchesAndRejectsChangedAuthority()
