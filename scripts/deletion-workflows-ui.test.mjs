@@ -163,6 +163,27 @@ async function setup(t, respond) {
     } };
     w.eval(canvasSource);w.eval(routingSource);w.eval(source); await turn(); return { w, calls, switchAccount: () => token = 'session-b' };
 }
+test('opening a handler from routing focuses it after loading only if its section is still active', async t => {
+    for (const leave of [false, true]) {
+        const pending = deferred(), data = fixture();
+        const { w, calls } = await setup(t, () => pending.promise);
+        installModal(w);
+        const page = w.document.querySelector('#deletionQueueAdmin');
+        const navigate = section => page.dispatchEvent(new w.CustomEvent('dq-section', { detail: { section } }));
+        page.dispatchEvent(new w.CustomEvent('dq-rule-routing', {
+            detail: { rules: [], filters: [], libraries: [], saved: data.configuration }
+        }));
+        navigate('handlers');
+        page.querySelector('.ar-wiring-card[data-kind=handler]').click();
+        if (leave) navigate('requests');
+        pending.resolve(data);
+        await turn();
+        const title = page.querySelector('[data-handler-title]');
+        assert.equal(title.textContent, 'Default');
+        assert.equal(w.document.activeElement === title, !leave);
+        assert.deepEqual(calls.map(call => call.method), ['GET']);
+    }
+});
 test('workflow save is deduplicated and revision/confirmation bound', async t => {
     const wait = deferred(); const { w, calls } = await setup(t, c => c.method === 'PUT' ? wait.promise : undefined);
     const save = button(w, 'Save handlers and entry points'); save.click(); save.click(); await turn();

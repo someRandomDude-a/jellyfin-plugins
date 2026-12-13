@@ -15,7 +15,7 @@
     status.className = 'dq-page-status'; status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); controls.append(body); root.append(status, controls);
     const handler = () => config?.handlers.find(h => h.id === selected);
     const graph = () => handler()?.graph;
-    let requestedHandler, selectedEntry;
+    let requestedEditor, selectedEntry;
     const manual = () => root.parentElement === manualHost;
     function paintOverview() {
         page.dispatchEvent(new CustomEvent('dq-workflow-routing', { detail: config ? {
@@ -32,15 +32,16 @@
         ui()?.reveal?.(body.querySelector('[data-handler-title]'));
     }
     function editHandler(id) {
-        if (busy || !current(epoch)) return;
-        if (!config) requestedHandler = id;
+        if (!current(epoch) || (busy && config)) return;
+        if (!config) requestedEditor = { kind: 'handler', id };
         page.querySelector('[data-workspace-tab="handlers"]')?.click();
         if (config) selectHandler(id);
     }
     function editEntry(id) {
-        if (busy || !current(epoch)) return;
+        if (!current(epoch) || (busy && config)) return;
         const same = selectedEntry === id;
         selectedEntry = id;
+        if (!config) requestedEditor = { kind: 'entry', id };
         page.querySelector('[data-workspace-tab="manual"]')?.click();
         if (!config) return;
         if (!same && body.querySelector('[data-entry-id]')?.dataset.entryId !== id) render();
@@ -1036,12 +1037,19 @@ ${catalog.comparisons.map(c=>`- ${c.type}: ${c.operators.join(', ')}`).join('\n'
             edits.clear(); layoutInitialized.clear(); canvasViews.clear(); extraInputs.clear();
             config = retainedDraft?.config || saved;
             savedSnapshot = retainedDraft?.baseline || snapshot();
-            selected = config.handlers.find(h => h.id === (requestedHandler || retainedDraft?.selected || selected))?.id || config.handlers[0]?.id || '';
-            requestedHandler = undefined; selectedNode = ''; trace = []; previewYaml = ''; sourcePort = null;
+            const editor = requestedEditor;
+            requestedEditor = undefined;
+            const preferred = editor?.kind === 'handler' ? editor.id : retainedDraft?.selected || selected;
+            selected = config.handlers.find(h => h.id === preferred)?.id || config.handlers[0]?.id || '';
+            selectedNode = ''; trace = []; previewYaml = ''; sourcePort = null;
             dirty = !!retainedDraft; newerConfiguration = null; keepDraft(null);
             status.textContent = dirty ? 'Unsaved draft restored.' : '';
             applySavedConfiguration(saved);
             render(); edits.reset();
+            if (visible() && editor?.kind === 'handler' && !manual() && selected === editor.id)
+                ui()?.reveal?.(body.querySelector('[data-handler-title]'));
+            if (visible() && editor?.kind === 'entry' && manual() && selectedEntry === editor.id)
+                ui()?.reveal?.(body.querySelector('[data-entry-id] legend'));
             page.dispatchEvent(new CustomEvent('dq-handlers-saved', { detail: { handlers: saved.handlers, entryPoints: saved.entryPoints } }));
         });
     }
@@ -1054,7 +1062,7 @@ ${catalog.comparisons.map(c=>`- ${c.type}: ${c.operators.join(', ')}`).join('\n'
         if (token !== ApiClient.accessToken()) keepDraft(null);
         else if (config) keepDraft(dirty ? { config, baseline: savedSnapshot, selected } : null);
         active = false; epoch++;live.clear();redrawSignals=()=>{};reportView=undefined;canvasNotice=()=>{};boxed.clear();extraInputs.clear();previewTarget='';edits.clear();layoutInitialized.clear();canvasViews.clear();savedSnapshot='';config = catalog = null; dirty = false; trace = []; previewYaml = ''; sourcePort = null;
-        selectedEntry = requestedHandler = undefined;
+        selectedEntry = requestedEditor = undefined;
         newerConfiguration = null;
         paintOverview();
         body.replaceChildren(); controls.disabled = true;
@@ -1069,7 +1077,7 @@ ${catalog.comparisons.map(c=>`- ${c.type}: ${c.operators.join(', ')}`).join('\n'
     window.addEventListener('beforeunload', event => { if (dirty && active) { event.preventDefault(); event.returnValue = ''; } }, { signal: lifecycle.signal });
     page.addEventListener('dq-section', event => {
         const host = event.detail.section === 'manual' ? manualHost : event.detail.section === 'handlers' ? handlersHost : null;
-        if (!host) { live.clear(); return; }
+        if (!host) { requestedEditor = undefined; live.clear(); return; }
         if (root.parentElement !== host) { live.clear(); host.prepend(root); render(); }
         if (!config) load(); else { paintOverview(); schedulePreview(); }
     });
