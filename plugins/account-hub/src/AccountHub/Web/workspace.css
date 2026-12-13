@@ -15,9 +15,21 @@
 .accountHubPage .hubLinkedAccounts details,.accountHubPage .hubAuditTable details { font-size:.85em; }
 .accountHubPage :is(.hubLinkedAccounts,.hubAuditTable) details p { margin-block:.35em; }
 .accountHubPage .hubAuditTable time { font-variant-numeric:tabular-nums;white-space:nowrap; }
-.accountHubPage .hubPeopleTable .hubActions { max-inline-size:22rem;min-inline-size:14rem; }
-.accountHubPage .hubPeopleTable .hubActions .hubActions { margin-block-start: .55rem; }
-.accountHubPage .hubPeopleTable .hubActions summary { cursor: pointer; padding: .45rem .25rem; }
+.accountHubPage .hubPeopleTable .hubActions { display: grid; gap: .45rem; }
+.accountHubPage .hubPeopleActions { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+.accountHubPage .hubLinkState { display: inline-flex; gap: .4em; align-items: center; }
+.accountHubPage .hubLinkState span { font-size: 1.15em; line-height: 1; font-weight: 700; }
+.accountHubPage .hubLinkState [data-linked="true"] { color: color-mix(in srgb, var(--jf-palette-success-main, currentColor) 65%, currentColor); }
+.accountHubPage .hubLinkState [data-linked="false"] { color: color-mix(in srgb, var(--jf-palette-error-main, currentColor) 65%, currentColor); }
+@media (min-width: 56.01rem) {
+    .accountHubPage .hubPeopleTable table { table-layout: fixed; min-inline-size: 50rem; }
+    .accountHubPage .hubPeopleTable th:nth-child(1) { width: 2rem; }
+    .accountHubPage .hubPeopleTable th:nth-child(2) { width: 13%; }
+    .accountHubPage .hubPeopleTable th:nth-child(3) { width: 8rem; }
+    .accountHubPage .hubPeopleTable th:nth-child(4) { width: 6rem; }
+    .accountHubPage .hubPeopleTable th:nth-child(6) { width: 8rem; }
+    .accountHubPage .hubPeopleTable th:nth-child(7) { width: 17rem; }
+}
 .accountHubPage .hubPeopleTable thead .checkboxLabel { position: absolute; clip-path: inset(50%); }
 .accountHubPage form.hubPeopleSearch { border: 0; background: none; padding: 0; }
 .accountHubPage .hubPeopleSearch .inputContainer { margin: 0; }
@@ -99,6 +111,16 @@ dialog.dialog.accountHubDialog.hubConfirmationDialog { width: min(30em, calc(100
 .accountHubPage [hidden], .accountHubPublic [hidden], .accountHubDialog [hidden] { display: none !important; }
 .accountHubPage .hubGroupActions { display: flex; flex-wrap: nowrap; align-items: center; gap: .5em; }
 .accountHubPage .hubGroupActions button { white-space: nowrap; }
+.accountHubPage .hubPersonalInviteLink {
+    color: inherit;
+    color: color-mix(in srgb, var(--jf-palette-primary-main, currentColor), currentColor 70%);
+    text-decoration: underline;
+}
+.accountHubPage .hubInviteTable { min-inline-size: 51rem; overflow-wrap: break-word; }
+.accountHubPage .hubInviteTable td:nth-child(1) { max-inline-size: 12rem; }
+.accountHubPage .hubInviteTable td:nth-child(2) .hubInviteBadge { white-space: nowrap; }
+.accountHubPage .hubInviteTable td:nth-child(5) { max-inline-size: 12rem; }
+.accountHubPage .hubInviteTable :is(td:nth-child(6), td:nth-child(7)) { white-space: nowrap; }
 .accountHubPage .hubInviteActions, .accountHubDialog .hubInviteActions { display: flex; flex-wrap: wrap; gap: .5em; min-width: 12em; max-width: 24em; }
 .accountHubPage .hubInviteActions button, .accountHubDialog .hubInviteActions button { white-space: normal; }
 .accountHubPage .hubInviteRowActions {

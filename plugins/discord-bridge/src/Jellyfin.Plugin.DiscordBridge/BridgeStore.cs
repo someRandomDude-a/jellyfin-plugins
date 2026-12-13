@@ -93,7 +93,13 @@ public sealed class BridgeStore
             if (actor is { } user)
             {
                 cmd.Parameters.Clear();
-                cmd.CommandText = "INSERT INTO configuration_audit(actor,revision,method,fallback,created) VALUES($actor,$revision,$method,$fallback,$created); DELETE FROM configuration_audit WHERE created<$cutoff";
+                cmd.CommandText = """
+                    INSERT INTO configuration_audit(actor,revision,method,fallback,created) VALUES($actor,$revision,$method,$fallback,$created);
+                    DELETE FROM configuration_audit WHERE created<$cutoff;
+                    DELETE FROM configuration_audit WHERE id <= (
+                        SELECT id FROM configuration_audit ORDER BY id DESC LIMIT 1 OFFSET 10000
+                    );
+                    """;
                 cmd.Parameters.AddWithValue("$actor", user.ToString("D")); cmd.Parameters.AddWithValue("$revision", revision + 1);
                 cmd.Parameters.AddWithValue("$method", method); cmd.Parameters.AddWithValue("$fallback", fallback is null ? DBNull.Value : fallback);
                 cmd.Parameters.AddWithValue("$created", DateTimeOffset.UtcNow.ToUnixTimeSeconds()); cmd.Parameters.AddWithValue("$cutoff", DateTimeOffset.UtcNow.AddDays(-90).ToUnixTimeSeconds());

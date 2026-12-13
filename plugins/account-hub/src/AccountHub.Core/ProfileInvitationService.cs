@@ -18,6 +18,7 @@ public sealed class ProfileInvitationService(HubStore store, CommandGate command
         if (note.Length > 500 || policyJson.Length > 16384) throw new HubException("invalid_request", "Invitation input is too large");
         string? raw = null;
         var queuedApproval = false;
+        Guid? changedOwner = null;
         var result = await commands.ExecuteAsync(actor, "invite.profile.created", command, revision,
             new { selectedProfile, uses, expiryMinutes, policyJson, expectedGroup, note, template }, authorize, async (db, token) =>
         {
@@ -41,7 +42,9 @@ public sealed class ProfileInvitationService(HubStore store, CommandGate command
             queuedApproval = approval;
             var invite = new OnboardingInvite
             {
-                Id = Guid.NewGuid(), CreatedBy = actor, CreatedAt = now, ExpiresAt = now + expiry * 60000L, MaxUses = count,
+                Id = Guid.NewGuid(), CreatedBy = actor, CreatedAt = now, MaxUses = count,
+                ExpiresAt = approval ? OnboardingInvite.UnstartedExpiry : now + expiry * 60000L,
+                UnstartedLifetimeMinutes = approval ? expiry : null,
                 Note = note, PolicyJson = policyJson, GroupId = profile.GroupId?.ToString("D"), CopyLink = true,
                 Status = approval ? "pending_approval" : "active", ApprovalNoticePending = approval,
                 ProfileJson = JsonSerializer.Serialize(new InvitationSnapshot(1, profile), InvitationPolicyService.Json)
@@ -52,8 +55,10 @@ public sealed class ProfileInvitationService(HubStore store, CommandGate command
                 invite.TokenHash = InviteOnboardingService.Hash(raw);
             }
             db.OnboardingInvites.Add(invite);
+            changedOwner = invite.CreatedBy;
             return JsonSerializer.SerializeToElement(new { id = invite.Id, status = invite.Status, credentialReadback = false });
         }, ct);
+        if (changedOwner is { } owner) store.SignalInvitationsChanged(owner);
         if (queuedApproval) store.SignalInvitationWork();
         return new(result, raw);
     }
@@ -62,10 +67,16 @@ public sealed class ProfileInvitationService(HubStore store, CommandGate command
     {
         _ = policies.RequireNative(actor);
         if (skip < 0 || limit is < 1 or > 100) throw new HubException("invalid_request", "Invalid pagination");
-        return store.ReadAsync<object>(async (db, token) => new
+        return store.ReadAsync<object>(async (db, token) =>
         {
-            items = await db.OnboardingInvites.AsNoTracking().Where(i => i.CreatedBy == actor).OrderByDescending(i => i.CreatedAt).Skip(skip).Take(limit)
-                .Select(i => new { i.Id, i.Status, i.CreatedAt, i.ExpiresAt, i.MaxUses, i.ReservedUses, i.CompletedUses, i.DenialReason }).ToArrayAsync(token)
+            var now = clock.GetUtcNow().ToUnixTimeMilliseconds();
+            var links = InviteOnboardingService.RevealableLinks(db, actor, now);
+            var items = await db.OnboardingInvites.AsNoTracking().Where(i => i.CreatedBy == actor)
+                .OrderByDescending(i => i.CreatedAt).ThenBy(i => i.Id).Skip(skip).Take(limit)
+                .Select(i => new { i.Id, i.Status, i.CreatedAt, ExpiresAt = i.UnstartedLifetimeMinutes == null ? (long?)i.ExpiresAt : null,
+                    ExpiresInMinutes = i.UnstartedLifetimeMinutes, i.MaxUses, i.ReservedUses, i.CompletedUses, i.DenialReason,
+                    LinkReady = links.Any(d => d.InviteId == i.Id) }).ToArrayAsync(token);
+            return new { items };
         }, ct);
     }
 

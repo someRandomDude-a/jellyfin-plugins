@@ -249,7 +249,11 @@
             if (item && delta) { event.preventDefault(); commit(() => { const step = event.shiftKey ? .01 : .001; item.x = round(clamp(item.x + delta[0] * step, 0, 1 - item.width)); item.y = round(clamp(item.y + delta[1] * step, 0, 1 - item.height)); }); }
         });
         const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(paint) : null; observer?.observe(canvas); render();
-        return { read: () => ({ ...base, layers: clone(layers) }), variableTools, insertVariable, focusText: () => text.focus(),
+        function focusText(layerId) {
+            if (layerId && selected !== layerId) { selected = layerId; render(); }
+            text.focus();
+        }
+        return { read: () => ({ ...base, layers: clone(layers) }), variableTools, insertVariable, focusText,
             dispose: () => { disposed = true; gesture = null; history = []; future = []; observer?.disconnect(); root.remove(); } };
     }
     window.DeletionQueueOverlayEditor = { mount, defaultVariables, variableNames };

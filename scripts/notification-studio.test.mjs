@@ -27,6 +27,54 @@ test('opening the real bell retains old selected rows until its new inbox respon
         assert.equal(w.document.querySelector('[data-notification-id="fixture-1-0"]'),null);
     }finally{dom.window.close();}
 });
+test('History ignores a superseded search and continues from the current query after an empty page', async t => {
+    const dom = new JSDOM('<header><button class="headerUserButton">User</button></header>',
+        { runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://fixture.test/web/' });
+    const w = dom.window;
+    t.after(() => w.close());
+    const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setTimeout(resolve, 0)); };
+    w.document.querySelector('.headerUserButton').getClientRects = () => [{}];
+    w.MutationObserver = class { observe() {} };
+    w.WebSocket = undefined;
+    w.ApiClient = { accessToken: () => 'fixture', getCurrentUserId: () => 'owner', getUrl: path => new URL(path, w.location).href };
+    const searches = [], writes = [];
+    let release;
+    const row = id => ({ id, read: true, dismissed: true, event: { title: id, body: 'Fixture', occurredAt: '2026-01-15T16:00:00Z' } });
+    w.fetch = async (url, options) => {
+        if (options.method !== 'GET') writes.push(url);
+        const params = new URL(url).searchParams;
+        const term = params.get('search'), skip = Number(params.get('skip'));
+        if (term !== null) searches.push([term, skip, params.get('history')]);
+        if (term === 'earlier') await new Promise(resolve => { release = resolve; });
+        const data = {
+            count: 0, hasMore: term === 'current & library' && skip === 0,
+            notifications: term === 'earlier' ? [row('stale')] : skip === 100 ? [row('older-match')] : []
+        };
+        return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, data }) };
+    };
+    w.eval(await readFile(new URL('../modules/notifications/src/AccountHub.Notifications/Web/bell.js', import.meta.url), 'utf8'));
+    await settle();
+    w.document.querySelector('[data-notifications-bell]').click();
+    w.document.querySelector('[data-notification-view=history]').click();
+    await settle();
+    const search = value => {
+        const input = w.document.querySelector('#notifications-history-search');
+        input.value = value;
+        input.dispatchEvent(new w.Event('input'));
+        input.form.dispatchEvent(new w.Event('submit', { cancelable: true }));
+    };
+    search('earlier');
+    assert(release);
+    search('current & library');
+    release();
+    await settle();
+    assert.equal(w.document.querySelector('[data-notification-id=stale]'), null);
+    w.document.querySelector('.notificationMore').click();
+    await settle();
+    assert(w.document.querySelector('[data-notification-id=older-match]'));
+    assert.deepEqual(searches, [['earlier', 0, 'true'], ['current & library', 0, 'true'], ['current & library', 100, 'true']]);
+    assert.deepEqual(writes, []);
+});
 async function fixture() {
     const dom = new JSDOM('<main></main>', { runScripts: 'outside-only', url: 'https://fixture.test/web/' });
     for (const name of ['notification-card.js', 'notification-studio.js']) dom.window.eval(await readFile(new URL('../modules/notifications/src/AccountHub.Notifications/Web/' + name, import.meta.url), 'utf8'));

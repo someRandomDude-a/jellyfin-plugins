@@ -40,8 +40,38 @@ const {openBrowserRelay}=require('./browser-relay.cjs');
         }
         assert(notice,'The requester did not receive the invitation notification');
         assert(!JSON.stringify(notice).includes('#token='),'The stored notification must not contain the signup token');
-        const issued=await api('api/v1/self/invites/inbox/'+notice.event.eventId+'/view','POST',{notificationId:notice.id});
-        const signupUrl=new URL(issued.oneTimeLink,base);
+        await admin.goto(base+'/web/index.html#/home');
+        const bell=admin.getByRole('button',{name:/^Notifications(?:,|$)/});
+        await bell.click();
+        const inbox=admin.getByRole('dialog',{name:'Notifications',exact:true});
+        const card=inbox.locator(`section[data-notification-id="${notice.id}"]`);
+        const view=card.getByRole('button',{name:'View link',exact:true});
+        await view.waitFor();
+        assert.equal(await card.locator('details .notificationCommand').count(),0);
+        const opened=admin.waitForResponse(response=>response.url().endsWith(`/self/invites/inbox/${notice.event.eventId}/view`) &&
+            response.request().method()==='POST');
+        await view.click();
+        const disclosure=await opened;
+        assert.equal(disclosure.status(),200);
+        assert.deepEqual(disclosure.request().postDataJSON(),{notificationId:notice.id});
+        const popup=admin.getByRole('dialog',{name:'Signup link',exact:true});
+        const linkField=popup.getByRole('textbox',{name:'Signup link',exact:true});
+        await linkField.waitFor();
+        const signupUrl=new URL(await linkField.inputValue());
+        await admin.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:undefined,configurable:true}));
+        await popup.getByRole('button',{name:'Copy link',exact:true}).click();
+        assert(await linkField.evaluate(field=>field.selectionEnd-field.selectionStart===field.value.length));
+        await popup.getByRole('button',{name:'Close',exact:true}).click();
+        assert.equal(await popup.count(),0);
+        await view.waitFor({state:'detached'});
+        await admin.keyboard.press('Escape');
+        phase='one-time-link-across-surfaces';
+        await admin.getByRole('button',{name:'User Menu',exact:true}).click();
+        await admin.getByText('My invitations',{exact:true}).click();
+        const mine=admin.getByRole('dialog',{name:/My invitations/i});
+        await mine.getByRole('heading',{name:'Your invitations',exact:true}).waitFor();
+        assert.equal(await mine.getByRole('textbox',{name:'Signup link',exact:true}).count(),0);
+        await mine.getByRole('button',{name:'Close',exact:true}).click();
         const hash=signupUrl.hash;
         assert(signupUrl.origin+signupUrl.pathname===base+'/AccountHub/invite' && !signupUrl.search &&
             /^#token=[A-Za-z0-9_-]{43}$/.test(hash),'Expected a local signup link with a fragment token');
@@ -56,11 +86,11 @@ const {openBrowserRelay}=require('./browser-relay.cjs');
         phase='used-invitation-denial';const other=await browser.newContext(),expired=await other.newPage();track(expired);await expired.goto(link);await expired.locator('#invite-status').filter({hasText:/unavailable|expired|fully used/}).waitFor();assert(await expired.locator('#invite-form').isHidden());const detail=await api('api/v1/invites/'+created.id);assert.equal(detail.completedUses,1);assert.equal(detail.reservedUses,1);assert(!JSON.stringify(detail).includes(hash.slice(7)));
         assert.equal(errors.length,0,'Native signup must not suppress page errors');
         if(process.env.ADMIN_SCREENSHOTS)await writeFile(process.env.ADMIN_SCREENSHOTS+'/signup-results.json',JSON.stringify({existingSessionDetected:true,invalidUsernameBeforeReservation:true,nativeLoginRedirect:true,nativeSignIn:true,usedInvitationDenied:true,pageErrors:0},null,2));
-        console.log('PASS native invitation workflow: existing-session detection, invalid-input rejection before reservation, native sign-in and used-link denial.');
-    }catch(error){
-        const message=String(error.message||'').replaceAll('Disposable-Only-Suite-9714!','[withheld]').replaceAll('Disposable-Public-Only-8319!','[withheld]').replace(/#token=[A-Za-z0-9_-]+/g,'#token=[withheld]').replace(/https?:\/\/[^\s)]+/g,value=>{try{const url=new URL(value);return url.origin+url.pathname;}catch{return '[local page]';}});
-        if(process.env.ADMIN_SCREENSHOTS)await writeFile(process.env.ADMIN_SCREENSHOTS+'/signup-failure.json',JSON.stringify({phase,name:error.name,message},null,2));
-        console.error('Public onboarding acceptance failed at '+phase+' ('+error.name+'); sanitized evidence saved.');process.exitCode=1;
+        console.log('PASS inline bell signup link, copy fallback, one-time disclosure across surfaces, native signup and used-link denial.');
+    }catch{
+        // Browser and assertion errors can include credential-bearing URL fragments and form values.
+        if(process.env.ADMIN_SCREENSHOTS)await writeFile(process.env.ADMIN_SCREENSHOTS+'/signup-failure.json',JSON.stringify({phase},null,2));
+        console.error('Public onboarding acceptance failed at '+phase+'.');process.exitCode=1;
     }
     finally{await browser.close();await relay.close();}
-})();
+})().catch(()=>{console.error('Public onboarding fixture setup or cleanup failed.');process.exitCode=1;});

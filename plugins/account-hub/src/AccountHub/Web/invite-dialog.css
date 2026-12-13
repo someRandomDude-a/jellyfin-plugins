@@ -36,7 +36,7 @@ dialog.hubInviteDialog {
 .hubInviteStatus:empty, .hubInviteIssued:empty { display: none; }
 .hubInviteStatus { overflow-wrap: anywhere; }
 .hubInviteNav button[aria-pressed="true"] { background: var(--hub-invite-panel); box-shadow: inset 0 -2px currentColor; }
-.hubInviteCreate, .hubInviteIssued, .hubInviteConfirm {
+.hubInviteCreate {
     padding: .9rem; border: 1px solid var(--hub-invite-border); border-radius: .65rem; background: var(--hub-invite-panel);
 }
 .hubInviteCreate { margin-block-end: .35rem; }
@@ -53,10 +53,12 @@ dialog.hubInviteDialog {
 .hubInviteDialog button { justify-self: start; min-height: 2.35rem; margin: 0; }
 .hubInviteList { padding: 0; margin: .6rem 0; list-style: none; display: grid; gap: .65rem; }
 .hubInviteRow {
-    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: .75rem;
+    display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: .55rem;
     padding: .85rem; border: 1px solid var(--hub-invite-border); border-radius: .65rem; overflow-wrap: anywhere;
+    background: color-mix(in srgb, var(--hub-invite-tone, currentColor) 8%, transparent);
 }
-.hubInviteRowTitle { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .65rem; }
+.hubInviteRowTitle { display: flex; justify-content: space-between; align-items: flex-start; gap: .4rem .65rem; }
+.hubInviteRowTitle .hubInviteBadge { margin-inline-start: auto; flex: none; max-width: 55%; text-align: end; }
 .hubInviteMeta { display: flex; flex-wrap: wrap; gap: .45rem .85rem; margin: .55rem 0 0; }
 .hubInviteMeta dt { font-size: .78em; color: var(--jf-palette-text-secondary, inherit); }
 .hubInviteMeta dd { margin: 0; font-size: .92em; }
@@ -64,16 +66,16 @@ dialog.hubInviteDialog {
 .hubInviteBadge, button.hubInviteDecision, .hubInviteDialog button[data-tone] {
     --hub-invite-tone: currentColor;
     display: inline-flex; align-items: center; gap: .4em;
-    color: var(--hub-invite-tone);
+    color: inherit;
     background-color: color-mix(in srgb, var(--hub-invite-tone) 12%, transparent);
     border: 1px solid color-mix(in srgb, var(--hub-invite-tone) 38%, transparent);
 }
 .hubInviteBadge { border-radius: 1rem; padding: .12rem .52rem; font-size: .84em; font-weight: 600; }
-.hubInviteBadge[data-tone="success"], button.hubInviteDecision[data-tone="success"], .hubInviteDialog button[data-tone="success"] {
+:is(.hubInviteRow, .hubInviteBadge, button.hubInviteDecision, .hubInviteDialog button)[data-tone="success"] {
     --hub-invite-tone: var(--jf-palette-success-main, var(--mui-palette-success-main, currentColor));
 }
-.hubInviteBadge[data-tone="warning"] { --hub-invite-tone: var(--jf-palette-warning-main, var(--mui-palette-warning-main, currentColor)); }
-.hubInviteBadge[data-tone="error"], button.hubInviteDecision[data-tone="error"], .hubInviteDialog button[data-tone="error"] {
+:is(.hubInviteRow, .hubInviteBadge)[data-tone="warning"] { --hub-invite-tone: var(--jf-palette-warning-main, var(--mui-palette-warning-main, currentColor)); }
+:is(.hubInviteRow, .hubInviteBadge, button.hubInviteDecision, .hubInviteDialog button)[data-tone="error"] {
     --hub-invite-tone: var(--jf-palette-error-main, var(--mui-palette-error-main, currentColor));
 }
 .hubInviteGlyph { font-weight: 700; font-size: 1.1em; line-height: 1; margin-inline-end: .24em; }
@@ -86,12 +88,21 @@ dialog.hubInviteDialog {
 .hubInvitePopup::backdrop { background: rgb(0 0 0 / .18); }
 .hubInvitePopupBody { display: grid; gap: .6rem; padding: .9rem; }
 .hubInvitePopupBody form { display: grid; gap: .6rem; }
+dialog.hubInviteSmallDialog { width: min(22rem, calc(100vw - 1rem)); text-align: center; }
+.hubInviteSmallDialog .hubInviteActions { justify-content: center; }
+.hubInviteSmallDialog label { text-align: start; }
+.hubInviteLinkPopup { width: min(26rem, calc(100vw - 1rem)); }
+.hubInviteLinkLine { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .5rem; }
+.hubInviteLinkLine button { white-space: nowrap; }
+.hubInviteQuota { display: flex; width: fit-content; margin-block-start: .3rem; }
 .hubInviteDenyForm textarea {
     box-sizing: border-box; width: 100%; max-height: 12rem; resize: vertical; padding: .45rem;
     font: inherit; color: inherit; background: var(--jf-palette-background-paper, Canvas);
     border: 1px solid color-mix(in srgb, currentColor 35%, transparent); border-radius: .4rem;
 }
-.hubInviteRow > .hubInviteConfirm { grid-column: 1 / -1; }
+.hubInviteRow > .hubInviteIssued { grid-column: 1 / -1; }
+.hubInviteNew summary { cursor: pointer; padding-block: .55rem; font-weight: 600; }
+.hubInviteNew .hubInviteCreate > h3 { display: none; }
 @media (max-width: 37rem) {
     .hubInviteRow { grid-template-columns: 1fr; }
     .hubInviteDialog button { min-height: 2.65rem; }

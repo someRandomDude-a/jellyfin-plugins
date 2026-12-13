@@ -11,6 +11,84 @@ and user/admin roles, what changed, automated evidence and unverified boundaries
 Provide the relevant checks below rather than claiming every UI/theme was accepted.
 Backend changes also need this handoff when they alter frontend behaviour.
 
+## 1.1 review
+
+Use the [current disposable server](http://127.0.0.1:61738/suite/web/index.html#/home)
+(`jellyfin-suite-test-c1737e97`) and the synthetic accounts in the handoff.
+The [numbered inventory](1.1-tasklist.md) records automated evidence and gaps.
+
+- **Members:** Open **My invitations** from the user menu and create a profile
+  request without a second confirmation. Close the dialog while the disposable
+  administrator approves it. Reopen it and check that the copyable link appears
+  automatically and expiry starts. Try **Copy link** over HTTP, then **Get new
+  link**; the replacement should keep the same expiry. For another approval,
+  click **View link** directly on the Notifications card before opening **My
+   invitations**. Both views share the same one-time reveal. Check Escape,
+   returned focus and link cleanup. Open **Revoke** on a disposable invitation;
+   **Cancel** should take focus, and dismissing the dialog should leave the
+   invitation unchanged. In Notifications, move an inbox notice to
+   **History**, search by title, clear the query, and page to older dates. In
+   **Notification settings → General**, set **Move viewed notices to History**
+   to a shorter interval, reopen the settings and check the saved value. Check
+   that a different account still uses its own setting.
+  Check movie/episode grouping and the available read and undo actions.
+- **Administrators, Deletion Requests:** Create a draft rule, handler and
+  artwork preset. Use Back and Forward, edit one from a second tab, and check
+  which changes can merge and which require review. Save with a missing artwork
+  or collection target; the blocking block or input should take focus. In the
+  artwork editor, try saving a layer with an incomplete variable such as
+  `{title`. The editor should open the affected layout and focus the text.
+  Check **Hold request**, the mixed-unit **Delay** fields, rule date comparisons, and
+  the four metadata providers. In both canvases, drag or tap to place a block,
+   reconnect a wire near its port, and try ordinary wheel scrolling, Ctrl+wheel
+   zoom and one-finger panning from an empty part of the canvas. In long and
+   narrow views, check that Save stays visible in the active editor and local
+   entry-point and artwork saves are reachable. Open **Delete
+  handler** on a draft: **Cancel** should take focus, and Cancel, Escape or a
+  backdrop click should return focus to the opener and preserve the draft.
+   The confirmation button names the action. In **Add rule or library input**,
+   check Cancel, Escape and backdrop dismissal and confirm focus returns to
+   **Add rule or library input**. In **Manage rule**, check that **Remove rule**
+   asks before removing the rule and its connections from the draft. Check the
+   `remaining_days` example in **Add variable**. Verify
+   that collection entries and artwork update for a viewer with access,
+   including restoring the original artwork. In **Connections**, **Account
+   permissions** and the delivery settings, save a different value in another
+   tab. While Seerr, account permissions or delivery settings are loading,
+   check that editing waits for saved values. A stale save should load the
+   latest values, keep your draft and wait for review. A stale Radarr, Sonarr
+   or Seerr save should clear the unsaved API key.
+- **Administrators, Hub, Discord and Notifications:** In **People**, check the
+   link ticks and crosses, the accessible **Discord: Verified link** and
+   **Seerr: Saved link** labels, **Edit access** beside **Create template**, and the
+  protected administrator controls. In **Pending approvals**, check the quota
+  badge, relative age, and compact **Deny** popup. Check the invitation details
+  layout in Notifications. Open **Invitations** and expand its settings. At narrow widths, focus the
+   invitation table and use the arrow keys to see later columns. While it
+   has focus, create a profile invitation in a second session. Check that
+   the new row appears without moving focus or resetting horizontal scroll. Open
+   **Details** to find the creator ID; close it and check that focus returns
+   to that invitation. Use **Next requests** and **Previous requests** to
+   review the seeded pages.
+  Edit the same invitation profile in two tabs. Check that the stale tab
+  compares overlapping edits, keeps changes made to other profiles, and
+  waits for an explicit Save after review.
+   Check the underlined **My invitations** link in Account Hub and follow the
+   shared-editor links from Discord Bridge in Light and Dark. Check approved
+   announcement channel selection, preview the example movie and episode embed, and use **Use
+  default** and **Undo**. Add two delivery routes with different filters and
+  check their feedback and field labels. Use synthetic destinations only.
+- **Layouts and appearance:** Check desktop and physical touch with native
+   Light and Dark and, for member interactions, GlassFin if installed. Review
+   loading and inline errors at narrow widths. Check that primary, neutral and
+   destructive actions remain distinguishable, and that dialogs dismiss with
+   Escape, Close or the backdrop and return focus when appropriate. The server
+   settings pages follow Jellyfin's selected theme.
+- **Private SyncPlay:** Open **Watch parties**, create a private party and join
+   using its code from a second account that can see the synthetic playback
+   movie in **DisposableMovies**. Start playback with Jellyfin's player and
+   check both devices advance. End the party and verify both memberships clear.
+
 ## Installed suite 1.0 review
 
 Open the [disposable GlassFin server](http://127.0.0.1:60437/suite/web/index.html#/home)

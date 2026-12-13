@@ -40,8 +40,16 @@ public sealed class PushPresentation(NotificationStore store, INotificationHost 
             if(!store.PushSettings().Enabled || store.PushTarget(target.Id)!=target || !await host.UserExistsAsync(target.User,ct) || Current(target.User,request.NotificationId,await host.IsAdministratorAsync(target.User,ct))?.EventId!=entry.EventId || !await host.CanAccessNotificationAsync(target.User,entry,ct)) throw Missing();
             preferences=store.Preferences(target.User);
             if(entry.Severity!="critical"&&(!NotificationService.Enabled(preferences,entry,"in-app",NotificationService.DefaultsFor(entry,catalogs)?.InApp??true)||!NotificationService.CategoryEnabled(preferences,entry,"in-app"))||NotificationDeliveryModes.PushUrgency(NotificationService.Importance(preferences,entry,NotificationService.DefaultsFor(entry,catalogs)?.Importance)) is null)throw Missing();
-            var source=entry.Source switch {"account-hub"=>"Account Hub","deletion-queue"=>"Deletion Queue","private-syncplay"=>"Private SyncPlay","jellyfin-security"=>"Security","discord-bridge"=>"Discord Bridge","notifications"=>"Jellyfin",_=>"Jellyfin"};
-            return new(Text(source+" · "+presented.Title,160,source),Text(presented.Body,500,"Open Jellyfin to review this update."),image);
+            var source=entry.Source switch {"account-hub"=>"Account Hub","deletion-queue"=>"Deletion Requests","private-syncplay"=>"Private SyncPlay","jellyfin-security"=>"Security","discord-bridge"=>"Discord Bridge","notifications"=>"Jellyfin",_=>"Jellyfin"};
+            var fallback = "Open Jellyfin to review this update.";
+            if (entry.Source is "notifications" or "account-hub")
+                fallback = entry.Type switch
+                {
+                    "library.movie.added" => "New movie added to your library.",
+                    "library.episode.added" => "New episode added to your library.",
+                    _ => fallback
+                };
+            return new(Text(source+" · "+presented.Title,160,source),Text(presented.Body,500,fallback),image);
         } finally { Capacity.Release(); }
     }
     private NotificationEvent? Current(Guid user,Guid id,bool administrator) {

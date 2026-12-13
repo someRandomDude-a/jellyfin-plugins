@@ -458,6 +458,37 @@ public sealed class HttpTests
         Assert.Equal(row.Id, Assert.Single(f.Store.Inbox(f.Host.Alice, 0, 25, null, false, history: true)).Id);
     }
 
+    [Fact]
+    public async Task PersonalViewedExpiryIsBoundedScopedAndCannotReopenDueNotices()
+    {
+        var f = new Fixture();
+        await f.Publish(f.Event() with { Audience = [f.Host.Alice, f.Host.Bob], Layout = new() { ExpireAfterViewHours = 168 } });
+        var first = Assert.Single(f.Store.Inbox(f.Host.Alice, 0, 25, null, false));
+        var second = Assert.Single(f.Store.Inbox(f.Host.Bob, 0, 25, null, false));
+        Assert.True(f.Store.Mark(f.Host.Alice, first.Id, false));
+        Assert.True(f.Store.Mark(f.Host.Bob, second.Id, false));
+        await using var app = await App(f);
+        using var client = Client(app, f.Host.Alice);
+        const string preferences = Base + "/notifications/preferences";
+        var endpoint = preferences + "/viewed-expiry";
+        foreach (var days in new[] { 0, 8 })
+        {
+            using var denied = await client.PutAsJsonAsync(endpoint, new { days });
+            Assert.Equal(HttpStatusCode.BadRequest, denied.StatusCode);
+        }
+        using var update = await client.PutAsJsonAsync(endpoint, new { days = 1 });
+        update.EnsureSuccessStatusCode();
+        Assert.Contains("\"viewedExpiryDays\":1", await client.GetStringAsync(preferences));
+        Assert.Null(f.Store.ViewedExpiryDays(f.Host.Bob));
+        f.Clock.Now = f.Clock.Now.AddDays(1);
+        Assert.True(f.Store.InboxItemForOpen(f.Host.Alice, first.Id, true)!.Value.Row.Dismissed);
+        Assert.False(f.Store.InboxItemForOpen(f.Host.Bob, second.Id, true)!.Value.Row.Dismissed);
+        using var reset = await client.PutAsJsonAsync(endpoint, new { days = (int?)null });
+        reset.EnsureSuccessStatusCode();
+        Assert.Null(f.Store.ViewedExpiryDays(f.Host.Alice));
+        Assert.Equal(first.Id, Assert.Single(f.Store.Inbox(f.Host.Alice, 0, 25, null, false, history: true)).Id);
+    }
+
     private static async Task<(System.Net.WebSockets.WebSocket Socket, string Ticket)> OpenLiveAsync(WebApplication app, HttpClient client, CancellationToken ct)
     {
         using var reply = await client.PostAsJsonAsync(Base + "/notifications/live-ticket", new { }, ct);

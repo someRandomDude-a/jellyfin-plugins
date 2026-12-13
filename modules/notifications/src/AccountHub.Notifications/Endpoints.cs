@@ -87,14 +87,21 @@ public static class Endpoints
             var limit = Math.Clamp(Number(c, "limit", 25), 1, 100);var skip=Math.Clamp(Number(c,"skip",0),0,100000);
             var history=c.Request.Query["history"]=="true";
             var blocked=c.Request.Query["blocked"]=="true";Validation.Require(!history||!blocked,"Choose one notification view");
-            await service.RestoreBlockedAsync(id,c.RequestAborted);
+            var query = c.Request.Query["search"];
+            var search = query.Count == 1 ? query[0]?.Trim() : null;
+            Validation.Require(query.Count == 0 || history && query.Count == 1 && search is { Length: <= 100 } &&
+                !search.Any(char.IsControl), "Search History with up to 100 characters");
+            if (!history) await service.RestoreBlockedAsync(id,c.RequestAborted);
             var administrator = await h.IsAdministratorAsync(id, c.RequestAborted);
             var stored = s.Inbox(id, skip, limit, c.Request.Query["source"], c.Request.Query["unread"] == "true", administrator,history,blocked);
             var catalogs = service.Catalog();
             var rows = new List<InboxRow>();
             foreach (var row in stored) if (await h.CanAccessNotificationAsync(id, row.Event, c.RequestAborted)) {
-                var presented = await service.PresentAsync(id, row.Event, catalogs, c.RequestAborted);
-                if(history||blocked)presented=presented with{Commands=[]};
+                var presented = await service.PresentAsync(id, row.Event, catalogs, c.RequestAborted, includeCommands: !history && !blocked);
+                // Match only after checking current access. Pagination cannot reveal
+                // whether an inaccessible notice would have matched the search.
+                if (!string.IsNullOrEmpty(search) && !presented.Title.Contains(search, StringComparison.OrdinalIgnoreCase) &&
+                    !presented.Body.Contains(search, StringComparison.OrdinalIgnoreCase)) continue;
                 // Fanout identities are server-owned, not notification content.
                 rows.Add(row with { Event = presented with { Audience = presented.AdminOnly ? [] : [id] }, SettingsScope = NotificationService.SettingsScope(row.Event, catalogs, administrator) });
             }
@@ -190,7 +197,27 @@ public static class Endpoints
             }
             return Json(Contract.Success(new { status = "updated", batchLimit, marked = s.ReadAll(userId, accessible) }));
         }));
-        user.MapGet("/preferences", (HttpContext c, NotificationStore s, INotificationHost h) => Guard(async () => {var id=await User(c,h);return Json(Contract.Success(new { preferences = s.Preferences(id),discordAvailable=h.DiscordAvailable&&!string.IsNullOrWhiteSpace(await h.DiscordLinkAsync(id,c.RequestAborted)) }));}));
+        user.MapGet("/preferences", (HttpContext c, NotificationStore s, INotificationHost h) => Guard(async () =>
+        {
+            var id = await User(c,h);
+            return Json(Contract.Success(new { preferences = s.Preferences(id), viewedExpiryDays = s.ViewedExpiryDays(id),
+                discordAvailable = h.DiscordAvailable && !string.IsNullOrWhiteSpace(await h.DiscordLinkAsync(id,c.RequestAborted)) }));
+        }));
+        user.MapPut("/preferences/viewed-expiry", (HttpContext c, NotificationStore s, INotificationHost h) => Guard(async () =>
+        {
+            var id = await User(c,h);
+            using var body = JsonDocument.Parse(await Body(c,1024));
+            if (body.RootElement.ValueKind != JsonValueKind.Object || !body.RootElement.TryGetProperty("days", out var value))
+                throw new NotificationException("invalid_request", "Choose an archive interval or use the default");
+            int? days = value.ValueKind switch
+            {
+                JsonValueKind.Null => null,
+                JsonValueKind.Number when value.TryGetInt32(out var number) => number,
+                _ => throw new NotificationException("invalid_request", "Choose one to seven days or use the default")
+            };
+            s.SetViewedExpiryDays(id, days);
+            return Json(Contract.Success(new { viewedExpiryDays = days }));
+        }));
         user.MapPut("/grouping",(HttpContext c,NotificationStore s,INotificationHost h,NotificationService service)=>Guard(async()=>{
             var id=await User(c,h);var preference=JsonSerializer.Deserialize<NotificationGroupingPreference>(await Body(c,4096),Contract.Json)??throw new NotificationException("invalid_request","Missing grouping preference");
             var administrator=await h.IsAdministratorAsync(id,c.RequestAborted);

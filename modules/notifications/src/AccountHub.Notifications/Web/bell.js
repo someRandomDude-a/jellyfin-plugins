@@ -9,6 +9,7 @@
     const apiPrefix = document.querySelector('[data-notifications-bootstrap]')?.dataset.notificationsApi || 'AccountHub/api/v1/';
     const expanded = new Set(), openGroups = new Set(); let moreObserver, moreSentinel, loadMoreRequested = false;
     let historyView=false,blockedView=false;
+    let historySearch = '', searchDraft = '', inboxQuery = 0;
     let readAllPending=false,readAllNotice='',preferenceNotice='',preferenceWrite;
     let inboxState = 'loading', inboxAccess = null, inboxScroll = 0, settingsTarget;
     const pendingReads = new Map(), confirmedReads = new Set(), scrollReadAttempts = new Set();
@@ -211,7 +212,7 @@
         for (const action of pendingInboxActions.values()) clearTimeout(action.timer);
         pendingInboxActions.clear();
         clearTimeout(liveTimer);liveTimer=null;const previousSocket=liveSocket;liveSocket=null;previousSocket?.close();liveConnecting=false;liveDirty=false;
-        historyView=false;blockedView=false;
+        historyView=false;blockedView=false;historySearch=searchDraft='';inboxQuery++;
         inboxState = 'loading'; inboxAccess = null; inboxScroll = 0;
         expanded.clear(); openGroups.clear(); moreObserver?.disconnect(); loadMoreRequested = false;
         for(const image of mediaImages.values()){image.abort?.abort();if(image.url)window.URL?.revokeObjectURL(image.url);}mediaImages.clear();
@@ -250,7 +251,23 @@
         return { ...json.data, etag: response.headers.get('ETag') };
     }
     function closeMenus(){for(const options of panel?.querySelectorAll?.('.notificationOptions[open]')||[]){options.open=false;options.querySelector('.notificationOptionsMenu')?.hidePopover?.();}}
-    function close(restoreFocus = true) { closeMenus();if (panel) panel.hidden = true; settingsView = false;settingsTarget=null;focusedId=focusedRow=null;focusPending=false;focusNotice='';button?.setAttribute('aria-expanded', 'false'); if (restoreFocus) button?.focus(); }
+    function resetInboxPage() {
+        inboxQuery++;
+        skip=0;hasMore=false;loadMoreRequested=false;rows=[];etag=undefined;
+        expanded.clear();openGroups.clear();
+        moreObserver?.disconnect();
+        inboxState='loading';
+    }
+    function close(restoreFocus = true) {
+        closeMenus();if (panel) panel.hidden = true; settingsView = false;settingsTarget=null;focusedId=focusedRow=null;focusPending=false;focusNotice='';
+        button?.setAttribute('aria-expanded', 'false');
+        if (historyView || blockedView) {
+            historyView=blockedView=false;historySearch=searchDraft='';
+            resetInboxPage();
+            refreshInbox();
+        }
+        if (restoreFocus) button?.focus();
+    }
     function refreshInbox() { etag=undefined;if(inFlight)liveDirty=true;else void poll(); }
     const readKey = row => JSON.stringify([row.id, row.event.eventId]);
     const rowAction = (row, action) => 'notifications/' + encodeURIComponent(row.id) + '/' + action +
@@ -323,27 +340,26 @@
     const isLibraryAddition = event => ['notifications', 'account-hub'].includes(event.source) &&
         ['library.movie.added', 'library.episode.added'].includes(event.type);
     function cardCopy(event) {
-        let title = event.title, body = event.body || '', details = event.details || '';
-        if (isLibraryAddition(event)) {
-            if (event.type === 'library.episode.added') {
-                // Older announcements store the same episode in both fields.
-                const legacy = /^(.+?) · Season (\d+), episode (\d+)\s*\n(.+)$/.exec(body);
-                if (legacy) {
-                    const [, series, season, episode, name] = legacy;
-                    const code = 'S' + season.padStart(2, '0') + 'E' + episode.padStart(2, '0');
-                    title = series + ' · ' + code;
-                    body = name === series || name === code || name === series + ' ' + code ? '' : name;
-                }
-            } else if (title === 'New movie available' && body && !body.includes('\n')) {
-                title = body;
-                body = '';
-            }
-        }
+        const title = event.title;
+        let body = event.body || '', details = event.details || '';
         if (body.trim() === title.trim()) body = '';
         if (details.trim() === title.trim() || details.trim() === body.trim()) details = '';
         return { title, body, details };
     }
     const isInvitationRequest = event => event.source === 'account-hub' && event.type === 'account.invite.requested';
+    const isInvitationLink = event => event.source === 'account-hub' && event.type === 'account.invite.link';
+    function invitationDetails(text) {
+        const labels = new Map([['Created by', 'Requested by'], ['Requested by', 'Requested by'], ['Maximum uses', 'Signups'],
+            ['Signups', 'Signups'], ['Expires', 'Expires'], ['Permission template', 'Access template'], ['Access template', 'Access template']]);
+        const list = element('dl'); list.className = 'notificationInvitationDetails';
+        for (const line of text.split('\n')) {
+            const separator = line.indexOf(': ');
+            const label = labels.get(line.slice(0, separator));
+            if (separator < 0 || !label) continue;
+            list.append(element('dt', label), element('dd', line.slice(separator + 2)));
+        }
+        return list.childElementCount ? list : element('p', text);
+    }
     function runCommand(row, command, event) {
         if (!command.interactive) return request('notifications/' + row.id + '/actions', 'POST', {
             id: command.id, commandId: crypto.randomUUID(), revision: command.revision, snapshot: command.snapshot
@@ -430,6 +446,8 @@
         const activeElement = document.activeElement;
         const focusedTab = activeElement?.dataset?.notificationView;
         const focusedControl = activeElement?.dataset?.notificationControl;
+        const focusedSearch = activeElement?.dataset?.historySearchControl;
+        const searchSelection = focusedSearch === 'input' ? [activeElement.selectionStart, activeElement.selectionEnd] : null;
         const focusedItem = activeElement?.closest?.('[data-notification-id]') ||
             activeElement?.closest?.('.notificationSwipeSlot')?.querySelector('section[data-notification-id]');
         const focusedHref = activeElement?.tagName === 'A' ? activeElement.href : null;
@@ -455,8 +473,10 @@
             tab.setAttribute('role','tab');tab.setAttribute('aria-selected',String(view===activeView));tab.tabIndex=view===activeView?0:-1;
             tab.onclick=()=>{
                 if(view===activeView)return;
-                focusedId=focusedRow=null;focusPending=false;focusNotice='';historyView=view==='history';blockedView=view==='blocked';generation++;skip=0;hasMore=false;rows=[];etag=undefined;expanded.clear();
-                body.scrollTop = 0; inboxState = 'loading';
+                focusedId=focusedRow=null;focusPending=false;focusNotice='';historyView=view==='history';blockedView=view==='blocked';
+                historySearch=searchDraft='';
+                resetInboxPage();
+                body.scrollTop = 0;
                 render();
                 panel.querySelector('.notificationViewTabs')?.children[views.findIndex(([value]) => value === view)]?.focus({ preventScroll: true });
                 void poll();
@@ -482,6 +502,39 @@
         all.hidden=historyView||blockedView;
         const toolbar = element('div'); toolbar.className = 'notificationToolbar'; toolbar.append(tabs, all); header.append(toolbar);
         const currentTab = tabControls.find(tab => tab.dataset.notificationView === activeView);
+        if (historyView) {
+            const form = element('form'), input = element('input'), label = element('label', 'Search History');
+            const submit = element('button', 'Search'), clear = element('button', 'Clear search');
+            form.className = 'notificationHistorySearch';
+            input.type = 'search';input.id = 'notifications-history-search';input.maxLength = 100;input.value = searchDraft;
+            label.htmlFor = input.id;
+            input.dataset.historySearchControl = 'input';submit.dataset.historySearchControl = 'submit';clear.dataset.historySearchControl = 'clear';
+            input.oninput = () => { searchDraft = input.value; clear.hidden = !searchDraft && !historySearch; };
+            const search = value => {
+                historySearch = searchDraft = value;
+                focusedId=focusedRow=null;focusPending=false;focusNotice='';
+                resetInboxPage();
+                body.scrollTop = 0;
+                render();
+                panel.querySelector('#notifications-history-search')?.focus({ preventScroll: true });
+                void poll();
+            };
+            submit.type = 'submit';
+            form.onsubmit = event => {
+                event.preventDefault();
+                if (input.value.trim() === historySearch) return;
+                search(input.value.trim());
+            };
+            clear.hidden = !searchDraft && !historySearch;
+            clear.onclick = () => search('');
+            form.append(label, input, submit, clear);
+            body.append(form);
+            if (focusedSearch) {
+                const control = [input, submit, clear].find(item => item.dataset.historySearchControl === focusedSearch && !item.hidden) ?? input;
+                control.focus({ preventScroll: true });
+                if (searchSelection) input.setSelectionRange(...searchSelection);
+            }
+        }
         if (focusedTab) currentTab.focus({ preventScroll: true });
         else if (focusedControl) {
             const target = [...header.querySelectorAll('button')].find(control => control.dataset.notificationControl === focusedControl);
@@ -489,18 +542,27 @@
         } else if (activeElement === previousBody && !panel.hidden) body.focus({ preventScroll: true });
         if(readAllNotice&&!all.hidden){const status=element('p',readAllNotice);status.setAttribute('role','status');body.append(status);}
         const preferenceFeedback=element('p',preferenceNotice);preferenceFeedback.className='notificationPreferenceFeedback';preferenceFeedback.setAttribute('role','status');body.append(preferenceFeedback);
-        const groups = { Important: [], Other: [], Older: [] };
+        const groups = new Map(historyView ? [] : [['Important', []], ['Other', []], ['Older', []]]);
         const visibleRows=[...new Map([...rows,...(focusedRow?[focusedRow]:[])].map(row=>[row.id,row])).values()];
-        for (const row of [...(blockedView?[]:localRows.filter(row=>!!row.dismissed===historyView)), ...visibleRows]) {
+        const local = blockedView ? [] : localRows.filter(row => !!row.dismissed === historyView &&
+            (!historySearch || [row.event.title, row.event.body].some(text => text?.toLowerCase().includes(historySearch.toLowerCase()))));
+        const displayed = [...local, ...visibleRows];
+        if (historyView) displayed.sort((a, b) => (Date.parse(b.event.occurredAt) || 0) - (Date.parse(a.event.occurredAt) || 0));
+        for (const row of displayed) {
             const time = timestamp(row.event.occurredAt);
             const group = time.age >= 7 * 86400 ? 'Older' : row.event.importance?row.event.importance==='high'?'Important':'Other':row.event.adminOnly || ['warning', 'high', 'critical'].includes(row.event.severity) ? 'Important' : 'Other';
-            groups[group].push({ row, time });
+            const date = time.iso ? new Date(time.iso) : null;
+            const heading = historyView ? date?.toLocaleDateString(undefined, { dateStyle: 'long' }) ?? 'Date unavailable' : group;
+            if (!groups.has(heading)) groups.set(heading, []);
+            groups.get(heading).push({ row, time });
         }
-        if (inboxState === 'error' || !Object.values(groups).some(entries => entries.length)) {
+        if (inboxState === 'error' || !displayed.length) {
             const state = element('div');
             state.className = 'notificationInboxState';
             const message = inboxState === 'error' ? 'Could not refresh notifications.' : inboxState === 'loading' ? 'Loading notifications…'
-                : blockedView ? 'No blocked notifications' : historyView ? 'No hidden notifications' : 'You’re all caught up';
+                : blockedView ? 'No blocked notifications' : historyView ? historySearch
+                    ? hasMore ? 'No matches yet. Search older notifications below.' : 'No more matches'
+                    : 'No notifications in History' : 'You’re all caught up';
             const status = element('p', message); status.setAttribute('role', 'status');
             state.append(icon(inboxState === 'error' ? 'info_outline' : blockedView ? 'notifications_off' : historyView ? 'history' : 'notifications_none'), status);
             if (inboxState === 'error') {
@@ -517,19 +579,27 @@
         }
         let pendingFocus, restoreMenu, menuScroll, restoredRowFocus = false;
         const scrollReadCards = [];
-        for (const [name, entries] of Object.entries(groups)) {
+        for (const [name, entries] of groups) {
         if (!entries.length) continue;
         const heading = element('h3', name); heading.className = 'notificationGroupHeading'; body.append(heading);
-        entries.sort((a, b) => (b.row.event.occurredAt || '').localeCompare(a.row.event.occurredAt || ''));
-        const related=new Map(),containers=new Map();
-        for(const {row} of entries){const group=row.local?null:row.event.group;if(group&&/^[a-f0-9]{64}$/i.test(group.key)&&typeof group.label==='string'){const key=JSON.stringify([group.source||row.event.source,group.key]);related.set(key,(related.get(key)||0)+1);}}
+         if (!historyView) entries.sort((a, b) => (b.row.event.occurredAt || '').localeCompare(a.row.event.occurredAt || ''));
+         const related=new Map(),containers=new Map();
+         for (const { row } of entries) {
+             const event = row.event, group = row.local ? null : event.group;
+             if (!group || !/^[a-f0-9]{64}$/i.test(group.key) || typeof group.label !== 'string') continue;
+             const key = JSON.stringify([group.source || event.source, group.key]);
+             const kind = isLibraryAddition(event) ? event.type === 'library.movie.added' ? 'movies added' : 'episodes added' : 'notifications';
+             const previous = related.get(key);
+             related.set(key, { count: (previous?.count ?? 0) + 1, kind: !previous || previous.kind === kind ? kind : 'notifications' });
+         }
         for (const { row, time } of entries) {
             let rowParent=body;
             const group=row.local?null:row.event.group,key=group?JSON.stringify([group.source||row.event.source,group.key]):null;
-            if(key&&related.get(key)>1){
+             const bundle = related.get(key);
+             if (bundle?.count > 1) {
                 if(!containers.has(key)){
                     const cluster=element('details'),identity=JSON.stringify([name,key]);cluster.className='notificationRelatedGroup';cluster.dataset.groupKey=group.key;
-                    cluster.open=openGroups.has(identity);cluster.append(element('summary',group.label+' · '+related.get(key)+' notifications'));
+                     cluster.open=openGroups.has(identity);cluster.append(element('summary', `${group.label} · ${bundle.count} ${bundle.kind}`));
                      cluster.addEventListener('toggle',()=>{if(!cluster.isConnected)return;if(cluster.open)openGroups.add(identity);else openGroups.delete(identity);});body.append(cluster);containers.set(key,cluster);
                 }
                 rowParent=containers.get(key);
@@ -564,13 +634,21 @@
                   main.onclick = event => openLink(row, event);
                   main.onauxclick = event => { if (event.button === 1) markOpened(row); };
               }
-              main.append(element('h3', copy.title));
+               const inviteRequest = isInvitationRequest(row.event), inviteLink = isInvitationLink(row.event);
+               main.append(element('h3', copy.title));
+               if (inviteRequest || inviteLink) {
+                   main.classList.add('notificationInvitation');
+                   const state = hasInteractive ? (inviteRequest ? 'warning' : 'success') : 'neutral';
+                   item.dataset.invitationState = state;
+                   const pill = element('span', hasInteractive ? (inviteRequest ? '◷ Awaiting approval' : '✓ Ready') : (inviteRequest ? 'Review request' : 'Link unavailable'));
+                   pill.className = 'notificationInvitationBadge'; main.append(pill);
+               }
               const summaryLength = Math.max(60, Math.min(300, row.event.layout?.summaryLength || 140));
               const usesCanvas = row.event.layout?.canvas && window.NotificationCard;
               const canExpandBody = row.event.layout?.expandable !== false || !mainLink;
                const truncated = canExpandBody && copy.body.length > summaryLength;
-               const hasDetails = !!(hasInteractive || copy.details || truncated || usesCanvas && copy.body);
-               if (copy.body) {
+                const hasDetails = !!(hasInteractive && !inviteLink || copy.details || truncated || usesCanvas && copy.body);
+                if (copy.body && !inviteRequest && !inviteLink) {
                    const excerpt = element('span', truncated ? copy.body.slice(0, summaryLength) + '…' : copy.body);
                    excerpt.className = 'notificationExcerpt'; main.append(excerpt);
                }
@@ -583,7 +661,7 @@
                    review.onclick = openSettings;
                    item.append(review);
                }
-              if (!row.local && !row.read && !row.dismissed && !hasDetails && !usesCanvas)
+               if (!row.local && !row.read && !row.dismissed && !hasDetails && !hasInteractive && !usesCanvas)
                   scrollReadCards.push({ row, main, group: rowParent === body ? null : rowParent });
              const readState=element('span',row.read?'Read':'Unread');readState.className='notificationScreenReader notificationReadState';item.append(readState);
              const details = element('details'), summary = element('summary', 'Details'); details.className = 'notificationDetails';
@@ -593,7 +671,8 @@
              details.append(summary);
               if ((truncated || usesCanvas) && copy.body) details.append(element('p', copy.body));
               if (copy.details) {
-                  const text = element('p', copy.details); text.className = 'notificationDetailText';
+                   const text = inviteRequest ? invitationDetails(copy.details) : element('p', copy.details);
+                   if (!inviteRequest) text.className = 'notificationDetailText';
                   details.append(text);
               }
               item.dataset.expandable = String(hasDetails);
@@ -627,16 +706,16 @@
                      commandPending = true;
                      const started = generation, token = client().accessToken();
                      for (const button of actionButtons.values()) button.disabled = true;
-                     const statusArea = command.interactive ? details : item;
+                      const statusArea = command.interactive && !inviteLink ? details : item;
                      const status = statusArea.querySelector(':scope > .notificationActionStatus') || element('p');
                      status.className = 'notificationActionStatus'; status.setAttribute('role', 'status'); status.textContent = ''; statusArea.append(status);
                     try {
                           if (!await runCommand(row, command, event)) return;
                           if (started !== generation || token !== client().accessToken()) return;
-                         etag = undefined; status.textContent = 'Saved'; await poll();
+                          etag = undefined; if (!inviteLink) status.textContent = 'Saved'; await poll();
                          if (!command.interactive) window.dispatchEvent(new Event('suite-removal-changed'));
                     } catch { if (started === generation && token === client().accessToken()) {
-                          status.textContent = 'Request changed or action unavailable. Refresh and try again.';
+                           status.textContent = 'Request changed or action unavailable. Updating…';
                          etag = undefined; void poll();
                     } }
                       finally {
@@ -654,7 +733,7 @@
                      }
                 };
                  actionButtons.set(command.id, control);
-                 (command.interactive ? detailCommands : commands).append(control);
+                  (command.interactive && !inviteLink ? detailCommands : commands).append(control);
              }
              if (commands.childElementCount) item.append(commands);
              if (detailCommands.childElementCount) details.append(detailCommands);
@@ -734,7 +813,7 @@
              };
         } }
         for(const [key,image]of mediaImages)if(!wantedImages.has(key)){image.abort?.abort();if(image.url)window.URL?.revokeObjectURL(image.url);mediaImages.delete(key);}
-        const next = element('button', 'Older notifications'); next.disabled = !hasMore; next.hidden = !hasMore;
+        const next = element('button', historySearch ? 'Search older notifications' : 'Older notifications'); next.disabled = !hasMore; next.hidden = !hasMore;
         moreSentinel = next;
         next.className = 'emby-button button-flat notificationMore';
         next.onclick = () => { if (inFlight || !hasMore) return; skip += 100; loadMoreRequested = true; etag = undefined; void poll(); }; body.append(next);
@@ -760,7 +839,7 @@
                 if (movement) readVisibleCards(body, scrollReadCards, movement);
             });
         });
-        if (hasMore && inboxState !== 'error' && !panel.hidden && typeof IntersectionObserver !== 'undefined') {
+        if (hasMore && !historySearch && inboxState !== 'error' && !panel.hidden && typeof IntersectionObserver !== 'undefined') {
              moreObserver = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) next.onclick(); }, { root: body, rootMargin: '80px' });
             moreObserver.observe(next);
          }
@@ -1120,6 +1199,44 @@
         general.append(element('h3', 'General')); view.append(general);
         preferenceRow('Inbox & push', '*', '*', 'in-app', 'Non-critical inbox & push notifications', general, { importance: true });
         preferenceRow('Discord direct messages', '*', '*', 'discord', 'Non-critical Discord direct messages', general);
+        const archiveRow = element('div'), archiveLabel = element('label', 'Move viewed notices to History'), archiveChoice = element('select');
+        archiveRow.className = 'notificationPreference';
+        archiveChoice.className = 'emby-select notificationImportance';
+        archiveChoice.disabled = true;
+        for (const [value, label] of [['', 'Use server defaults'], ...Array.from({ length: 7 }, (_, i) =>
+            [String(i + 1), i === 0 ? 'After 1 day' : `After ${i + 1} days`])]) {
+            const option = element('option', label); option.value = value; archiveChoice.append(option);
+        }
+        archiveLabel.append(archiveChoice);
+        archiveRow.append(archiveLabel);
+        const archiveHelp = element('p', 'Applies to notices set to expire after viewing. Shorter server limits still apply.');
+        archiveHelp.className = 'notificationSettingHint';
+        general.append(archiveRow, archiveHelp);
+        let savedArchiveChoice = '';
+        archiveChoice.onchange = async () => {
+            if (!active() || archiveChoice.disabled) return;
+            const requested = archiveChoice.value;
+            archiveChoice.disabled = true;
+            try {
+                const result = await request('notifications/preferences/viewed-expiry', 'PUT', { days: requested ? Number(requested) : null });
+                if (!active()) return;
+                savedArchiveChoice = String(result.viewedExpiryDays ?? '');
+                status.textContent = 'Archive interval saved.';
+                etag = undefined; void poll();
+            } catch {
+                if (!active()) return;
+                try {
+                    const current = await request('notifications/preferences');
+                    if (!active()) return;
+                    savedArchiveChoice = String(current.viewedExpiryDays ?? '');
+                    status.textContent = savedArchiveChoice === requested ? 'Archive interval saved.' : 'The saved archive interval is shown.';
+                } catch {
+                    if (active()) status.textContent = 'Could not check the archive interval. Reopen settings to try again.';
+                    return;
+                }
+            }
+            if (active()) { archiveChoice.value = savedArchiveChoice; archiveChoice.disabled = false; }
+        };
         if(window.isSecureContext&&window.navigator?.serviceWorker&&window.PushManager&&window.Notification){
             const pushArea=element('section'),pushStatus=element('p','Loading browser notification settings…'),enablePush=element('button','Enable on this device'),disablePush=element('button','Disable on this device');
             const deviceLabel = 'Enable web push notifications';
@@ -1160,6 +1277,8 @@
             const canonical = rule => ({...rule,source:rule.source==='account-hub'&&(rule.type.startsWith('library.')||rule.type.startsWith('category.library.'))?'notifications':rule.source});
             const unique = new Map();
             for(const rule of [...current.preferences].sort((a,b)=>Number(a.source==='notifications')-Number(b.source==='notifications'))){const value=canonical(rule);unique.set(key(value),value);}
+            savedArchiveChoice = String(current.viewedExpiryDays ?? '');
+            archiveChoice.value = savedArchiveChoice; archiveChoice.disabled = false;
             rules = [...unique.values()];discordAvailable=current.discordAvailable!==false; loading = false; status.textContent = '';for(const row of view.querySelectorAll('[data-channel=discord]'))row.hidden=!discordAvailable; paint();
         }).catch(() => { if (active()) status.textContent = 'Could not load preferences. Reopen settings to try again.'; });
         const categoryPanel=element('section');categoryPanel.className='notificationCategorySection';categoryPanel.append(element('h3','Notifications by topic'));view.append(categoryPanel);
@@ -1275,9 +1394,7 @@
             applyDeviceDefault(true);
             if(!panel.hidden){close(false);return;}
             openInbox();
-            if (skip > 0) etag = undefined;
-            skip = 0;
-            loadMoreRequested = false;
+            if (skip > 0) resetInboxPage();
             render();
             void poll();
         };
@@ -1298,16 +1415,23 @@
         if (document.hidden || !mount() || paused || inFlight) return;
         const activeIdentity = identity;
         const activeGeneration = generation;
+        const activeToken = sessionToken;
+        const intent=takePush(),sequence=pushSequence;
+        if (intent) {
+            historyView=blockedView=false;historySearch=searchDraft='';
+            resetInboxPage();openInbox();focusedRow=null;focusedId=intent.id==='open'?null:intent.id;focusPending=!!focusedId;
+        }
+        const query = inboxQuery;
+        const current = () => identity === activeIdentity && generation === activeGeneration && inboxQuery === query &&
+            activeToken === client()?.accessToken?.() && !forbidden();
         const append = loadMoreRequested; loadMoreRequested = false;
         inFlight = true;
         let inboxReceived = false;
         try {
-            const intent=takePush(),sequence=pushSequence;
-            if(intent){historyView=false;blockedView=false;skip=0;etag=undefined;openInbox();focusedId=intent.id==='open'?null:intent.id;focusPending=!!focusedId;}
             const refreshFocus=!!intent||!!focusedId;
             if(focusedId){
                 try{
-                    const target=await request('notifications/'+focusedId+'/open');if(sequence!==pushSequence)return;
+                     const target=await request('notifications/'+focusedId+'/open');if(sequence!==pushSequence||!current())return;
                     if(target.notification?.id?.toLowerCase()!==focusedId)throw Error('Invalid Push target');
                      if (confirmedReads.has(readKey(target.notification))) target.notification.read = true;
                      if (intent) markOpened(target.notification);
@@ -1316,20 +1440,31 @@
                         if(destination&&(target.destination.startsWith('#/')||target.destination.startsWith('web/index.html#/')||target.destination.startsWith('https://')&&parsed.protocol==='https:')&&!parsed.username&&!parsed.password){focusedId=focusedRow=null;location.href=destination;return;}
                     }
                     focusedRow=target.notification;if(intent){historyView=!!focusedRow.dismissed;expanded.add(focusedId);}else if(!!focusedRow.dismissed!==historyView){focusedId=focusedRow=null;}
-                }catch(error){if(sequence!==pushSequence||identity!==activeIdentity||generation!==activeGeneration||paused)return;focusedRow=null;focusedId=null;focusPending=false;focusNotice=error.status===404?'This notification is no longer available for this account.':'Could not open that notification. Use Notifications to try again.';}
+                }catch(error){if(sequence!==pushSequence||!current()||paused)return;focusedRow=null;focusedId=null;focusPending=false;focusNotice=error.status===404?'This notification is no longer available for this account.':'Could not open that notification. Use Notifications to try again.';}
             }
+            const path = offset => {
+                const params = new URLSearchParams({ skip: offset, limit: 100 });
+                if (blockedView) params.set('blocked', 'true');
+                if (historyView) {
+                    params.set('history', 'true');
+                    if (historySearch) params.set('search', historySearch);
+                }
+                return 'notifications?' + params;
+            };
             let response;
             if (!append && skip > 0) {
                 // Revalidate every loaded page: do not retain admin/media rows
                 // from an earlier page after the user's permissions change.
                 const collected = [];
                 for (let offset = Math.max(0,skip-400); offset <= skip; offset += 100) {
-                    const page = await request('notifications?skip=' + offset + '&limit=100'+(blockedView?'&blocked=true':historyView?'&history=true':'')); collected.push(...page.notifications);
+                     const page = await request(path(offset));
+                     if (!current()) return;
+                     collected.push(...page.notifications);
                     response = { ...page, notifications: collected, etag: undefined };
                     if (!page.hasMore) { skip = offset; break; }
                 }
-            } else response = await request('notifications?skip=' + skip + '&limit=100'+(blockedView?'&blocked=true':historyView?'&history=true':''), 'GET', undefined, etag ? { 'If-None-Match': etag } : {});
-            if (identity !== activeIdentity || generation !== activeGeneration || forbidden()) return;
+             } else response = await request(path(skip), 'GET', undefined, etag ? { 'If-None-Match': etag } : {});
+             if (!current()) return;
             inboxReceived = true;
             const showState = inboxState !== 'ready' || !!inboxAccess;
             inboxState = 'ready'; inboxAccess = null;
@@ -1343,25 +1478,26 @@
                 if (newInvitation) window.dispatchEvent(new Event('account-hub-invite-notices-changed'));
              }else if(refreshFocus || showState)render();
             const count = await request('notifications/unread-count');
+            if (!current()) return;
             unreadCount = count.count; paintCount(unreadCount);
             delay = 30000;
             void connectLive();
         } catch {
-            if (append) skip = Math.max(0, skip - 100);
-            delay = Math.min(delay * 2, 300000);
-            if (!inboxReceived && !paused && generation === activeGeneration && identity === activeIdentity && !forbidden()) {
-                inboxState = 'error';
-                render();
+            if (current()) {
+                if (append && !inboxReceived) skip = Math.max(0, skip - 100);
+                delay = Math.min(delay * 2, 300000);
+                if (!inboxReceived && !paused) { inboxState = 'error'; render(); }
             }
         }
         finally {
             inFlight = false;
             if (moreObserver && moreSentinel && hasMore && !panel?.hidden && !settingsView) { moreObserver.disconnect(); moreObserver.observe(moreSentinel); }
             // Navigation can occur while a request is in flight; don't strand the new view.
-            if (generation !== activeGeneration && !paused) timer = setTimeout(poll, 0);
-            if(liveDirty&&generation===activeGeneration&&!paused){liveDirty=false;timer=setTimeout(poll,0);return;}
+            if ((generation !== activeGeneration || query !== inboxQuery || liveDirty) && !paused) {
+                liveDirty=false;timer=setTimeout(poll,0);
+            }
         }
-        if (!paused && generation === activeGeneration) timer = setTimeout(poll, delay);
+        if (!paused && current() && !timer) timer = setTimeout(poll, delay);
     }
     async function connectLive(){
         if(typeof window.WebSocket!=='function'||liveSocket||liveConnecting||liveTimer||paused||document.hidden||forbidden())return;

@@ -6,6 +6,7 @@
     const el = id => page.querySelector('#' + id);
     let current;
     let hubCurrent;
+    let seerrSaved, permissionsSaved;
     let busy = false;
     let active = true, epoch = 0;
     let nativeSession = ApiClient.accessToken?.() ?? null;
@@ -23,8 +24,20 @@
     const normalizedId = id => id.replaceAll('-', '').toLowerCase();
     // Jellyfin renders Guid values without hyphens, but System.Text.Json's Guid dictionary keys require D format.
     const policyId = id => normalizedId(id).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+    function setDeliveryEditable(editable) {
+        for (const control of el('dqHubSettings').querySelectorAll('input, button[type=submit]')) {
+            control.disabled = !editable;
+        }
+    }
+    setDeliveryEditable(false);
+    el('dqConnection').inert = true;
+    el('dqPolicy').inert = true;
     const clearEvidence = () => {
-        current = null; hubCurrent = null;
+        current = null; hubCurrent = null; seerrSaved = null; permissionsSaved = null;
+        for (const review of page.querySelectorAll('[data-settings-review]')) review.remove();
+        el('dqConnection').inert = true;
+        el('dqPolicy').inert = true;
+        el('dqHubSettings').inert = false;
         for (const id of ['dqUsers', 'dqCoverage', 'dqBacklog', 'dqJournal']) el(id).replaceChildren();
         el('dqJournalStatus').textContent = '';
         accountDraft = {}; el('dqResetUser').disabled = true; el('dqEnhanced').disabled = true;
@@ -39,6 +52,7 @@
         el('dqRemovalPauseStatus').textContent = '';
         el('dqRemoveSeerr').hidden = true;
         el('dqDeliverySettings').open = false;
+        setDeliveryEditable(false);
         page.querySelector('[data-active-requests]').hidden = true;
         page.querySelector('[data-workspace-summary]').replaceChildren();
     };
@@ -121,7 +135,7 @@
             if (journalRead === pending) journalRead = undefined;
         }
     }
-    async function refresh() {
+    async function refresh(savedForm) {
         if (busy || !active) return;
         const view = epoch;
         busy = true;
@@ -151,16 +165,24 @@
                 : value(seerr, 'keyConfigured') ? 'Using the connection saved here.'
                     : value(seerr, 'baseUrl') ? 'Enter the API key to restore the connection saved here.'
                     : 'Configure Seerr in Account Hub to share requester details, or save a separate connection here.';
-            el('dqUrl').value = value(seerr, 'baseUrl') || '';
-            el('dqKey').value = '';
-            el('dqKey').placeholder = value(seerr, 'keyConfigured') ? 'Leave blank to keep saved key' : '';
+            if (!seerrSaved || !el('dqConnection').inert && (savedForm === 'dqConnection' ||
+                el('dqUrl').value === seerrSaved.baseUrl && !el('dqKey').value)) {
+                seerrSaved = connectionSettings(seerr);
+                el('dqUrl').value = seerrSaved.baseUrl;
+                el('dqKey').value = '';
+                el('dqKey').placeholder = seerrSaved.keyConfigured ? 'Leave blank to keep saved key' : '';
+                el('dqConnection').inert = false;
+            }
             el('dqTestConnection').disabled = !!seerrTest || !(sharedUrl || value(seerr, 'keyConfigured'));
             el('dqRemoveSeerr').hidden = !value(seerr, 'baseUrl') && !value(seerr, 'keyConfigured');
-            el('dqAuthority').value = authorityNumber(value(policy, 'defaultAuthority'));
+            if (!permissionsSaved || !el('dqPolicy').inert && (savedForm === 'dqPolicy' ||
+                JSON.stringify(permissionDraft()) === JSON.stringify(permissionsSaved.fields))) {
+                permissionsSaved = permissionSettings(current);
+                applyPermissions(permissionsSaved.fields);
+                el('dqPolicy').inert = false;
+            }
             const selected = el('dqUsers').value;
             el('dqUsers').replaceChildren();
-            const overrides = value(policy, 'accounts');
-            accountDraft = Object.fromEntries(Object.entries(overrides).map(([id, authority]) => [policyId(id), authorityNumber(authority)]));
             for (const account of value(current, 'accounts')) {
                 const option = document.createElement('option'); option.value = policyId(value(account, 'id'));
                 option.textContent = value(account, 'username'); el('dqUsers').append(option);
@@ -245,17 +267,75 @@
         if (!active || view !== epoch) return;
         hubCurrent = settings.value?.ok ? settings.value.data : null;
         el('dqHubStatus').textContent = !hubCurrent ? 'Could not load delivery settings. Close and reopen this section to retry.' : '';
-        for (const id of ['dqHubEnabled', 'dqPublishAudit', 'dqHubFallback', 'dqDeviceBell']) el(id).disabled = !hubCurrent;
-        el('dqHubSettings').querySelector('button[type=submit]').disabled = !hubCurrent;
-        if (!hubCurrent) return;
-        el('dqHubEnabled').checked = hubCurrent.hubIntegrationEnabled;
-        el('dqPublishAudit').checked = hubCurrent.publishAudit;
-        el('dqDeviceBell').checked = hubCurrent.deviceBell;
-        el('dqHubFallback').value = hubCurrent.hubFallbackAfterMinutes;
+        if (hubCurrent) applyDelivery(hubCurrent);
+        setDeliveryEditable(!!hubCurrent);
+    }
+    const connectionSettings = seerr => ({ revision: value(seerr, 'revision'), baseUrl: value(seerr, 'baseUrl') || '', keyConfigured: !!value(seerr, 'keyConfigured') });
+    const permissionFields = (authority, overrides) => ({
+        defaultAuthority: authorityNumber(authority),
+        accounts: Object.entries(overrides).map(([id, authority]) => ({ id: policyId(id), authority: authorityNumber(authority) }))
+            .sort((a, b) => a.id.localeCompare(b.id))
+    });
+    const permissionDraft = () => permissionFields(Number(el('dqAuthority').value), accountDraft);
+    function permissionSettings(snapshot) {
+        const policy = value(snapshot, 'policy');
+        return { revision: value(policy, 'revision'), fields: permissionFields(value(policy, 'defaultAuthority'), value(policy, 'accounts')),
+            names: new Map(value(snapshot, 'accounts').map(account => [policyId(value(account, 'id')), value(account, 'username')])) };
+    }
+    function applyPermissions(fields) {
+        el('dqAuthority').value = fields.defaultAuthority;
+        accountDraft = Object.fromEntries(fields.accounts.map(({ id, authority }) => [id, authority]));
+        selectPermissionAccount();
+    }
+    const deliveryDraft = () => ({ hubIntegrationEnabled: el('dqHubEnabled').checked,
+        publishAudit: el('dqPublishAudit').checked, deviceBell: el('dqDeviceBell').checked,
+        hubFallbackAfterMinutes: Number(el('dqHubFallback').value) });
+    function applyDelivery(settings) {
+        el('dqHubEnabled').checked = settings.hubIntegrationEnabled;
+        el('dqPublishAudit').checked = settings.publishAudit;
+        el('dqDeviceBell').checked = settings.deviceBell;
+        el('dqHubFallback').value = settings.hubFallbackAfterMinutes;
+    }
+    const refreshAfterFailure = err => value(err?.responseJSON, 'code') === 'RevisionChanged' ||
+        value(err?.responseJSON?.error, 'code') === 'revision_changed' || !err?.status || err.status === 408 || err.status >= 500;
+    async function reviewSettings(form, status, load, compare, apply, focus) {
+        const view = epoch;
+        const review = make('section'), heading = make('h4', 'Loading saved settings…');
+        review.dataset.settingsReview = 'true'; heading.tabIndex = -1;
+        review.append(heading); form.after(review); form.inert = true; heading.focus();
+        const action = (label, run) => {
+            const control = make('button', label);
+            control.type = 'button'; control.className = 'emby-button raised'; control.onclick = run;
+            review.append(control); return control;
+        };
+        status.textContent = '';
+        let saved;
+        try { saved = await load(); }
+        catch (err) {
+            if (!active || view !== epoch || err?.name === 'AbortError') return;
+            heading.textContent = 'Could not load saved settings';
+            action('Retry loading settings', () => {
+                review.remove(); void reviewSettings(form, status, load, compare, apply, focus);
+            }).focus();
+            return;
+        }
+        if (!active || view !== epoch) return;
+        heading.textContent = 'Review saved settings';
+        const rows = make('div'); table(rows, ['Setting', 'Saved', 'Your draft'], compare(saved)); review.append(rows);
+        const choose = keep => {
+            if (!active || view !== epoch || !review.isConnected) return;
+            apply(saved, keep);
+            review.remove(); form.inert = false;
+            status.textContent = keep ? 'Draft kept. Review it before saving again.' : 'Saved settings loaded.';
+            focus.focus();
+        };
+        action('Use saved settings', () => choose(false));
+        action('Keep my changes', () => choose(true));
+        heading.focus();
     }
     el('dqDeliverySettings').addEventListener('toggle', () => {
         if (!active || !el('dqDeliverySettings').open || hubCurrent || deliveryLoad) return;
-        el('dqHubSettings').querySelector('button[type=submit]').disabled = true;
+        el('dqHubStatus').textContent = 'Loading delivery settings…';
         const pending = refreshHub(epoch);
         deliveryLoad = pending;
         void pending.finally(() => { if (deliveryLoad === pending) deliveryLoad = undefined; });
@@ -377,7 +457,8 @@
         const button = el('dqRemovalPause'), policy = value(current, 'policy'), view = epoch;
         if (!policy || busy || button.disabled) return;
         const paused = !value(policy, 'suspended'), message = el('dqRemovalPauseStatus');
-        if (!paused && !await window.DeletionRequestsUI?.confirm('Resume automatic removal? The scheduled task can attempt eligible requests after fresh safety checks.')) return;
+        if (!paused && !await window.DeletionRequestsUI?.confirm('Resume automatic removal? The scheduled task can attempt eligible requests after fresh safety checks.',
+            { confirmLabel: 'Resume removal', destructive: true })) return;
         if (!active || view !== epoch || button.disabled) return;
         button.disabled = true;
         message.textContent = paused ? 'Pausing…' : 'Resuming…';
@@ -393,20 +474,36 @@
     el('dqJournalDisclosure').addEventListener('toggle', refreshJournal);
     el('dqRefreshJournal').addEventListener('click', refreshJournal);
     el('dqHubSettings').addEventListener('submit', async e => {
-        e.preventDefault(); const submit = e.currentTarget.querySelector('button[type=submit]');
-        if (!hubCurrent || submit.disabled) return;
+        e.preventDefault(); const form = e.currentTarget, submit = form.querySelector('button[type=submit]');
+        if (!hubCurrent || submit.disabled || form.inert) return;
+        const view = epoch, before = hubCurrent, status = el('dqHubStatus');
         submit.disabled = true;
         try {
             await request('admin/account-hub/v1/settings', 'PUT', { revision: hubCurrent.revision, commandId: commandId(),
-                hubIntegrationEnabled: el('dqHubEnabled').checked,
-                publishAudit: el('dqPublishAudit').checked, deviceBell: el('dqDeviceBell').checked,
-                hubFallbackAfterMinutes: Number(el('dqHubFallback').value) });
-            await refreshHub(epoch);
-            if (hubCurrent) el('dqHubStatus').textContent = 'Delivery settings saved.';
+                 ...deliveryDraft() });
+            await refreshHub(view);
+            if (active && view === epoch && hubCurrent) status.textContent = 'Delivery settings saved.';
         } catch (err) {
-            if (active && err?.name !== 'AbortError') {
-                hubCurrent = null;
-                el('dqHubStatus').textContent = 'Could not confirm the save. Close and reopen this section before retrying.';
+            if (!active || view !== epoch || err?.name === 'AbortError') return;
+            if (!refreshAfterFailure(err)) { status.textContent = failure(err); return; }
+            const draft = deliveryDraft();
+            const fields = [
+                ['hubIntegrationEnabled', 'Send request notices'], ['publishAudit', 'Publish audit summaries'],
+                ['deviceBell', 'Show local bell'], ['hubFallbackAfterMinutes', 'Fallback wait (minutes)']
+            ];
+            const show = value => typeof value === 'boolean' ? (value ? 'On' : 'Off') : value;
+            await reviewSettings(form, status, async () => {
+                const result = await request('admin/account-hub/v1/settings');
+                if (!result?.ok) throw Error('Delivery settings unavailable');
+                return result.data;
+            }, latest => fields.map(([key, label]) => [label, show(latest[key]), show(draft[key])]),
+            (latest, keep) => {
+                hubCurrent = latest;
+                applyDelivery(Object.fromEntries(fields.map(([key]) => [key, keep && draft[key] !== before[key] ? draft[key] : latest[key]])));
+            }, el('dqHubEnabled'));
+        } finally {
+            if (active && view === epoch) {
+                submit.disabled = !hubCurrent;
             }
         }
     });
@@ -487,9 +584,10 @@
         else { el('dqJournalDisclosure').open = false; el('dqJournal').replaceChildren(); }
     });
     el('dqRemoveSeerr').addEventListener('click', async () => {
-        const button = el('dqRemoveSeerr'), view = epoch, revision = value(value(current, 'seerr'), 'revision');
+        const button = el('dqRemoveSeerr'), view = epoch, revision = seerrSaved?.revision;
         if (busy || button.disabled || button.hidden || revision === undefined) return;
-        if (!await window.DeletionRequestsUI?.confirm('Remove the separate Seerr connection and its saved key? Requester details will use Account Hub if available. Checking historical Seerr attempts may require restoring the original connection.')) return;
+        if (!await window.DeletionRequestsUI?.confirm('Remove the separate Seerr connection and its saved key? Requester details will use Account Hub if available. Checking historical Seerr attempts may require restoring the original connection.',
+            { confirmLabel: 'Remove connection', destructive: true })) return;
         if (!active || view !== epoch || button.disabled) return;
         button.disabled = true;
         const status = el('dqConnectionResult');
@@ -497,7 +595,7 @@
         try {
             el('dqKey').value = '';
             await request('admin/seerr', 'DELETE', { commandId: commandId(), revision });
-            await refresh();
+            await refresh('dqConnection');
             if (active && view === epoch) status.textContent = 'Separate connection removed.';
         } catch (err) {
             if (active && view === epoch && err?.name !== 'AbortError')
@@ -505,34 +603,79 @@
         } finally { button.disabled = false; }
     });
     el('dqConnection').addEventListener('submit', async e => {
-        e.preventDefault(); if (!current || busy) return;
-        const save = e.currentTarget.querySelector('button[type=submit]');
+        e.preventDefault(); const form = e.currentTarget;
+        if (!seerrSaved || busy || form.inert) return;
+        const save = form.querySelector('button[type=submit]');
         if (save.disabled) return;
         save.disabled = true;
         const view = epoch, status = el('dqConnectionResult');
         status.textContent = 'Testing before saving…';
         try {
-            const payload = { commandId: commandId(), revision: value(value(current, 'seerr'), 'revision'), baseUrl: el('dqUrl').value || null, apiKey: el('dqKey').value || null };
+            const payload = { commandId: commandId(), revision: seerrSaved.revision, baseUrl: el('dqUrl').value || null, apiKey: el('dqKey').value || null };
             const pending = request('admin/seerr', 'PATCH', payload); el('dqKey').value = ''; payload.apiKey = null;
             await pending;
-            await refresh();
+            await refresh('dqConnection');
             if (active && view === epoch) status.textContent = 'Connection saved.';
         } catch (err) {
             if (!active || view !== epoch || err?.name === 'AbortError') return;
-            status.textContent = failure(err, 'Could not confirm the save. Reload the page before retrying.');
-        } finally { save.disabled = false; }
+            if (!refreshAfterFailure(err)) {
+                status.textContent = failure(err);
+                (value(err?.responseJSON, 'code') === 'SeerrNewEndpointNeedsKey' ? el('dqKey') : el('dqUrl')).focus();
+                return;
+            }
+            const draft = el('dqUrl').value;
+            const keepsUrl = draft !== seerrSaved.baseUrl;
+            el('dqKey').value = '';
+            await reviewSettings(form, status, async () => connectionSettings(value(await readAvailableSettings(), 'seerr')),
+                latest => [['Seerr URL', latest.baseUrl || 'Not set', draft || 'Not set'],
+                    ['API key', latest.keyConfigured ? 'Configured' : 'Not set', 'Re-enter to change']],
+                (latest, keep) => {
+                    seerrSaved = latest;
+                    el('dqUrl').value = keep && keepsUrl ? draft : latest.baseUrl;
+                    el('dqKey').placeholder = latest.keyConfigured ? 'Leave blank to keep saved key' : '';
+                }, el('dqUrl'));
+        } finally { if (active && view === epoch) save.disabled = false; }
     });
+    async function readAvailableSettings() {
+        const saved = await request('admin/status?includeDiagnostics=false&includeRequests=false');
+        if (!value(saved, 'storageAvailable')) throw Error('Request storage unavailable');
+        return saved;
+    }
+    const permissionStatus = make('p');
+    permissionStatus.setAttribute('role', 'status');
+    el('dqPolicy').append(permissionStatus);
     el('dqPolicy').addEventListener('submit', async e => {
-        e.preventDefault(); if (!current || busy) return;
-        const old = value(current, 'policy');
-        const accounts = { ...accountDraft };
+        e.preventDefault();
+        const form = e.currentTarget, save = form.querySelector('button[type=submit]');
+        if (!permissionsSaved || busy || form.inert || save.disabled) return;
+        save.disabled = true;
+        const old = permissionsSaved, view = epoch;
         try {
             await request('admin/manual-permissions', 'PATCH', {
-                commandId: commandId(), revision: value(old, 'revision'),
-                defaultAuthority: Number(el('dqAuthority').value), accounts
+                 commandId: commandId(), revision: old.revision,
+                 defaultAuthority: Number(el('dqAuthority').value), accounts: { ...accountDraft }
             });
-            await refresh();
-        } catch (err) { error(err); }
+            await refresh('dqPolicy');
+            if (active && view === epoch) permissionStatus.textContent = 'Request permissions saved.';
+        } catch (err) {
+            if (!active || view !== epoch || err?.name === 'AbortError') return;
+            if (!refreshAfterFailure(err)) { permissionStatus.textContent = failure(err); el('dqAuthority').focus(); return; }
+            const draft = permissionDraft();
+            const authority = number => ({
+                0: 'Cannot request', 1: 'Own requests', 2: 'Any accessible item'
+            })[number] ?? 'Inherit';
+            await reviewSettings(form, permissionStatus, async () => permissionSettings(await readAvailableSettings()), latest => {
+                const saved = new Map(latest.fields.accounts.map(row => [row.id, row.authority]));
+                const edited = new Map(draft.accounts.map(row => [row.id, row.authority]));
+                const changes = [...new Set([...saved.keys(), ...edited.keys()])].filter(id => saved.get(id) !== edited.get(id));
+                return [['Default permission', authority(latest.fields.defaultAuthority), authority(draft.defaultAuthority)],
+                    ...changes.map(id => [latest.names.get(id) ?? old.names.get(id) ?? id, authority(saved.get(id)), authority(edited.get(id))])];
+            }, (latest, keep) => {
+                permissionsSaved = latest;
+                const merged = window.DeletionRequestsUI.mergeDraft(old.fields, draft, latest.fields, { accounts: 'User overrides' });
+                applyPermissions(keep ? merged.result : latest.fields);
+            }, el('dqAuthority'));
+        } finally { if (active && view === epoch) save.disabled = false; }
     });
     refresh();
     if (requestsVisible()) loadRequests(requestOffset);

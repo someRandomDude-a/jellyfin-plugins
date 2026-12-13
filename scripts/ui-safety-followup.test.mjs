@@ -7,6 +7,11 @@ const require = createRequire(new URL('../plugins/private-syncplay/package.json'
 const { JSDOM } = require('jsdom');
 const source = path => readFile(new URL('../' + path, import.meta.url), 'utf8');
 const hub = 'plugins/account-hub/src/AccountHub/Web/';
+async function mountInviteScript(w) {
+    const moduleUrl = new URL('../' + hub + 'invite-live.mjs', import.meta.url).href;
+    w.eval((await source(hub + 'invite-admin.js')).replace(
+        "new URL('invite-assets/invite-live.mjs', personalBase).href", JSON.stringify(moduleUrl)));
+}
 const sync = 'plugins/private-syncplay/src/Jellyfin.Plugin.PrivateSyncPlay/Web/';
 const dq = 'plugins/deletion-queue/src/Jellyfin.Plugin.DeletionQueue/Web/';
 const turn = async () => { await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r)); };
@@ -151,17 +156,17 @@ test('reset UI trusts the server session verdict, not a browser flag, and has no
 });
 test('invite defaults preselect the template and save only explicit delegated creator permissions',async t=>{
     const w=environment(t),calls=[],group='11111111-1111-1111-1111-111111111111',user='22222222-2222-2222-2222-222222222222';
-    w.eval(await source(hub+'invite-admin.js'));
-    await w.AccountHubInvites.mount(w.document.querySelector('main'),{view:'defaults',discordAvailable:true,read:async path=>path==='invite-defaults'?{defaultGroupId:group,discordCreationEnabled:false,allowedCreators:[user],discordExpiryMinutes:60,dailyLimit:5}:path.startsWith('users?')?{items:[{id:user,username:'Linked user'}],total:1}:path.startsWith('group-policy/')?{items:[{id:group,name:'Standard access'}],total:1}:{items:[]},write:async(path,body)=>{calls.push({path,body});}});
+    await mountInviteScript(w);
+    await w.AccountHubInvites.mount(w.document.querySelector('main'),{view:'defaults',policy:{configured:false},discordAvailable:true,read:async path=>path==='invite-defaults'?{defaultGroupId:group,discordCreationEnabled:false,allowedCreators:[user],discordExpiryMinutes:60,dailyLimit:5}:path.startsWith('users?')?{items:[{id:user,username:'Linked user'}],total:1}:path.startsWith('group-policy/')?{items:[{id:group,name:'Standard access'}],total:1}:{items:[]},write:async(path,body)=>{calls.push({path,body});}});
     const selects=w.document.querySelectorAll('select');assert.equal(selects[0].value,group);
     await click(w,'Save invitation defaults');assert.equal(calls[0].path,'invite-defaults');assert.equal(calls[0].body.settings.defaultGroupId,group);assert.equal(calls[0].body.settings.discordCreationEnabled,false);assert.deepEqual([...calls[0].body.settings.allowedCreators],[user]);
 });
 for (const state of ['active', 'pending_approval']) test('removing an ' + state + ' invitation sends one destructive command and detached controls cannot resend', async t => {
     const w = environment(t), calls = [], pending = deferred();
     const item = { id: 'owned-invite', status: state, completedUses: 0, reservedUses: 1, maxUses: 2, note: 'Synthetic invitation', createdBy: 'native-creator', createdAt: Date.now(), expiresAt: Date.now() + 3600000 };
-    w.eval(await source(hub + 'invite-admin.js'));
+    await mountInviteScript(w);
     await w.AccountHubInvites.mount(w.document.querySelector('main'), {
-        view: 'dashboard',
+        view: 'dashboard', policy: { configured: false },
         read: async path => path === 'invite-defaults' ? {} : path.startsWith('invites?scope=' + (state === 'active' ? 'current' : 'pending'))
             ? { items: [item], total: 1, skip: 0 } : { items: [], total: 0 },
         write: async (path, body, risk) => { calls.push({ path, body, risk }); await pending.promise; return {}; }
@@ -173,9 +178,9 @@ for (const state of ['active', 'pending_approval']) test('removing an ' + state 
 });
 test('disabled invitations expose removal without a pause/play dispatch path', async t => {
     const w = environment(t), calls = [], pending = deferred(); let state = 'revoked';
-    w.eval(await source(hub + 'invite-admin.js'));
+    await mountInviteScript(w);
     await w.AccountHubInvites.mount(w.document.querySelector('main'), {
-        view: 'dashboard',
+        view: 'dashboard', policy: { configured: false },
         read: async path => path === 'invite-defaults' ? {} : path.startsWith('invites?scope=closed') && state === 'revoked'
             ? { items: [{ id: 'disabled-invite', status: state, maxUses: 1, reservedUses: 0, completedUses: 0, createdAt: Date.now(), expiresAt: Date.now() + 3600000 }], total: 1, skip: 0 } : { items: [], total: 0 },
         write: async (path, body, risk) => { calls.push({ path, body, risk }); await pending.promise; state = 'archived'; return { result: { status: 'archived' } }; }
@@ -227,18 +232,16 @@ test('bulk account access previews only selected fields and invalidates the prev
 });
 test('template paging preserves off-page defaults and explicit native-default choices', async t => {
     const w = environment(t), saved = '11111111-1111-1111-1111-111111111111', other = '22222222-2222-2222-2222-222222222222';
-    w.eval(await source(hub + 'invite-admin.js'));
-    for (const view of ['dashboard', 'defaults']) {
-        const panel = await w.AccountHubInvites.mount(w.document.querySelector('main'), { view, read: async path => path === 'invite-defaults' ? { defaultGroupId: saved } : path.startsWith('users?') ? { items: [], total: 0 } : path.startsWith('group-policy/') ? { items: [{ id: other, name: 'Other template' }], total: 101 } : { items: [] } });
-        const template = w.document.querySelector('select');
-        assert.equal(template.value, saved);
-        await click(w, 'Next templates');
-        assert.equal(template.value, saved);
-        template.value = '';
-        await click(w, 'Previous templates');
-        assert.equal(template.value, '');
-        panel.dispose();
-    }
+    await mountInviteScript(w);
+    const panel = await w.AccountHubInvites.mount(w.document.querySelector('main'), { view: 'defaults', policy: { configured: false }, read: async path => path === 'invite-defaults' ? { defaultGroupId: saved } : path.startsWith('users?') ? { items: [], total: 0 } : path.startsWith('group-policy/') ? { items: [{ id: other, name: 'Other template' }], total: 101 } : { items: [] } });
+    const template = w.document.querySelector('select');
+    assert.equal(template.value, saved);
+    await click(w, 'Next templates');
+    assert.equal(template.value, saved);
+    template.value = '';
+    await click(w, 'Previous templates');
+    assert.equal(template.value, '');
+    panel.dispose();
 });
 test('Unconfigured Seerr greys dependent actions but retains local jobs and explains remediation', async t => {
     const calls = [];
@@ -294,10 +297,9 @@ test('Group subviews reject late lists and permission controls have accessible l
 });
 test('Invite dashboard pages current results and exposes reservation reconciliation', async t => {
     const w = environment(t), calls = [];
-    w.eval(await source(hub + 'invite-admin.js'));
-    const panel = await w.AccountHubInvites.mount(w.document.querySelector('main'), { view: 'dashboard', read: async path => {
+    await mountInviteScript(w);
+    const panel = await w.AccountHubInvites.mount(w.document.querySelector('main'), { view: 'dashboard', policy: { configured: true, settings: { profiles: [] } }, read: async path => {
         calls.push(path);
-        if (path === 'invitation-policy') return { configured: true, settings: { profiles: [] } };
         if (path === 'invites?scope=current&skip=0&limit=25') return { items: Array.from({ length: 25 }, (_, id) => ({ id: String(id), status: 'active', expiresAt: Date.now() + 3600000 })), skip: 0, total: 26 };
         if (path === 'invites?scope=current&skip=25&limit=25') return { items: [{ id: 'last', status: 'active', expiresAt: Date.now() + 3600000 }], skip: 25, total: 26 };
         return { reservations: [{ id: 'reservation', userId: 'native', username: 'User', state: 'ready_to_enable' }] };
@@ -306,15 +308,16 @@ test('Invite dashboard pages current results and exposes reservation reconciliat
     assert(find(w, 'Next invitations').disabled); assert(!find(w, 'Previous invitations').disabled);
     await click(w, 'Details'); await click(w, 'Reconcile reservation (record verified completion; never create or enable)');
     assert(calls.some(c => c.path === 'invite-reservations/reservation/reconcile' && c.risk === 'Configuration'));
-    assert(find(w, 'Request invitation'));
+    assert.equal(w.document.querySelector('a[href$="/invitations"]')?.textContent, 'My invitations');
+    assert(!find(w, 'Request invitation'));
     assert(!calls.some(path => path === 'invite-defaults' || typeof path === 'string' && path.startsWith('users?')));
     panel.dispose(); assert.equal(w.document.querySelector('main').children.length, 0);
 });
 test('Invite disposal erases retained one-time link and ignores late issuance', async t => {
     const w = environment(t), pending = deferred(), signal = new w.AbortController();
-    w.eval(await source(hub + 'invite-admin.js'));
+    await mountInviteScript(w);
     let count = 0;
-    await w.AccountHubInvites.mount(w.document.querySelector('main'), { view: 'dashboard', signal: signal.signal,
+    await w.AccountHubInvites.mount(w.document.querySelector('main'), { view: 'dashboard', policy: { configured: false }, signal: signal.signal,
         read: async path => path.startsWith('invites?scope=current') ? { items: [{ id: 'one', status: 'active' }], skip: 0, total: 1 } : { items: [], total: 0 },
         write: async () => ++count === 1 ? { oneTimeLink: '/invite#first' } : pending.promise });
     await click(w, 'Rotate link');
@@ -342,4 +345,62 @@ nativeTest('deletion-queue: Deletion Queue admin rejects late navigation respons
     page.dispatchEvent(new w.Event('viewhide')); assert.equal(key.value, '');
     pending.resolve({ storageAvailable: true, seerr: { baseUrl: 'https://stale.example.test' } }); await turn();
     assert.equal(w.document.getElementById('dqUrl').value, ''); assert.equal(page.getAttribute('aria-busy'), 'false');
+});
+nativeTest('deletion-queue: a stale Seerr save reloads the saved URL, keeps the draft and does not resend the key', async t => {
+    const w = environment(t, await source(dq + 'admin.html')), calls = [];
+    let revision = 1;
+    w.DeletionRequestsUI = { commandId: () => 'fixture-command' };
+    w.ApiClient = { getUrl: path => path, ajax: async call => {
+        calls.push(call.type);
+        if (call.type === 'PATCH') {
+            revision = 2;
+            throw { status: 409, responseJSON: { code: 'RevisionChanged' } };
+        }
+        return { storageAvailable: true, policy: { defaultAuthority: 1, accounts: {} }, accounts: [],
+            seerr: { revision, baseUrl: `https://saved-${revision}.example.test`, keyConfigured: true } };
+    } };
+    w.eval(await source(dq + 'admin.js')); await turn();
+    const form = w.document.getElementById('dqConnection'), url = w.document.getElementById('dqUrl');
+    const key = w.document.getElementById('dqKey');
+    url.value = 'https://draft.example.test'; key.value = 'disposable-draft';
+    const submit = () => form.dispatchEvent(new w.Event('submit', { cancelable: true }));
+    submit(); await turn();
+    const review = w.document.querySelector('[data-settings-review]');
+    assert.match(review.textContent, /saved-2\.example\.test/);
+    assert.equal(url.value, 'https://draft.example.test');
+    assert.equal(key.value, '');
+    submit(); await turn();
+    assert.deepEqual(calls, ['GET', 'PATCH', 'GET']);
+    [...review.querySelectorAll('button')].find(button => button.textContent === 'Keep my changes').click();
+    assert.equal(url.value, 'https://draft.example.test');
+    assert.equal(key.value, '');
+    assert.deepEqual(calls, ['GET', 'PATCH', 'GET']);
+});
+nativeTest('deletion-queue: settings cannot be edited before their saved revisions load', async t => {
+    const w = environment(t, await source(dq + 'admin.html')), delivery = deferred(), status = deferred();
+    w.ApiClient = { getUrl: path => path, ajax: call => call.url.endsWith('/settings') ? delivery.promise : status.promise };
+    w.eval(await source(dq + 'admin.js'));
+    const d = w.document;
+    const details = d.getElementById('dqDeliverySettings'), wait = d.getElementById('dqHubFallback');
+    const submit = d.querySelector('#dqHubSettings button[type=submit]');
+    const connection = d.getElementById('dqConnection'), permissions = d.getElementById('dqPolicy');
+    assert(connection.inert);
+    assert(permissions.inert);
+    details.open = true;
+    details.dispatchEvent(new w.Event('toggle'));
+    assert(wait.disabled);
+    assert(submit.disabled);
+    status.resolve({ storageAvailable: true, policy: { revision: 7, defaultAuthority: 1, accounts: {} },
+        accounts: [], seerr: { revision: 5, baseUrl: 'https://saved-seerr.invalid' } });
+    delivery.resolve({ ok: true, data: {
+        revision: 'saved-revision', hubIntegrationEnabled: true, publishAudit: false, deviceBell: true, hubFallbackAfterMinutes: 45
+    } });
+    await turn();
+    assert.equal(wait.value, '45');
+    assert(!wait.disabled);
+    assert(!submit.disabled);
+    assert.equal(d.getElementById('dqUrl').value, 'https://saved-seerr.invalid');
+    assert.equal(d.getElementById('dqAuthority').value, '1');
+    assert(!connection.inert);
+    assert(!permissions.inert);
 });

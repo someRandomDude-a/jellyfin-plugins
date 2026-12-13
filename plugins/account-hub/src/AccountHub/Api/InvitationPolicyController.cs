@@ -15,8 +15,8 @@ public sealed class InvitationPolicyController(InvitationPolicyService policy, I
     {
         var caller = await host.RequireAdministratorAsync(HttpContext, ct);
         var owner = await owners.ReadAsync(ct);
-        var settings = await policy.ReadAsync(ct);
-        return new { ownerId = owner, isOwner = owner == caller.UserId, settings = settings ?? new InvitationPolicy(), configured = settings is not null,
+        var (settings, revision) = await policy.ReadSnapshotAsync(ct);
+        return new { ownerId = owner, isOwner = owner == caller.UserId, revision, settings = settings ?? new InvitationPolicy(), configured = settings is not null,
             seerrPermissionCatalog = Jellyfin.Plugin.UserManager.Services.SeerrPermissions.Catalog.Where(p => p.Value != Jellyfin.Plugin.UserManager.Services.SeerrPermissions.Admin).ToArray() };
     });
 

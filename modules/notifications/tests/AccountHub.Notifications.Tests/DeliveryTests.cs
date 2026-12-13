@@ -32,7 +32,7 @@ public sealed class DeliveryTests
         var f=new Fixture();f.Store.SaveSettings(new(0,[Channel]));await f.Publish(f.Event(true));
         var claim=f.Store.Claim()!;f.Store.Complete(claim,new(false,true));
         using(var db=new Microsoft.Data.Sqlite.SqliteConnection("Data Source="+f.Options.DatabasePath)){
-            db.Open();using var cmd=db.CreateCommand();cmd.CommandText="ALTER TABLE nh_push_jobs DROP COLUMN error; ALTER TABLE nh_push_jobs DROP COLUMN state; UPDATE nh_schema SET version=1";cmd.ExecuteNonQuery();
+            db.Open();using var cmd=db.CreateCommand();cmd.CommandText="ALTER TABLE nh_push_jobs DROP COLUMN error; ALTER TABLE nh_push_jobs DROP COLUMN state; DROP TABLE nh_viewed_expiry; UPDATE nh_schema SET version=1";cmd.ExecuteNonQuery();
         }
         f.Clock.Now=f.Clock.Now.AddDays(1);
         var reopened=new NotificationStore(f.Options,f.Protection,f.Clock);

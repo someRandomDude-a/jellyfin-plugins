@@ -37,7 +37,9 @@ test('selected handler evidence live-previews edited graphs without focus loss a
 test('adding a handler node invalidates preview safely and Escape cancels source selection without draft effects',async t=>{
     const data=fixture();data.templates.push({kind:'Boolean',inputs:{},outputs:{out:'Boolean'}});
     const {w,calls}=await setup(t,c=>c.method==='GET'?data:c.path.endsWith('/preview')?{report:{trace:[{nodeId:'start',outputs:{out:{kind:'Boolean',boolean:true}}}]},yaml:'preview'}:undefined);
-    button(w,'Test / Preview').click();await turn();const card=w.document.querySelector('[data-node-id=start]');card.dispatchEvent(new w.MouseEvent('pointerdown',{button:0,bubbles:true,cancelable:true,clientX:50,clientY:50}));card.dispatchEvent(new w.MouseEvent('pointerup',{bubbles:true,clientX:50,clientY:50}));card.click();assert(w.document.querySelector('.dq-signal-inspector'));button(w,'Add…').click();button(w,'Fixed switch').click();
+    button(w,'Test / Preview').click();await turn();const card=w.document.querySelector('[data-node-id=start]');card.dispatchEvent(new w.MouseEvent('pointerdown',{button:0,bubbles:true,cancelable:true,clientX:50,clientY:50}));card.dispatchEvent(new w.MouseEvent('pointerup',{bubbles:true,clientX:50,clientY:50}));card.click();assert(w.document.querySelector('.dq-signal-inspector'));button(w,'Fixed switch').click();
+    assert.equal(w.document.querySelectorAll('[data-node-id]').length,2);
+    w.document.querySelector('.dq-workflow-viewport').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     assert.equal(w.document.querySelectorAll('[data-node-id]').length,3);assert.equal(w.document.querySelectorAll('.dq-wire-hit').length,1);
     const output=w.document.querySelector('[data-node-id=start] [data-output]');output.click();assert(w.document.querySelector('[data-output][aria-pressed=true]'));
     w.document.querySelector('.dq-workflow-viewport').dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));assert(!w.document.querySelector('[data-output][aria-pressed=true]'));
@@ -117,7 +119,7 @@ test('handler history is shortcut-only, supports native modifier variants and ne
     w.document.activeElement.dispatchEvent(new w.KeyboardEvent('keydown',{key:'z',metaKey:true,bubbles:true,cancelable:true}));assert.equal([...w.document.querySelectorAll('input')].find(e=>e.previousElementSibling?.textContent==='Handler name').value,'Default');root.dispatchEvent(new w.KeyboardEvent('keydown',{key:'y',ctrlKey:true,bubbles:true,cancelable:true}));assert.equal([...w.document.querySelectorAll('input')].find(e=>e.previousElementSibling?.textContent==='Handler name').value,'Keyboard draft');assert.equal(calls.length,1);
 });
 test('canvas handler gates preserve historical graph data when saving',async t=>{
-    const data=fixture();data.templates.push({kind:'And',inputs:{in:'Boolean'},outputs:{out:'Boolean'}});data.configuration.handlers[0].graph.nodes.push({id:'gate',kind:'And',name:'Historical custom gate',x:900,y:40});
+    const data=fixture();data.templates.push({kind:'And',inputs:{in:'Boolean'},outputs:{out:'Boolean'}});data.configuration.handlers[0].enabled=false;data.configuration.handlers[0].graph.nodes.push({id:'gate',kind:'And',name:'Historical custom gate',x:900,y:40});
     const {w,calls}=await setup(t,c=>c.method==='GET'?data:c.method==='PUT'?{configuration:c.body.configuration}:undefined);
     button(w,'Save handlers and entry points').click();await turn();assert.equal(calls.find(c=>c.method==='PUT').body.configuration.handlers[0].graph.nodes.find(n=>n.id==='gate').name,'Historical custom gate');
 });
@@ -136,7 +138,7 @@ test('preview identity retains shared and repeated graph references without flat
     assert.deepEqual(planned.nodes,nodes);
 });
 test('handler canvas draft history retains branches and unsupported nodes',async t=>{
-    const data=fixture();data.templates.push({kind:'And',inputs:{in:'Boolean'},outputs:{out:'Boolean'}},{kind:'Or',inputs:{in:'Boolean'},outputs:{out:'Boolean'}});data.configuration.handlers[0].graph.nodes.push({id:'gate',kind:'And',name:'All',x:40,y:400},{id:'unsupported',kind:'Unsupported',unsupportedPayload:'retained'});data.configuration.handlers[0].graph.wires.push({from:'start',output:'out',to:'gate',input:'in'},{from:'gate',output:'out',to:'wait',input:'in'});
+    const data=fixture();data.templates.push({kind:'And',inputs:{in:'Boolean'},outputs:{out:'Boolean'}},{kind:'Or',inputs:{in:'Boolean'},outputs:{out:'Boolean'}});data.configuration.handlers[0].enabled=false;data.configuration.handlers[0].graph.nodes.push({id:'gate',kind:'And',name:'All',x:40,y:400},{id:'unsupported',kind:'Unsupported',unsupportedPayload:'retained'});data.configuration.handlers[0].graph.wires.push({from:'start',output:'out',to:'gate',input:'in'},{from:'gate',output:'out',to:'wait',input:'in'});
     const {w,calls}=await setup(t,c=>c.method==='GET'?data:c.method==='PUT'?{configuration:c.body.configuration}:undefined);
     const title=[...w.document.querySelectorAll('input')].find(e=>e.previousElementSibling?.textContent==='Handler name');
     title.value='Changed'; title.dispatchEvent(new w.Event('input'));await turn();historyKey(w,'undo');await turn();
@@ -150,6 +152,9 @@ test('handler history cannot replay preview/save commands or restore a previous 
 });
 async function setup(t, respond) {
     const dom = new JSDOM('<main id="deletionQueueAdmin"><div><div data-workflow-settings></div></div><div data-manual-workspace></div></main>', { url: 'https://native.test/web/', runScripts: 'outside-only' });
+    // Scripted events do not start a native pointer; the fixture dispatches moves to their intended targets.
+    dom.window.Element.prototype.setPointerCapture = () => {};
+    dom.window.Element.prototype.releasePointerCapture = () => {};
     t.after(() => dom.window.close()); const w = dom.window, calls = []; let token = 'session-a'; w.confirm = () => true;
     w.DeletionRequestsUI = { confirm: async () => w.confirm(), notify: () => {} };
     w.ApiClient = { accessToken: () => token, getUrl: path => path, ajax: async options => {
@@ -239,6 +244,11 @@ test('handler contribution priorities remain draft-only until a confirmed revisi
     const input = name => [...w.document.querySelectorAll('input')].find(e => e.previousElementSibling?.textContent === name);
     assert.equal(input('Manual request priority').value, '100');
     assert.equal(input('Automatic rule priority').value, '0');
+    input('Automatic rule priority').value = '100';
+    input('Automatic rule priority').dispatchEvent(new w.Event('input'));
+    button(w, 'Save handlers and entry points').click(); await turn();
+    assert.equal(w.document.activeElement, input('Automatic rule priority'));
+    assert(!calls.some(c => c.method === 'PUT'));
     for (const [name, value] of [['Manual request priority', '50'], ['Automatic rule priority', '200']]) {
         input(name).value = value; input(name).dispatchEvent(new w.Event('input'));
     }
@@ -258,7 +268,7 @@ test('inline block titles are draft-only, cancel safely and participate in undo/
     button(w,'Save handlers and entry points').click();await turn();assert.equal(calls.find(c=>c.method==='PUT').body.configuration.handlers[0].graph.nodes[0].name,'<b>Reviewed entry</b>');
 });
 test('rewiring a handler destination undoes the entire connection change in one step',async t=>{
-    const data=fixture();data.configuration.handlers[0].graph.nodes.push({id:'other',kind:'Wait',name:'Other',x:900,y:40});
+    const data=fixture();data.configuration.handlers[0].enabled=false;data.configuration.handlers[0].graph.nodes.push({id:'other',kind:'Wait',name:'Other',x:900,y:40});
     const {w,calls}=await setup(t,c=>c.method==='GET'?data:c.method==='PUT'?{configuration:c.body.configuration}:undefined);
     const viewport=w.document.querySelector('.dq-workflow-viewport'),destination=w.document.querySelector('[data-node-id=other] [data-input]');
     destination.getBoundingClientRect=()=>({x:90,y:90,width:20,height:20,left:90,top:90,right:110,bottom:110});
@@ -317,7 +327,14 @@ test('handler last-play input changes only the confirmed saved graph and removes
     mode.querySelector('input').click();assert(w.document.querySelector('[data-node-id=compare] [data-input=users]'));
     assert(!calls.some(c=>c.method==='PUT'));
     button(w,'Save handlers and entry points').click();await turn();
-    const graph=calls.find(c=>c.method==='PUT').body.configuration.handlers[0].graph;
+    assert.equal(w.document.activeElement.dataset.nodeId,'compare');
+    assert.match(w.document.querySelector('[role=status]').textContent,/connect/i);
+    assert(!calls.some(c=>c.method==='PUT'));
+    [...w.document.querySelectorAll('label')].find(l=>l.textContent==='Enable handler').querySelector('input').click();
+    button(w,'Save handlers and entry points').click();await turn();
+    const handler=calls.find(c=>c.method==='PUT').body.configuration.handlers[0];
+    assert.equal(handler.enabled,false);
+    const graph=handler.graph;
     assert.equal(graph.nodes.find(n=>n.id==='compare').field,'media.lastPlayedByUser');assert(!graph.wires.some(w=>w.to==='compare'));
 });
 test('failed save is never automatically retried', async t => {
@@ -388,6 +405,7 @@ test('deleting a workflow block is undoable without confirmation and removes its
     historyKey(w,'undo');await turn();assert.equal(w.document.querySelectorAll('[data-node-id]').length,2);
     historyKey(w,'redo');await turn();assert.equal(w.document.querySelectorAll('[data-node-id]').length,1);
     assert(!calls.some(c => c.method !== 'GET'));
+    [...w.document.querySelectorAll('label')].find(l=>l.textContent==='Enable handler').querySelector('input').click();
     button(w, 'Save handlers and entry points').click(); await turn(); button(w, 'Continue').click(); await turn();
     const graph = calls.find(c => c.method === 'PUT').body.configuration.handlers[0].graph;
     assert.deepEqual(graph.nodes.map(n => n.id), ['wait']); assert.deepEqual(graph.wires, []);

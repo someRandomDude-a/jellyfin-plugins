@@ -44,35 +44,65 @@
                 catch (error) { if (!disposed) feedback.textContent = error.message || 'Request failed. Check your settings and try again.'; }
                 finally { node.disabled = false; }
             }; return node; };
-            function addRoute(route = { id: crypto.randomUUID(), source: '*', type: '*', channel: discordAvailable?'discord':'webhook', destination: '', adminOnly: true, directMessage: false, allowHttp: false, allowPrivate: false }) {
+            function addRoute(route) {
                 if (routes.length >= 50) throw Error('At most 50 routes are supported.');
-                const section = make('fieldset'), legend = make('legend', 'Delivery route'), grid = make('div'); grid.className = 'hubGrid';
+                const section = make('details'), summary = make('summary'), grid = make('div');
+                section.className = 'suiteCard'; grid.className = 'hubGrid'; section.open = !route.destination;
                 const fields = {
                     source: control('Plugin', route.source, [...new Set([...sourceChoices, route.source])].map(value => ({ value, label: pluginName(value) }))),
-                    type: control('Event type', route.type, null, 'Use an exact event type, or * for all events.'), channel: control('Delivery channel', route.channel, [{ value: 'discord', label: 'Discord' }, { value: 'webhook', label: 'Signed webhook' }], 'Discord channels must be approved in Discord Bridge. Webhooks receive signed HTTP requests.'),
-                    destination: control('Destination', route.destination, null, 'Discord channel ID or webhook URL. Leave [configured] unchanged to keep the saved destination.'), adminOnly: control('Administrator-only summary', route.adminOnly, null, 'Limit shared delivery to administrator summaries. Invite and reset credentials are never included.'),
+                    type: control('Event filter', route.type, null, 'Use an event code, such as library.movie.added, or * for all events.'), channel: control('Delivery channel', route.channel, [{ value: 'discord', label: 'Discord' }, { value: 'webhook', label: 'Signed webhook' }], 'Discord channels must be approved in Discord Bridge. Webhooks receive signed HTTP requests.'),
+                    destination: control('Destination', route.destination, null, 'Discord channel ID or webhook URL. Leave the saved placeholder unchanged to keep the current destination.'), adminOnly: control('Administrator events only', route.adminOnly, null, 'Shared delivery receives summaries only. Invite and reset credentials are never included.'),
                     directMessage: control('Send Discord DMs', route.directMessage, null, 'Send to opted-in users with verified Discord links.'), allowHttp: control('Allow HTTP webhook', route.allowHttp, null, 'Allow an unencrypted connection. Enable only for a trusted network.'),
                     allowPrivate: control('Allow private-network webhook', route.allowPrivate, null, 'Allow delivery to a trusted internal destination. Keep disabled for public webhooks.'), secret: control('Replace signing secret', '', null, 'At least 32 characters. Leave blank to keep the saved secret.')
                 };
                 fields.secret.input.type = 'password'; fields.secret.input.autocomplete = 'new-password'; fields.secret.input.maxLength = 1024;
                 function refreshAvailability() {
-                    const unavailable = fields.channel.value() === 'discord' && !discordAvailable;
+                    const webhook = fields.channel.value() === 'webhook';
+                    const unavailable = !webhook && !discordAvailable;
                     fields.channel.input.querySelector('option[value="discord"]').disabled = !discordAvailable;
-                    fields.channel.input.querySelector('option[value="discord"]').hidden = !discordAvailable;
                     for (const name of ['destination', 'directMessage']) fields[name].input.disabled = unavailable;
-                    section.hidden=unavailable;fields.directMessage.root.hidden=!discordAvailable||fields.channel.value()!=='discord';
-                    for(const name of ['allowHttp','allowPrivate','secret'])fields[name].root.hidden=fields.channel.value()!=='webhook';
+                    grid.hidden = unavailable;
+                    fields.destination.input.type = webhook ? 'password' : 'text';
+                    fields.directMessage.root.hidden = webhook;
+                    for (const name of ['allowHttp','allowPrivate','secret']) fields[name].root.hidden = !webhook;
+                    const title = webhook ? 'Signed webhook' : fields.directMessage.value() ? 'Discord DM' : 'Discord channel';
+                    const filter = fields.type.value() === '*' ? 'All events' : fields.type.value();
+                    summary.textContent = `${title} · ${pluginName(fields.source.value())} · ${filter}${unavailable ? ' · Unavailable' : ''}`;
                 }
-                fields.channel.input.addEventListener('change', refreshAvailability); refreshAvailability();
+                fields.channel.input.addEventListener('change', () => {
+                    fields.destination.input.value = fields.channel.value() === route.channel ? route.destination : '';
+                    fields.secret.input.value = '';
+                    if (fields.channel.value() === 'webhook') fields.directMessage.input.checked = false;
+                });
+                section.addEventListener('change', refreshAvailability); refreshAvailability();
                 const entry = { route, fields, section }; routes.push(entry);
                 for (const field of Object.values(fields)) grid.append(field.root);
-                section.append(legend, grid, button('Remove route', async () => { fields.secret.input.value = ''; routes.splice(routes.indexOf(entry), 1); section.remove(); return 'Route removed from this draft.'; })); list.append(section);
+                section.append(summary, grid, button('Remove route', async () => {
+                    fields.secret.input.value = '';
+                    if (fields.channel.value() === 'webhook') fields.destination.input.value = '';
+                    routes.splice(routes.indexOf(entry), 1); section.remove(); return 'Route removed from this draft.';
+                }));
+                list.append(section);
+                if (!route.destination) fields.destination.input.focus();
             }
-            const eraseSecrets = () => { for (const entry of routes) entry.fields.secret.input.value = ''; };
+            const eraseSecrets = () => {
+                for (const { route, fields } of routes) {
+                    fields.secret.input.value = '';
+                    if (fields.channel.value() === 'webhook' || route.channel === 'webhook')
+                        fields.destination.input.value = route.channel === 'webhook' ? route.destination : '';
+                }
+            };
+            const newRoute = async channel => {
+                if (channel === 'discord' && !discordAvailable) return;
+                await loadTypes().catch(() => {});
+                if (!disposed) addRoute({ id: crypto.randomUUID(), source: '*', type: '*', channel, destination: '', adminOnly: true,
+                    directMessage: false, allowHttp: false, allowPrivate: false });
+            };
             async function loadSettings() {
                 if (disposed) return;
                 const data = await request('settings/notifications', 'GET'); if (disposed) return;
                 if(typeof data.discordAvailable==='boolean')discordAvailable=data.discordAvailable;
+                addDiscord.hidden = !discordAvailable;
                 eraseSecrets(); routes.length = 0; list.replaceChildren(); revision = data.revision; retention.input.value = data.notificationDays;
                 blockedLimit.input.value=data.blockedNotificationLimit??500;
                 for (const route of data.routes) addRoute(route);
@@ -108,7 +138,13 @@
                 if(!blockedLimit.input.reportValidity()||!retention.input.reportValidity())throw Error('Check notification retention limits.');
                 const input = { revision, notificationDays: retention.value(),blockedNotificationLimit:blockedLimit.value(), routes: routes.map(({ route, fields }) => ({ id: route.id, ...Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, key === 'secret' ? value.value() || null : value.value()])) })) };
                 try { await request('settings/notifications', 'PUT', input); }
-                finally { eraseSecrets(); for (const route of input.routes) route.secret = null; }
+                finally {
+                    eraseSecrets();
+                    for (const route of input.routes) {
+                        route.secret = null;
+                        if (route.channel === 'webhook') route.destination = '';
+                    }
+                }
                 await loadSettings();
                 return 'Routing saved.';
             });
@@ -240,9 +276,11 @@
             catalogPanel.append(button('Reload saved notification types', async () => { await loadTypes(true); return 'Saved notification types loaded.'; }, catalogStatus), catalogStatus);
             catalogPanel.addEventListener('toggle', () => { if (catalogPanel.open) void loadTypes().catch(() => { if (!disposed) catalogStatus.textContent = 'Could not load notification types. Try reloading them.'; }); });
             const routesPanel = make('details'); routesPanel.className = 'suiteCard';
+            const addDiscord = button('Add Discord route', () => newRoute('discord'));
+            addDiscord.hidden = !discordAvailable;
             routesPanel.append(make('summary', 'Delivery routes and retention'), retention.root,blockedLimit.root, list,
-                 button('Add route', async () => { await loadTypes().catch(() => {}); if (!disposed) addRoute(); }), save, button('Reload saved routing', async () => { await loadSettings(); return 'Saved routing loaded.'; }),
-                button('Send test notification', async () => { await request('settings/notifications/test', 'POST', {}); await loadDeliveries(); return 'Test notification created.'; }), status);
+                  addDiscord, button('Add signed webhook', () => newRoute('webhook')), save, button('Reload saved routing', async () => { await loadSettings(); return 'Saved routing loaded.'; }),
+                 button('Send test notification', async () => { await request('settings/notifications/test', 'POST', {}); await loadDeliveries(); return 'Test notification created.'; }), status);
             editor.replaceChildren(catalogPanel, pushPanel, libraryPanel, routesPanel);
             if (!diagnostics) editor.append(deliveryPanel);
             root.replaceChildren(editor);

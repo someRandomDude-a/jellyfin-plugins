@@ -26,13 +26,14 @@ async function worker() {
         const args = ['scripts/integration.mjs', '--packages=' + packages, '--plugins=' + fixture.plugins];
         if (process.argv.includes('--wiring-check')) args.push('--wiring-check');
         if (fixture.withSecurity) args.push('--security=' + resolve(security));
-        const result = await new Promise(resolve => {
-            const child = spawn(process.execPath, args, { env: process.env, stdio: ['ignore', 'pipe', 'pipe'] }); let text = '';
-            child.stdout.on('data', chunk => { text += chunk; }); child.stderr.on('data', chunk => { text += chunk; });
-            child.on('error', error => resolve({ passed: false, text: String(error) })); child.on('close', code => resolve({ passed: code === 0, text }));
+        const passed = await new Promise(resolve => {
+            // Fixture output can contain assertion payloads. Keep only the exit verdict.
+            const child = spawn(process.execPath, args, { env: process.env, stdio: 'ignore' });
+            child.on('error', () => resolve(false));
+            child.on('close', code => resolve(code === 0));
         });
-        await writeFile(join(output, label + '.log'), result.text); results.push({ ...fixture, label, passed: result.passed });
-        console.log(result.passed ? 'PASS' : 'FAIL', label);
+        results.push({ ...fixture, label, passed });
+        console.log(passed ? 'PASS' : 'FAIL', label);
     }
 }
 await Promise.all(Array.from({ length: jobs }, worker));
@@ -40,4 +41,4 @@ await writeFile(join(output, 'results.json'), JSON.stringify(results, null, 2));
 if(infrastructureFailure)await writeFile(join(output,'infrastructure-failure.json'),JSON.stringify({tool:'powershell',completedCases:results.length,reason:'required_executable_unavailable'},null,2));
 assert(!infrastructureFailure,'Matrix stopped because PowerShell became unavailable; completed cases retained without manufacturing plugin failures');
 assert(results.every(result => result.passed), 'Some independent/plugin-combination fixtures failed; see ' + output);
-console.log('PASS all ' + results.length + ' plugin combinations; sanitized logs:', output);
+console.log('PASS all ' + results.length + ' plugin combinations.');

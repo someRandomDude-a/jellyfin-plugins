@@ -3,14 +3,14 @@
     const el = id => page.querySelector('#' + id); let revision = null, active = true, epoch = 0, rules = [], savedNames = new Map(), editors = [], filters=null, selected=null;
     let session=ApiClient.accessToken?.()??null,mutationBusy=false,loadPromise=null,savedDraft='',savedActive='',enabledConfiguration=false;
     const draftState=()=>JSON.stringify({enabled:el('arEnabled').checked,intervalHours:Number(el('arHours').value),rules,filters});
-    function activeRules() {
+    function activeRules({ rules, filters, intervalHours } = JSON.parse(draftState())) {
         const semantic = ({ name, description, circuit, ...rule }) => ({ ...rule,
             circuit: circuit ? window.RemovalCanvas.previewGraph(circuit) : null });
         const enabledIds = new Set(rules.filter(rule => rule.enabled).map(rule => rule.id));
         return JSON.stringify({
-            intervalHours: Number(el('arHours').value),
+            intervalHours,
             rules: rules.filter(rule => rule.enabled).map(semantic),
-            filters: filters.filter(input => input.outputs.some(id => enabledIds.has(id))).map(input => ({
+            filters: (filters || []).filter(input => input.outputs.some(id => enabledIds.has(id))).map(input => ({
                 id: input.id, libraryId: input.libraryId, outputs: input.outputs.filter(id => enabledIds.has(id)),
                 predicate: input.predicate.enabled ? semantic(input.predicate) : null
             }))
@@ -60,7 +60,9 @@
     });
     workspace.addEventListener('dq-presentation-presets-saved', event => {
         if (!active || (ApiClient.accessToken?.() ?? null) !== session) return;
-        artworkPresets = normalize(event.detail).artworkPresets;
+        const presets = normalize(event.detail);
+        artworkPresets = presets.artworkPresets || [];
+        collectionPresets = presets.collectionPresets || [];
         refreshHandlers = true;
     });
     let legacyLibrary='';
@@ -253,7 +255,24 @@
                          filter ? [filter] : connected.map(input => ({ ...input, outputs: [rule.id] })))]],
                  guide: [filter ? 'Library input guide' : 'Automatic rule guide', () => window.RemovalCanvas.ruleGuide(filter ? 'Library input' : 'Automatic rule')]
              });
-            manage.append(button(filter?'Remove library input':'Remove rule', () => {if(!active)return;if(filter)filters=filters.filter(f=>f.id!==filter.id);else{rules.splice(index,1);for(const f of filters)f.outputs=f.outputs.filter(id=>id!==rule.id);}selected=null;render();}));
+             const removeLabel = filter ? 'Remove library input' : 'Remove rule';
+             const remove = button(removeLabel, async () => {
+                 const current = epoch;
+                 const message = filter
+                     ? 'Remove this library input and its connections when you save?'
+                     : 'Remove this rule and its connections when you save?';
+                 if (!await window.DeletionRequestsUI?.confirm(message, { confirmLabel: removeLabel, destructive: true })
+                     || !active || current !== epoch || !remove.isConnected) return;
+                 if (filter) filters = filters.filter(input => input.id !== filter.id);
+                 else {
+                     rules.splice(index, 1);
+                     for (const input of filters) input.outputs = input.outputs.filter(id => id !== rule.id);
+                 }
+                 selected = null;
+                 render();
+             });
+             remove.dataset.tone = 'danger';
+             manage.append(remove);
             card.append(manage);
         }
         sync(true);
@@ -287,8 +306,79 @@
         }catch(e){fail(e);}finally{delete host.dataset.loading;}
     }
     const fail = error => { if (active && error?.name !== 'AbortError') el('arStatus').textContent = window.DeletionRequestsUI?.failure?.(error) || 'Could not confirm the result. Check the saved rules before retrying.'; };
-    function load() {if(!active||loadPromise)return loadPromise;const generation=epoch,form=el('arForm'),retry=el('arRetry');form.inert=true;form.setAttribute('aria-busy','true');if(retry)retry.hidden=true;loadPromise=(async()=>{try{const result=await call('GET'),c=result.configuration;edits.clear();layoutInitialized.clear();revision=c.revision;enabledConfiguration=c.enabled;legacyLibrary=c.libraryId?.replaceAll('-','')==='0'.repeat(32)?'':c.libraryId;el('arHours').value=c.intervalHours;el('arEnabled').checked=c.enabled;rules=c.rules;filters=c.filters??null;if(selected&&!(selected.kind==='filter'?filters:rules)?.some(item=>item.id===selected.id))selected=null;savedNames=new Map(rules.map(r=>[r.id,r.name]));render();savedDraft=draftState();savedActive=activeRules();showDraft();edits.reset();el('arStatus').textContent=result.legacyRuntimeLoaded?'Disable the standalone automation plugin and restart Jellyfin.':result.queueAvailable?'':'Removal requests cannot be created right now. Check Diagnostics.';form.inert=false;}catch(error){if(active&&generation===epoch&&retry)retry.hidden=false;throw error;}finally{loadPromise=null;if(active&&generation===epoch)form.setAttribute('aria-busy','false');else if(active)void load().catch(fail);}})();return loadPromise;}
+    let retainedDraft, newerRules;
+    function keepDraft(value) {
+        retainedDraft = value;
+        window.DeletionRequestsUI?.editorDraft?.('rules', session, value);
+    }
+    function useDraft(draft) {
+        rules = draft.rules; filters = draft.filters ?? null;
+        el('arEnabled').checked = draft.enabled;
+        el('arHours').value = draft.intervalHours;
+        if (selected && !(selected.kind === 'filter' ? filters : rules)?.some(item => item.id === selected.id)) selected = null;
+    }
+    function mergeSavedRules(saved) {
+        if (revision === saved.revision) return true;
+        const serverDraft = { enabled: saved.enabled, intervalHours: saved.intervalHours, rules: saved.rules, filters: saved.filters ?? null };
+        const { result, conflicts } = window.DeletionRequestsUI.mergeDraft(JSON.parse(savedDraft), JSON.parse(draftState()),
+            serverDraft, { rules: 'Rules', filters: 'Library inputs', enabled: 'Enable scheduling', intervalHours: 'Check interval' });
+        if (conflicts.length) {
+            newerRules = saved;
+            el('arStatus').textContent = `Saved changes also affect: ${conflicts.join(', ')}. Your draft is still open. Export it before reloading saved rules to reconcile the changes.`;
+            return false;
+        }
+        useDraft(result);
+        revision = saved.revision; newerRules = null;
+        enabledConfiguration = saved.enabled;
+        savedDraft = JSON.stringify(serverDraft); savedActive = activeRules(serverDraft);
+        savedNames = new Map(saved.rules.map(rule => [rule.id, rule.name]));
+        render(); edits.reset();
+        return true;
+    }
+    function load() {
+        if (!active || loadPromise) return loadPromise;
+        const generation = epoch, form = el('arForm'), retry = el('arRetry');
+        form.inert = true; form.setAttribute('aria-busy', 'true');
+        if (retry) retry.hidden = true;
+        loadPromise = (async () => {
+            try {
+                const result = await call('GET'), saved = result.configuration;
+                edits.clear(); layoutInitialized.clear();
+                legacyLibrary = saved.libraryId?.replaceAll('-', '') === '0'.repeat(32) ? '' : saved.libraryId;
+                savedNames = new Map(saved.rules.map(rule => [rule.id, rule.name]));
+                el('arStatus').textContent = result.legacyRuntimeLoaded ? 'Disable the standalone automation plugin and restart Jellyfin.'
+                    : result.queueAvailable ? '' : 'Removal requests cannot be created right now. Check Diagnostics.';
+                 const retained = retainedDraft ?? window.DeletionRequestsUI?.editorDraft?.('rules', session);
+                 if (retained) {
+                     keepDraft(null);
+                    ({ revision, savedDraft, savedActive, enabledConfiguration, selected } = retained);
+                    useDraft(JSON.parse(retained.draft)); render();
+                    el('arStatus').textContent = 'Unsaved draft restored.';
+                    mergeSavedRules(saved);
+                } else {
+                    revision = saved.revision; newerRules = null; enabledConfiguration = saved.enabled;
+                    useDraft(saved); render();
+                    savedDraft = draftState(); savedActive = activeRules(); showDraft();
+                }
+                edits.reset(); form.inert = false;
+            } catch (error) {
+                if (active && generation === epoch && retry) retry.hidden = false;
+                throw error;
+            } finally {
+                loadPromise = null;
+                if (active && generation === epoch) form.setAttribute('aria-busy', 'false');
+                else if (active) void load().catch(fail);
+            }
+        })();
+        return loadPromise;
+    }
     el('arRetry')?.addEventListener('click',()=>void load().catch(fail));
+    el('arReload')?.addEventListener('click', async () => {
+        if (mutationBusy || revision === null) return;
+        if (savedDraft !== draftState() && !await window.DeletionRequestsUI?.confirm('Discard this draft and load the saved rules?',
+            { confirmLabel: 'Discard changes', destructive: true })) return;
+        if (active) void load().catch(fail);
+    });
     for(const section of page.querySelectorAll('[data-arr-source]')){
         const source=section.dataset.arrSource,prefix=source==='sonarr'?'arSonarr':'arRadarr',url=el(prefix+'Url'),key=el(prefix+'Key'),status=section.querySelector('[data-arr-status]');let savedRevision=null,busy=false;
         const paint=result=>{savedRevision=result.revision;url.value=result.url;key.value='';key.placeholder=result.keyConfigured?'Saved key (leave blank to keep)':'';status.textContent=result.keyConfigured?'Configured':'Not configured';};
@@ -299,14 +389,31 @@
         section.querySelector('[data-arr-import]').onclick=()=>run(async()=>{if(savedRevision===null)throw Error();paint(await call('POST','/metadata/'+source+'/import-enhanced',{revision:savedRevision}));status.textContent='Imported and verified';});
         page.addEventListener('viewhide',()=>{key.value='';url.value='';savedRevision=null;status.textContent='';});
     }
-    const dialog=el('arNewCard');
+    const dialog = el('arNewCard'), addCard = el('arAddRule');
     const starterRuleName = 'Review older media';
-    el('arAddRule').onclick=()=>{
+    addCard.onclick = () => {
         el('arNewType').value = 'rule';
         el('arNewTitle').value = starterRuleName;
+        el('arNewDescription').value = '';
         dialog.showModal();
         el('arNewTitle').select();
     };
+    const onBackdrop = event => {
+        if (event.target !== dialog) return false;
+        const { left, top, right, bottom } = dialog.getBoundingClientRect();
+        return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+    };
+    let pressedOutside = false;
+    dialog.addEventListener('pointerdown', event => { pressedOutside = event.button === 0 && onBackdrop(event); });
+    dialog.addEventListener('pointercancel', () => { pressedOutside = false; });
+    dialog.addEventListener('click', event => {
+        if (pressedOutside && onBackdrop(event)) dialog.close();
+        pressedOutside = false;
+    });
+    dialog.addEventListener('close', () => {
+        pressedOutside = false;
+        if (active && addCard.isConnected && !dialog.open) addCard.focus({ preventScroll: true });
+    });
     el('arNewType').onchange=() => {
         const name = el('arNewTitle');
         if (!name.value || name.value === starterRuleName) name.value = el('arNewType').value === 'rule' ? starterRuleName : '';
@@ -361,23 +468,82 @@
         exports:[['Export all rules and library inputs','deletion-requests-rules.json',()=>ruleDocument(rules,filters)]],
         imports:[['Add disabled drafts',importRules],['Replace draft', (document,current)=>importRules(document,current,true)]]
     });
+    function showRuleProblem(kind, item, text, blockId) {
+        if (selected?.kind !== kind || selected.id !== item.id) {
+            selected = { kind, id: item.id }; render();
+        }
+        const block = blockId && page.querySelector(`.ar-block[data-id="${CSS.escape(blockId)}"]`);
+        const target = block || page.querySelector('.ar-rule legend');
+        if (block) block.dataset.invalidCue = 'true';
+        target?.focus(); target?.scrollIntoView?.({ block: 'nearest' });
+        el('arStatus').textContent = `${item.name || 'Untitled card'}: ${text}`;
+        return false;
+    }
+    function checkDraft() {
+        const invalidField = [...el('arRuleCards').querySelectorAll('input,select,textarea')].find(control => !control.validity.valid);
+        if (invalidField) {
+            const details = invalidField.closest('details');
+            if (details) details.open = true;
+            invalidField.reportValidity();
+            el('arStatus').textContent = 'Check the highlighted field.';
+            return false;
+        }
+        const cards = [...filters.map(item => ({ kind: 'filter', item, rule: item.predicate })),
+            ...rules.map(item => ({ kind: 'rule', item, rule: item }))];
+        for (const { kind, item, rule } of cards) {
+            if (!item.name?.trim()) return showRuleProblem(kind, item, 'Enter a title.');
+            if (kind === 'filter' && el('arEnabled').checked && !item.libraryId)
+                return showRuleProblem(kind, item, 'Choose a Jellyfin library.');
+            if (rule.circuit) {
+                try { window.RemovalCircuit.check(rule.circuit); }
+                catch (error) { return showRuleProblem(kind, item, error.message || 'Check the block inputs.', error.blockId); }
+            }
+            if (kind !== 'rule' || !rule.enabled) continue;
+            const result = rule.circuit?.nodes.find(block => block.kind === 'delete');
+            if ((!result || result.inputs[0]) && !handlers.some(handler => handler.id === (rule.handlerId || 'default') && handler.enabled))
+                return showRuleProblem(kind, item, 'Choose an enabled request handler.');
+            for (const block of rule.circuit?.nodes || []) {
+                if (block.kind === 'artwork') {
+                    const preset = artworkPresets.find(item => item.id === block.presetId);
+                    if (!preset || preset.inputs?.some(input => !block.artworkInputs?.some(port => port.name === input.name && port.type === input.type)))
+                        return showRuleProblem(kind, item, 'Choose a saved artwork preset and check its inputs.', block.id);
+                }
+                if (['add-collection', 'remove-collection'].includes(block.kind) && !block.collectionId &&
+                    !collectionPresets.some(preset => preset.id === block.presetId))
+                    return showRuleProblem(kind, item, 'Choose a saved collection.', block.id);
+            }
+        }
+        return true;
+    }
     el('arForm').addEventListener('submit', async event => {
         event.preventDefault();
         if (revision === null || mutationBusy) return;
         const generation = epoch;
         mutationBusy = true;
         try {
+            if (newerRules && !mergeSavedRules(newerRules)) return;
             const enabled = el('arEnabled').checked;
-            if (enabled && filters.some(input => !input.libraryId)) { el('arStatus').textContent = 'Choose a library for each input.'; return; }
+            if (!checkDraft()) return;
             if (enabled && (!enabledConfiguration || savedActive !== activeRules()) &&
                 !await window.DeletionRequestsUI?.confirm('Apply changes to scheduled rules? Matching items can change artwork or collections and create removal requests.')) return;
             if (!active || generation !== epoch) return;
             await call('PUT', '', { confirmAutomation: enabled, configuration: { revision, enabled, intervalHours: Number(el('arHours').value), rules, filters } });
             await load();
-        } catch (error) { fail(error); }
+        } catch (error) {
+            try {
+                if (await window.DeletionRequestsUI?.responseCode(error) !== 'RevisionChanged') { fail(error); return; }
+                const { configuration } = await call('GET');
+                if (mergeSavedRules(configuration)) el('arStatus').textContent = 'Loaded newer rules and kept your draft. Review it before saving again.';
+            } catch (refreshError) { fail(refreshError); }
+        }
         finally { mutationBusy = false; }
     });
     function hide(){
+        if (!active) return;
+        if ((ApiClient.accessToken?.() ?? null) !== session) keepDraft(null);
+        else if (revision !== null) keepDraft(savedDraft === draftState() ? null :
+            { draft: draftState(), revision, savedDraft, savedActive, enabledConfiguration, selected });
+        newerRules = null;
         active=false;epoch++;live.clear();previewContext=null;testSessions.clear();edits.clear();layoutInitialized.clear();revision=null;dialog.close();el('arNewTitle').value='';el('arNewDescription').value='';editors.forEach(e=>e.dispose());editors=[];rules=[];filters=null;selected=null;savedNames.clear();savedDraft='';
         overview?.dispose(); overview=null;
         generatedJson='';resetExchange();el('arRuleCards').replaceChildren();
@@ -385,8 +551,18 @@
     page.addEventListener('viewhide',hide);
     page.addEventListener('dq-rules-hide',hide);
     workspace.addEventListener('dq-section',event=>{if(event.detail.section==='rules'){if(refreshHandlers)render();else previewContext?.schedule();}else live.clear();});
-    page.addEventListener('dq-rules-show', () => { if (!active) { active = true;session=ApiClient.accessToken?.()??null;void load()?.catch(fail); } });
-    page.addEventListener('viewshow', () => { if (!active) { active = true;session=ApiClient.accessToken?.()??null;void load()?.catch(fail); } }); load().catch(fail);
+    function show() {
+        if (active) return;
+        const current = ApiClient.accessToken?.() ?? null;
+        if (session !== current) retainedDraft = null;
+        active = true; session = current; void load()?.catch(fail);
+    }
+    page.addEventListener('dq-rules-show', show);
+    page.addEventListener('viewshow', show);
+    const lifecycle = new AbortController();
+    workspace.addEventListener('viewdestroy', () => lifecycle.abort(), { once: true });
+    window.addEventListener('storage', () => { if ((ApiClient.accessToken?.() ?? null) !== session) { hide(); keepDraft(null); } }, { signal: lifecycle.signal });
+    load().catch(fail);
     page.addEventListener('viewhide',()=>{window.RemovalMetadataUsers=[];window.RemovalMetadataCatalog=undefined;el('arConnections').open=false;});
     page.addEventListener('dq-rules-hide',()=>{window.RemovalMetadataUsers=[];window.RemovalMetadataCatalog=undefined;el('arConnections').open=false;});
 })();

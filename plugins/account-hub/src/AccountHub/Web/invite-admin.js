@@ -1,6 +1,8 @@
 /* Native workspace integration: window.AccountHubInvites.mount(container, { view, read, write }). */
 (function () {
     'use strict';
+    const newId = () => crypto.randomUUID?.() ?? '10000000-1000-4000-8000-100000000000'.replace(/[018]/g,
+        digit => (Number(digit) ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> Number(digit) / 4).toString(16));
     function element(tag, text, className) {
         const node = document.createElement(tag);
         if (text) node.textContent = text;
@@ -25,11 +27,18 @@
         const tone = {active:'success',pending_approval:'warning',denied:'error'}[state] || 'neutral';
         return mark(element('span', label, 'hubInviteBadge'), {success:'✓',warning:'◷',error:'×',neutral:'–'}[tone], tone);
     }
-    function decisionDialog(title, anchor, signal) {
+    function decisionStatus(action, reviewed, current, error) {
+        const approved = action === 'approve';
+        if (current.status === (approved ? 'active' : 'denied')) return `Invitation ${approved ? 'approved' : 'denied'}.`;
+        if (current.status !== 'pending_approval' || Number.isFinite(current.expiresAt) && current.expiresAt <= Date.now())
+            return 'The request is no longer awaiting approval.';
+        return current.approvalSnapshot !== reviewed.approvalSnapshot ? 'The request changed. Review the updated details.' : error.message;
+    }
+    function decisionDialog(title, anchor, signal, showHeading = true) {
         const popup = element('dialog', '', 'hubInviteDialog hubInvitePopup');
         popup.setAttribute('aria-label', title);
         const body = element('div', '', 'hubInvitePopupBody');
-        body.append(element('h3', title));
+        if (showHeading) body.append(element('h3', title));
         popup.append(body);
         document.body.append(popup);
         function close() {
@@ -75,11 +84,21 @@
         return reason;
     }
     function addOneTimeLink(parent, path) {
-        const label = element('label', 'One-time link — copy now. It cannot be read back.', 'inputLabel');
         const input = element('input', '', 'emby-input');
+        input.setAttribute('aria-label', 'Signup link');
         input.readOnly = true; input.value = new URL(path, location.origin).href;
-        input.id = 'hub-invite-issued-' + crypto.randomUUID(); label.htmlFor = input.id;
-        parent.append(label, input); input.focus(); input.select();
+        const copy = element('button', 'Copy link', 'emby-button raised button-submit');
+        copy.type = 'button';
+        const feedback = element('p', '', 'hubInviteStatus');
+        feedback.setAttribute('role', 'status');
+        copy.onclick = async () => {
+            if (!input.isConnected || !input.value) return;
+            try { await navigator.clipboard.writeText(input.value); feedback.textContent = 'Link copied.'; }
+            catch { if (input.isConnected) { input.focus(); input.select(); feedback.textContent = 'Copy the selected link.'; } }
+        };
+        const line = element('div', '', 'hubInviteLinkLine');
+        line.append(input, copy); parent.append(line, feedback);
+        input.focus(); input.select();
     }
     function loadPresentation(base) {
         const presentation = new URL('assets/invite-dialog.css', base).href;
@@ -87,12 +106,12 @@
             const css = element('link'); css.rel = 'stylesheet'; css.href = presentation; document.head.append(css);
         }
     }
-    function notificationPopup(base, title, anchor, client) {
+    function notificationPopup(base, title, anchor, client, showHeading) {
         const session = client?.accessToken?.();
         if (!session) throw Error('Sign in to Jellyfin to continue.');
         loadPresentation(base);
         const life = new AbortController(), { signal } = life;
-        const { popup, body, close, position } = decisionDialog(title, anchor, signal);
+        const { popup, body, close, position } = decisionDialog(title, anchor, signal, showHeading);
         const finish = () => life.abort();
         const checkSession = () => {
             if (client.accessToken() !== session || (window.ApiClient && window.ApiClient !== client)) finish();
@@ -119,27 +138,27 @@
         return { popup, body, close, position, signal, request };
     }
     async function notificationLink(base, { deliveryId, notificationId, anchor, client }) {
-        const { popup, body, close, position, signal, request } = notificationPopup(base, 'Signup link', anchor, client);
+        const { popup, body, close, position, signal, request } = notificationPopup(base, 'Signup link', anchor, client, false);
+        popup.classList.add('hubInviteLinkPopup');
         const status = element('p', 'Opening link…'); status.setAttribute('role', 'status');
-        const dismiss = element('button', 'Close', 'emby-button raised'); dismiss.onclick = close; dismiss.disabled = true;
-        body.append(status, dismiss); position();
+        const dismiss = element('button', 'Close', 'emby-button raised'); dismiss.onclick = close;
+        body.append(status); position();
         popup.setAttribute('aria-busy', 'true');
         try {
             const result = await request(`self/invites/inbox/${deliveryId}/view`, { notificationId });
             const url = new URL(result.oneTimeLink, base), expected = new URL('invite', base);
             if (url.origin !== expected.origin || url.pathname !== expected.pathname || url.search || !/^#token=[\w-]{43}$/.test(url.hash))
                 throw Error('The link could not be displayed.');
-            status.remove(); dismiss.remove();
+            status.remove();
             addOneTimeLink(body, url.href);
-            body.append(dismiss);
             return true;
         } catch {
             if (signal.aborted) return false;
             status.textContent = 'The link could not be shown. Request a replacement in My invitations if you still need it.';
             throw Error(status.textContent);
         } finally {
-            popup.removeAttribute('aria-busy'); dismiss.disabled = false;
-            if (!signal.aborted) position();
+            popup.removeAttribute('aria-busy');
+            if (!signal.aborted) { body.append(dismiss); position(); }
         }
     }
     async function notificationDecision(base, { action, inviteId, snapshot, anchor, client }) {
@@ -175,7 +194,7 @@
             popup.setAttribute('aria-busy', 'true'); status.textContent = 'Saving…';
             const { revision } = await request('workspace');
             const text = reason?.value.trim();
-            const payload = { commandId: crypto.randomUUID(), revision, approvalSnapshot: snapshot, confirmation: 'CONFIRM ACCOUNT HUB CHANGE',
+            const payload = { commandId: newId(), revision, approvalSnapshot: snapshot, confirmation: 'CONFIRM ACCOUNT HUB CHANGE',
                 ...(text ? { reason: text } : {}), ...(code ? { stepUp: { code: code.value } } : {}) };
             if (reason) reason.value = '';
             if (code) code.value = '';
@@ -184,32 +203,38 @@
             form.remove();
             window.dispatchEvent(new Event('account-hub-invites-changed'));
             if (action === 'approve') {
-                status.textContent = 'Invitation approved. The requester can view the link in Notifications.';
+                status.textContent = 'Invitation approved. The requester can copy the link from My invitations.';
                 cancel.textContent = 'Close'; cancel.disabled = false; body.append(cancel); position(); cancel.focus();
             } else close();
             return true;
         } catch (error) {
             if (signal.aborted) return false;
+            const current = await request(`invites/${inviteId}`).catch(() => null);
+            if (signal.aborted) return false;
+            const decided = current?.invitation?.status === (action === 'approve' ? 'active' : 'denied');
             for (const input of form.querySelectorAll('input,textarea')) input.value = '';
             form.remove(); status.textContent = error.status === 401 || error.status === 403
                 ? 'Sign in with a current administrator session and complete any required verification.'
-                : 'The decision could not be confirmed. Open the invitation to check its status.';
+                : decided ? `Invitation ${action === 'approve' ? 'approved' : 'denied'}.`
+                : current?.invitation?.status === 'pending_approval' ? 'Review the current request in Invitations.'
+                : current ? 'The request is no longer awaiting approval.' : 'The decision could not be checked.';
             cancel.textContent = 'Close'; cancel.disabled = false; body.append(cancel);
             const open = element('a', 'Open invitation');
             open.href = new URL(`../web/index.html#/configurationpage?name=AccountHub&invite=${inviteId}`, base).href;
-            body.insertBefore(open, cancel); position(); cancel.focus();
+            if (!decided && current?.invitation?.status === 'pending_approval') body.insertBefore(open, cancel);
+            position(); cancel.focus();
+            if (decided) return true;
             throw error;
         } finally { popup.removeAttribute('aria-busy'); }
     }
     window.AccountHubInvites = {
         notificationDecision, notificationLink,
         async mount(root, api) {
-            const defaultsOnly = api.view === 'defaults', create = !defaultsOnly, browse = !defaultsOnly;
+             const defaultsOnly = api.view === 'defaults', browse = !defaultsOnly;
             let disposed = false, groupSkip = 0;
             const alive = () => !disposed && !api.signal?.aborted;
             root.replaceChildren();
-            if (create) root.append(element('h2', 'Create invitation'));
-            const personalLink = element('a', 'My invitations');
+             const personalLink = element('a', 'My invitations', 'hubPersonalInviteLink');
             const personalBase = new URL('../', document.querySelector('script[src*="invite-admin.js"]')?.src || document.baseURI);
             loadPresentation(personalBase);
             personalLink.href = new URL('invitations', personalBase).href;
@@ -221,32 +246,14 @@
                     if (alive()) openInvitations(personalBase, personalLink);
                 } catch { if (alive()) location.assign(personalLink.href); }
             });
-            if (create) root.append(personalLink);
-            const status = element('p'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); root.append(status);
-            const form = element('form');
-            form.className = 'hubCompactFields';
-            function field(label, type, value, min, max) {
-                const wrap = element('div', '', 'inputContainer'); const id = 'hub-invite-' + type + '-' + Math.random().toString(36).slice(2);
-                const caption = element('label', label, 'inputLabel'); caption.htmlFor = id;
-                const input = element('input', '', 'emby-input'); input.id = id; input.type = type; input.value = value;
-                if (min !== undefined) input.min = min; if (max !== undefined) input.max = max;
-                wrap.append(caption, input); form.append(wrap); return input;
-            }
-            const minutes = field('Expires after (minutes)', 'number', '10080', 15, 43200);
-            const uses = field('Maximum uses', 'number', '1', 1, 100);
-            const note = field('Private administrator note', 'text', ''); note.maxLength = 500;
-            const group = element('select', '', 'emby-select'); const groupLabel = element('label', 'Access template', 'inputLabel');
-            group.id = 'hub-invite-group-' + crypto.randomUUID(); groupLabel.htmlFor = group.id; groupLabel.className = 'selectLabel'; group.setAttribute('is', 'emby-select'); group.classList.add('emby-select-withcolor'); group.append(new Option('Native defaults', ''));
-            const groupWrap = element('div', '', 'selectContainer'); groupWrap.append(groupLabel, group); form.append(groupWrap);
-            const arrow = element('div', '', 'selectArrowContainer'); arrow.setAttribute('aria-hidden', 'true'); arrow.append(element('span', '', 'selectArrow material-icons keyboard_arrow_down')); groupWrap.append(arrow);
-            group.addEventListener('focus', () => groupLabel.classList.add('selectLabelFocused')); group.addEventListener('blur', () => groupLabel.classList.remove('selectLabelFocused'));
-            const control = (label, fn) => { const b = element('button', '', 'emby-button raised' + (label.startsWith('Save ') ? ' button-submit' : '')); b.append(element('span', label, 'emby-button-foreground')); b.type = 'button'; b.setAttribute('is', 'emby-button'); b.onclick = async () => { if (!alive()) return; b.disabled = true; try { await fn(); } catch (e) { if (alive()) status.textContent = e.message; } finally { if (alive()) b.disabled = false; } }; return b; };
-            const groupPages = element('div'); form.append(groupPages);
+             if (browse) root.append(personalLink);
+             const status = element('p'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); root.append(status);
+             const control = (label, fn) => { const b = element('button', '', 'emby-button raised' + (label.startsWith('Save ') ? ' button-submit' : '')); b.append(element('span', label, 'emby-button-foreground')); b.type = 'button'; b.setAttribute('is', 'emby-button'); b.onclick = async () => { if (!alive()) return; b.disabled = true; try { await fn(); } catch (e) { if (alive()) status.textContent = e.message; } finally { if (alive()) b.disabled = false; } }; return b; };
             let defaults={defaultGroupId:null,discordCreationEnabled:false,allowedCreators:[],discordExpiryMinutes:60,dailyLimit:5,discordDefaultUses:1,discordMaxUses:100,discordMaxExpiryMinutes:43200};
             const defaultsPanel=element('details'),defaultGroup=element('select','', 'emby-select'),creators=element('select','', 'emby-select'),allowDiscord=element('input');
             defaultsPanel.append(element('summary','Invitation defaults'));
-            function labelControl(text,input,help){const wrap=element('div','',input.tagName==='SELECT'?'selectContainer':'inputContainer'),label=element('label',text,input.tagName==='SELECT'?'selectLabel':'inputLabel');input.id='invite-default-'+crypto.randomUUID();label.htmlFor=input.id;input.labelElement=label;if(help)wrap.dataset.help=help;wrap.append(label,input);defaultsPanel.append(wrap);}
-            labelControl('Default template',defaultGroup,'Preselected for new invitations and used by /invite. Templates never copy administrator access, passwords or 2FA.');creators.multiple=true;creators.size=5;labelControl('Discord invite creators',creators,'Only selected users with a confirmed Discord link to an enabled Jellyfin account can use /invite.');
+             function labelControl(text,input,help){const wrap=element('div','',input.tagName==='SELECT'?'selectContainer':'inputContainer'),label=element('label',text,input.tagName==='SELECT'?'selectLabel':'inputLabel');input.id='invite-default-'+newId();label.htmlFor=input.id;input.labelElement=label;if(help)wrap.dataset.help=help;wrap.append(label,input);defaultsPanel.append(wrap);}
+             labelControl('Default template',defaultGroup,'Used by /invite unless a template is selected. Templates never copy administrator access, passwords or 2FA.');creators.multiple=true;creators.size=5;labelControl('Discord invite creators',creators,'Only selected users with a confirmed Discord link to an enabled Jellyfin account can use /invite.');
             allowDiscord.type='checkbox';allowDiscord.className='emby-checkbox';allowDiscord.setAttribute('is','emby-checkbox');const allowLabel=element('label','', 'emby-checkbox-label'),outline=element('span','', 'checkboxOutline');outline.append(element('span','', 'material-icons checkboxIcon checkboxIcon-checked check'));allowLabel.append(allowDiscord,element('span','Allow selected linked users to create signup invitations in Discord','checkboxLabel'),outline);defaultsPanel.append(allowLabel);
             const expiry=element('input','', 'emby-input'),daily=element('input','', 'emby-input'),defaultUses=element('input','', 'emby-input'),maxUses=element('input','', 'emby-input'),maxExpiry=element('input','', 'emby-input');
             for(const input of [expiry,daily,defaultUses,maxUses,maxExpiry]){input.type='number';input.required=true;input.setAttribute('is','emby-input');}
@@ -262,43 +269,31 @@
             const creatorPrevious=control('Previous users',()=>creatorPage(Math.max(0,creatorSkip-100))),creatorNext=control('Next users',()=>creatorPage(creatorSkip+100));defaultsPanel.append(creatorPrevious,creatorNext);
             if(api.discordAvailable!==true){creators.parentElement.hidden=true;allowLabel.hidden=true;creatorPrevious.hidden=true;creatorNext.hidden=true;}
             async function loadDefaults(){try{const [value,people]=await Promise.all([api.read('invite-defaults'),api.read('users?skip=0&limit=100')]);if(!alive())return;defaults={...defaults,...value};allowDiscord.checked=!!defaults.discordCreationEnabled;expiry.value=defaults.discordExpiryMinutes;daily.value=defaults.dailyLimit;defaultUses.value=defaults.discordDefaultUses;maxUses.value=defaults.discordMaxUses;maxExpiry.value=defaults.discordMaxExpiryMinutes;creatorSkip=0;renderCreators(people,defaults.allowedCreators||[]);if(defaults.defaultGroupId&&![...defaultGroup.options].some(o=>o.value===defaults.defaultGroupId))defaultGroup.append(new Option('Saved template (another page)',defaults.defaultGroupId));defaultGroup.value=defaults.defaultGroupId||'';defaultsSave.disabled=false;}catch{if(alive()){defaultsSave.disabled=true;status.textContent='Invitation defaults unavailable. Refresh and check account storage health.';}}}
-            const profilePolicy = api.policy || await api.read('invitation-policy');
-            if (!alive()) return { dispose() {} };
-            const profileMode = profilePolicy.configured === true;
-            if (profileMode) groupLabel.textContent = 'Invite profile';
-            let groupEpoch = 0, groupInitialized = false;
-            async function loadGroups() {
-                if (profileMode) {
-                    const selected = group.value;
-                    group.replaceChildren(new Option('Assigned / global default invite profile', ''));
-                    for (const profile of profilePolicy.settings.profiles) group.append(new Option(profile.name, profile.id));
-                    group.value = selected; return;
-                }
-                const view = ++groupEpoch, start = groupSkip, selected = groupInitialized?group.value:defaults.defaultGroupId||'', label = groupInitialized?group.selectedOptions[0]?.textContent:'Saved template (another page)';
-                const groups = await api.read('group-policy/groups?skip=' + start + '&limit=100'); if (!alive() || view !== groupEpoch) return;
-                group.replaceChildren(new Option('Native defaults', ''));
-                if (selected && !(groups.items || []).some(g => g.id === selected)) group.append(new Option(label, selected));
-                for (const item of groups.items || []) group.append(new Option(item.name, item.id)); group.value = selected;
-                groupInitialized=true;
-                const chosen=defaultGroup.value,chosenLabel=defaultGroup.selectedOptions[0]?.textContent;defaultGroup.replaceChildren(new Option('Native defaults',''));for(const option of group.options)if(option.value)defaultGroup.append(new Option(option.textContent,option.value));if(chosen&&![...defaultGroup.options].some(o=>o.value===chosen))defaultGroup.append(new Option(chosenLabel||'Selected template (another page)',chosen));defaultGroup.value=chosen;
+             const profilePolicy = api.policy;
+             const profileMode = profilePolicy.configured === true;
+             let groupEpoch = 0;
+             async function loadGroups() {
+                 const view = ++groupEpoch, start = groupSkip;
+                 const groups = await api.read('group-policy/groups?skip=' + start + '&limit=100'); if (!alive() || view !== groupEpoch) return;
+                 const chosen = defaultGroup.value, option = defaultGroup.selectedOptions[0];
+                 defaultGroup.replaceChildren(new Option('Native defaults',''), ...(groups.items || []).map(item => new Option(item.name, item.id)));
+                 if (chosen && ![...defaultGroup.options].some(value => value.value === chosen)) defaultGroup.append(option);
+                 defaultGroup.value = chosen;
                 const previous = control('Previous templates', async () => { groupSkip = Math.max(0, start - 100); await loadGroups(); }), next = control('Next templates', async () => { groupSkip = start + 100; await loadGroups(); });
                 previous.disabled = start === 0; next.disabled = start + 100 >= groups.total;
-                (defaultsOnly ? defaultPages : groupPages).replaceChildren(previous, next);
+                 defaultPages.replaceChildren(previous, next);
             }
             const defaultPages = element('div'); defaultsPanel.append(defaultPages);
-            const submit = element('button', '', 'raised button-submit emby-button'); submit.append(element('span', 'Request invitation', 'emby-button-foreground')); submit.setAttribute('is', 'emby-button'); submit.type = 'submit'; form.append(submit);
-            submit.disabled = true;
-            const formStatus = element('p'); formStatus.setAttribute('role', 'status');
-            if (create) root.append(form, formStatus);
-            if (defaultsOnly && !profileMode) root.append(defaultsPanel);
-            const issuance = element('div');
-            if (create || browse) root.append(issuance);
+             if (defaultsOnly && !profileMode) root.append(defaultsPanel);
+             const issuance = element('div');
+             if (browse) root.append(issuance);
             const pageSize = 25;
             const pages = Object.fromEntries(['pending','current','archived','closed'].map(scope => [
                 scope, { scope, skip: 0, version: 0, root: element('div') }
             ]));
-            let selected = 'current', dialog, dialogLife, detailOpener, denial, writing = false, refreshNeeded = false, focusId = api.focus, highlightedId;
-            let initializing = true, refreshAt, expiryTimer;
+             let selected = 'current', dialog, dialogLife, detailTarget, denial, writing = false, refreshNeeded = false, focusId = api.focus, highlightedId;
+            let initializing = true, expiryTimer, dirty = false, refreshing;
+            const liveModule = browse ? await import(new URL('invite-assets/invite-live.mjs', personalBase).href) : null;
             const closed = element('details');
             const tabs = element('div', '', 'hubInviteNav');
             tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', 'Invitation lists');
@@ -315,7 +310,7 @@
                 for (const name of ['current', 'archived']) {
                     const page = pages[name], label = name === 'current' ? 'Current' : 'Archived';
                     page.tab = element('button', label, 'emby-button raised'); page.tab.type = 'button';
-                    page.tab.id = 'invite-tab-' + crypto.randomUUID(); page.root.id = page.tab.id + '-panel';
+                     page.tab.id = 'invite-tab-' + newId(); page.root.id = page.tab.id + '-panel';
                     page.tab.setAttribute('role', 'tab'); page.tab.setAttribute('aria-controls', page.root.id);
                     page.root.setAttribute('role', 'tabpanel'); page.root.setAttribute('aria-labelledby', page.tab.id);
                     page.tab.onclick = () => { if (writing || selected === name) return; select(name); scheduleExpiry(); void load(page).catch(report); };
@@ -338,12 +333,20 @@
                 if (!dialog) return;
                 for (const n of dialog.querySelectorAll('input,textarea')) n.value = '';
                 dialog.close(); dialog.remove(); dialog = null;
-                if (alive() && detailOpener?.isConnected) detailOpener.focus();
+                 const { page, id } = detailTarget;
+                 detailTarget = null;
+                 if (alive()) {
+                     const row = [...page.root.querySelectorAll('tr[data-invite-id]')].find(row => row.dataset.inviteId === id);
+                     const opener = row?.querySelector('[data-action="details"]') || page.root.querySelector('.hubTableWrap');
+                     if (!opener) page.root.tabIndex = -1;
+                     (opener || page.root).focus();
+                 }
+                update();
             }
             const localError = (area, error) => { area.className = 'hubError'; area.setAttribute('role', 'alert'); area.textContent = error.message; };
             const creator = item => item.createdByName ? item.createdByName + ' (' + item.createdBy + ')' : item.createdBy || 'Unavailable';
-            async function openDetail(item, opener) {
-                closeDetail(); const life = new AbortController(); dialogLife = life; detailOpener = opener;
+             async function openDetail(item, page) {
+                 closeDetail(); const life = new AbortController(); dialogLife = life; detailTarget = { page, id: item.id };
                 dialog = element('dialog', '', 'dialog accountHubDialog'); dialog.setAttribute('aria-label', 'Invitation details');
                 const body = element('div', '', 'hubDialogContent'), feedback = element('p'); feedback.setAttribute('role', 'status');
                 body.append(element('h3', 'Invitation details'), feedback, control('Close', closeDetail)); dialog.append(body); document.body.append(dialog);
@@ -354,22 +357,28 @@
                     const data = await api.read('invites/' + item.id, life.signal); if (!alive() || life.signal.aborted) return;
                     const detail = data.invitation || item;
                      const info = element('dl');
-                     for (const [key, value] of [['Status', statusBadge(detail.status)], ['Denial reason', detail.denialReason], ['Creator', creator(detail)], ['Created', new Date(detail.createdAt || item.createdAt).toLocaleString()], ['Permission template', templateName(detail)], ['Uses', detail.completedUses + ' completed / ' + detail.reservedUses + ' reserved / ' + detail.maxUses + ' maximum'], ['Invitation ID', item.id]]) {
+                      for (const [key, value] of [['Status', statusBadge(detail.status)], ['Denial reason', detail.denialReason], ['Creator', creator(detail)], ['Requested', liveModule.invitationTime(detail.createdAt || item.createdAt)], ['Permission template', templateName(detail)], ['Uses', detail.completedUses + ' completed / ' + detail.reservedUses + ' reserved / ' + detail.maxUses + ' maximum'], ['Invitation ID', item.id]]) {
                          if (!value) continue;
                          const row = element('dd'); row.append(value); info.append(element('dt', key), row);
                      }
                     const edits = element('form', '', 'hubCompactFields');
-                    const editField = (name, type, value) => { const wrap = element('div', '', 'inputContainer'), label = element('label', name, 'inputLabel'), input = element('input', '', 'emby-input'); input.id = 'invite-edit-' + crypto.randomUUID(); input.type = type; input.value = value; label.htmlFor = input.id; input.labelElement = label; input.setAttribute('is', 'emby-input'); wrap.append(label, input); edits.append(wrap); return input; };
+                     const editField = (name, type, value) => { const wrap = element('div', '', 'inputContainer'), label = element('label', name, 'inputLabel'), input = element('input', '', 'emby-input'); input.id = 'invite-edit-' + newId(); input.type = type; input.value = value; label.htmlFor = input.id; input.labelElement = label; input.setAttribute('is', 'emby-input'); wrap.append(label, input); edits.append(wrap); return input; };
                     const memo = editField('Administrator note', 'text', detail.note || ''); memo.maxLength = 500;
                     const count = editField('Maximum uses', 'number', detail.maxUses); count.min = Math.max(1, detail.reservedUses); count.max = detail.status === 'active' ? detail.maxUses : 100; count.required = true;
                     // Keep the original instant when unchanged; local minute formatting must not round expiry.
-                    const localDate = new Date(detail.expiresAt); const localText = new Date(localDate.getTime() - localDate.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-                    const expiry = editField('Expires', 'datetime-local', localText); expiry.required = true;
+                     const deferred = Number.isFinite(detail.expiresInMinutes);
+                     const localDate = new Date(detail.expiresAt);
+                     const localText = Number.isFinite(detail.expiresAt)
+                         ? new Date(localDate.getTime() - localDate.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
+                     const expiry = deferred ? editField('Link lifetime (minutes)', 'number', detail.expiresInMinutes) : editField('Expires', 'datetime-local', localText);
+                     expiry.required = true;
+                     if (deferred) { expiry.min = 15; expiry.max = detail.status === 'active' ? detail.expiresInMinutes : 43200; }
                     const save = element('button', 'Save invitation', 'emby-button raised'); save.type = 'submit'; edits.append(save);
-                    const editable = ['active','pending_approval'].includes(detail.status) && detail.expiresAt > Date.now(); for (const n of edits.querySelectorAll('input,button')) n.disabled = !editable;
+                     const editable = ['active','pending_approval'].includes(detail.status) && (deferred || detail.expiresAt > Date.now()); for (const n of edits.querySelectorAll('input,button')) n.disabled = !editable;
                      body.append(info, element('p', 'To change the template or expand an active invitation, create a replacement.'), edits);
                     edits.onsubmit = async event => { event.preventDefault(); if (life.signal.aborted || save.disabled || !edits.reportValidity()) return; save.disabled = true; feedback.textContent = 'Saving…'; feedback.className = '';
-                        try { await api.write('invites/' + item.id + '/edit', { note: memo.value, maxUses: Number(count.value), expiresAt: expiry.value === localText ? detail.expiresAt : new Date(expiry.value).getTime() }, 'Configuration', life.signal); if (!alive() || life.signal.aborted) return; closeDetail(); await refresh(); }
+                         const time = deferred ? {expiresInMinutes:Number(expiry.value)} : {expiresAt:expiry.value === localText ? detail.expiresAt : new Date(expiry.value).getTime()};
+                         try { await api.write('invites/' + item.id + '/edit', { note: memo.value, maxUses: Number(count.value), ...time }, 'Configuration', life.signal); if (!alive() || life.signal.aborted) return; closeDetail(); await refresh(); }
                         catch (error) { if (!life.signal.aborted) localError(feedback, error); }
                         finally { if (!life.signal.aborted) save.disabled = false; }
                     };
@@ -378,7 +387,7 @@
                 } catch (error) { if (!life.signal.aborted) localError(feedback, error); }
             }
             const eraseLink = () => { for (const input of issuance.querySelectorAll('input')) input.value = ''; issuance.replaceChildren(); };
-            const dispose = () => { disposed = true; clearTimeout(expiryTimer); closeDetail(); eraseLink(); denial?.close(); note.value = ''; root.replaceChildren(); };
+             const dispose = () => { disposed = true; clearTimeout(expiryTimer); closeDetail(); eraseLink(); denial?.close(); root.replaceChildren(); };
             api.signal?.addEventListener('abort', dispose, { once: true });
             function report(error) { if (alive() && error.name !== 'AbortError') status.textContent = error.message; }
             const templateName = item => item.groupId ? api.templates?.find(g => g.id === item.groupId)?.name ||
@@ -390,38 +399,69 @@
                 const promise = api.read(`invites?scope=${page.scope}&skip=${start}&limit=${pageSize}`).then(response => {
                     if (alive() && version === page.version) { renderPage(page, response); scheduleExpiry(); }
                 }).finally(() => {
-                    if (version === page.version) { page.loading = null; page.root.removeAttribute('aria-busy'); }
+                     if (version === page.version) { page.loading = null; page.root.removeAttribute('aria-busy'); queueMicrotask(update); }
                 });
                 page.loading = { start, promise };
                 return promise;
             }
-            async function refresh() {
-                refreshAt = Date.now();
+            function refresh() {
+                if (refreshing) return refreshing;
+                dirty = false;
                 const visible = [pages.pending, pages[selected]];
                 if (selected === 'current' && closed.open) visible.push(pages.closed);
                 // A read started before a decision must never stand in for the post-commit read.
                 for (const page of visible) page.loading = null;
-                const results = await Promise.allSettled(visible.map(page => load(page)));
-                refreshNeeded = results.some(result => result.status === 'rejected');
-                for (const result of results) if (result.status === 'rejected') report(result.reason);
+                refreshing = Promise.allSettled(visible.map(page => load(page))).then(results => {
+                    refreshNeeded = results.some(result => result.status === 'rejected');
+                    for (const result of results) if (result.status === 'rejected') report(result.reason);
+                }).finally(() => { refreshing = null; update(); });
+                return refreshing;
             }
             function renderPage(page, response) {
-                const list = page.root, start = page.skip = response.skip ?? 0;
-                const view = page.version;
-                const activeElement = list.contains(document.activeElement) ? document.activeElement : null;
-                const activeRow = activeElement?.closest('tr')?.dataset.inviteId;
-                const activeAction = activeElement?.dataset.action;
-                list.replaceChildren();
-                const rows = response.items || [];
-                page.expires = Math.min(...rows.map(row => row.expiresAt).filter(Number.isFinite), Infinity);
-                if (!rows.length) { list.append(element('p', 'No ' + (page.scope === 'pending' ? 'pending approvals' : page.scope + ' invitations') + '.')); return; }
-                const wrap = element('div', '', 'hubTableWrap'), table = element('table', '', 'tbl hubTable'), head = element('thead'), heading = element('tr'), tbody = element('tbody');
-                wrap.tabIndex = 0; wrap.setAttribute('role', 'region'); wrap.setAttribute('aria-label', page.scope === 'pending' ? 'Pending approvals' : page.scope + ' invitations');
-                for (const text of ['Invitation', 'Status', 'Actions', 'Uses / maximum', 'Creator', 'Created', 'Expires', 'Permission template']) { const th = element('th', text); th.scope = 'col'; heading.append(th); } head.append(heading); table.append(head, tbody); wrap.append(table); list.append(wrap);
+                 const list = page.root, start = response.skip ?? 0;
+                 const view = page.version;
+                 const previousWrap = list.querySelector('.hubTableWrap');
+                  const pageChanged = start !== page.skip;
+                 page.skip = start;
+                 const activeElement = list.contains(document.activeElement) ? document.activeElement : null;
+                 const activeRow = activeElement?.closest('tr')?.dataset.inviteId;
+                 const activeAction = activeElement?.dataset.action;
+                 let focusTarget;
+                  const rows = response.items || [];
+                 page.expires = Math.min(...rows.map(row => row.expiresAt).filter(Number.isFinite), Infinity);
+                 if (!rows.length) {
+                     const empty = element('p', 'No ' + (page.scope === 'pending' ? 'pending approvals' : page.scope + ' invitations') + '.');
+                      list.replaceChildren(empty);
+                     if (activeElement) { empty.tabIndex = -1; empty.focus({ preventScroll: true }); }
+                     return;
+                 }
+                  const wrap = previousWrap || element('div', '', 'hubTableWrap');
+                  const table = previousWrap?.querySelector('table') || element('table', '', 'tbl hubTable hubInviteTable');
+                  const tbody = element('tbody');
+                  if (!previousWrap) {
+                      wrap.tabIndex = 0;
+                      wrap.setAttribute('role', 'region');
+                      wrap.setAttribute('aria-label', page.scope === 'pending' ? 'Pending approvals' : page.scope + ' invitations');
+                      const head = element('thead'), heading = element('tr');
+                      for (const text of ['Invitation', 'Status', 'Actions', 'Uses / maximum', 'Creator', 'Requested', 'Expires', 'Permission template']) {
+                          const th = element('th', text);
+                          th.scope = 'col';
+                          heading.append(th);
+                      }
+                      head.append(heading);
+                      table.append(head);
+                      wrap.append(table);
+                  }
                 for (const item of rows) {
                     const tr = element('tr'), actionCell = element('td'), section = element('div', '', 'hubInviteActions hubInviteRowActions'); actionCell.append(section);
                     tr.dataset.inviteId = item.id; tr.tabIndex = -1;
-                      for (const text of [item.note || item.id || 'Invitation', item.status, item.completedUses + ' / ' + item.maxUses + ' (' + item.reservedUses + ' reserved)', creator(item), new Date(item.createdAt).toLocaleString(), new Date(item.expiresAt).toLocaleString(), templateName(item)]) tr.append(element('td', String(text)));
+                        for (const text of [item.note || item.id || 'Invitation', item.status, item.completedUses + ' / ' + item.maxUses + ' (' + item.reservedUses + ' reserved)', item.createdByName || creator(item), liveModule.invitationTime(item.createdAt), liveModule.invitationTime(item.expiresAt), templateName(item)]) tr.append(element('td', String(text)));
+                       if (page.scope === 'pending' && item.dailyLimit != null) {
+                           const quota = mark(element('span', `${item.dailyUsed} / ${item.dailyLimit} today`, 'hubInviteBadge hubInviteQuota'), '◷',
+                               item.dailyUsed >= item.dailyLimit ? 'warning' : 'neutral');
+                           quota.title = 'Invitation requests in the last 24 hours';
+                           tr.children[3].append(quota);
+                       }
                       const state = page.scope === 'closed' && item.expiresAt <= Date.now() && ['active','pending_approval'].includes(item.status) ? 'expired' : item.status;
                       tr.children[1].replaceChildren(state === 'active' && page.scope === 'closed' ? mark(element('span', 'Used up', 'hubInviteBadge'), '–', 'neutral') : statusBadge(state));
                      if (item.denialReason) tr.children[1].append(element('p', 'Denial reason: ' + item.denialReason, 'hubInviteNote'));
@@ -440,7 +480,9 @@
                               writing = true; button.disabled = true;
                              try {
                                 eraseLink();
-                                 const result = await api.write('invites/' + item.id + '/' + action, payload, action === 'revoke' || action === 'archive' ? 'Destructive' : 'Configuration');
+                                  const result = await api.write('invites/' + item.id + '/' + action,
+                                      item.approvalSnapshot && ['approve','deny'].includes(action) ? {...payload, approvalSnapshot:item.approvalSnapshot} : payload,
+                                      action === 'revoke' || action === 'archive' ? 'Destructive' : 'Configuration');
                                  if (!alive()) return;
                                   if (action === 'resend' && result.oneTimeLink) addOneTimeLink(issuance, result.oneTimeLink);
                                   status.textContent = action === 'approve' ? 'Invitation approved. The requester can view the link in Notifications.' :
@@ -448,14 +490,20 @@
                                   await refresh();
                              } catch (error) {
                                  if (!error.commandNotDispatched) {
-                                      if (alive()) { status.textContent = 'The change could not be confirmed. Check the updated invitation before trying again.'; await refresh(); }
+                                       if (alive()) {
+                                           const current = await api.read('invites/' + item.id).catch(() => null);
+                                           await refresh();
+                                           if (alive()) status.textContent = current && ['approve','deny'].includes(action)
+                                               ? decisionStatus(action, item, current.invitation, error) : error.message;
+                                       }
                                  }
-                             } finally { writing = false; if (alive()) button.disabled = false; }
+                              } finally { writing = false; if (alive()) button.disabled = false; update(); }
                          }
                           button.addEventListener('click', event => {
                               if (action !== 'deny') { void submit(); return; }
                               if (!alive() || !tr.isConnected || view !== page.version || writing || denial?.popup.open) return;
-                              denial = decisionDialog('Deny invitation', anchorFor(event), api.signal);
+                               denial = decisionDialog('Deny invitation', anchorFor(event), api.signal);
+                               denial.popup.addEventListener('close', update, { once: true });
                               const form = element('form', '', 'hubInviteDenyForm');
                               const reason = addReason(form);
                               const confirm = mark(element('button', 'Deny invitation', 'emby-button hubInviteDecision'), '×', 'error');
@@ -470,20 +518,33 @@
                              };
                          }); section.append(button);
                     }
-                     const detail = control('Details', () => openDetail(item, detail));
+                      const detail = control('Details', () => openDetail(item, page));
                      detail.dataset.action = 'details'; section.append(detail);
                      if (item.id === highlightedId && item.id !== focusId) highlight(tr);
-                     if (activeRow === item.id && activeAction) {
-                         ([...section.children].find(button => button.dataset.action === activeAction) || tr).focus({ preventScroll: true });
+                      if (activeRow === item.id) {
+                          focusTarget = [...section.children].find(button => activeAction && button.dataset.action === activeAction) || tr;
                      }
                 }
-                const pagination = element('div', '', 'hubInviteActions');
+                 const pagination = element('div', '', 'hubPagination');
                 const label = page.scope === 'pending' ? 'requests' : 'invitations';
                 const previous = control('Previous ' + label, () => load(page, Math.max(0, start - pageSize)));
                 const next = control('Next ' + label, () => load(page, start + pageSize));
-                previous.disabled = start === 0; next.disabled = start + pageSize >= response.total;
-                pagination.append(previous, element('span', `${start + 1}–${start + rows.length} of ${response.total}`), next);
-                list.append(pagination);
+                 previous.disabled = start === 0; next.disabled = start + pageSize >= response.total;
+                 previous.dataset.action = 'previous-page'; next.dataset.action = 'next-page';
+                 pagination.append(previous, element('span', `${start + 1}–${start + rows.length} of ${response.total}`), next);
+                 if (previousWrap) {
+                     // Keep native keyboard scrolling in progress while live results replace the rows.
+                     table.tBodies[0].replaceWith(tbody);
+                     wrap.nextElementSibling.replaceWith(pagination);
+                 } else {
+                     table.append(tbody);
+                     list.replaceChildren(wrap, pagination);
+                 }
+                 if (pageChanged) wrap.scrollLeft = 0;
+                 if (activeElement && activeElement !== wrap) {
+                     const pager = [previous, next].find(button => !button.disabled && button.dataset.action === activeAction);
+                     (focusTarget || pager || wrap).focus({ preventScroll: true });
+                 }
                 if (focusId && response.focused === focusId) {
                     const row = [...tbody.rows].find(tr => tr.dataset.inviteId === focusId);
                     focusId = null;
@@ -501,51 +562,6 @@
                     highlightedId = null; row.classList.remove('hubInviteTarget', 'hubInviteFlash'); row.removeAttribute('aria-current');
                 }, { once: true });
             }
-            form.addEventListener('submit', async event => {
-                event.preventDefault(); if (!alive() || submit.disabled || writing) return;
-                if (refreshNeeded) { await refresh(); return; }
-                submit.disabled = true; writing = true;
-                try {
-                    eraseLink();
-                    const result = await api.write('invites', { expiresInMinutes: Number(minutes.value), maxUses: Number(uses.value), note: note.value,
-                        ...(profileMode ? { profileId: group.value || null } : { groupId: group.value || null }) }, 'Configuration');
-                    if (!alive()) return;
-                    if (result.oneTimeLink) addOneTimeLink(issuance, result.oneTimeLink);
-                    status.textContent = (result.result?.status || result.status) === 'active' ? 'Invitation issued.' : 'Request saved.';
-                    select('current'); pages.current.skip = pages.pending.skip = 0;
-                    await refresh();
-                } catch (error) { report(error); if (alive() && !error.commandNotDispatched) await refresh(); }
-                finally { writing = false; if (alive()) submit.disabled = false; }
-            });
-            async function initializeForm() {
-                if (profileMode) {
-                    const options = await api.read('self/invites/options');
-                    if (!alive()) return;
-                    await loadGroups();
-                    if (options.profile) group.options[0].textContent = options.profile.name + ' (default)';
-                    function applyLimits() {
-                        const profile = group.value ? profilePolicy.settings.profiles.find(p => p.id === group.value) : options.profile;
-                        const enabled = !!profile && options.effective?.allowed === true;
-                        submit.disabled = !enabled;
-                        if (!enabled) {
-                            formStatus.textContent = options.effective?.allowed === true ? 'Choose an invitation profile.' : 'Your account cannot create invitations.';
-                            return;
-                        }
-                        formStatus.textContent = '';
-                        minutes.min = profile.minExpiryMinutes; minutes.max = profile.maxExpiryMinutes; minutes.value = profile.defaultExpiryMinutes;
-                        uses.min = profile.minUses; uses.max = profile.maxUses; uses.value = profile.defaultUses;
-                    }
-                    group.addEventListener('change', applyLimits);
-                    applyLimits();
-                    return;
-                }
-                else {
-                    if (defaultsOnly) await loadDefaults();
-                    else defaults = { ...defaults, ...await api.read('invite-defaults') };
-                    if (alive()) await loadGroups();
-                }
-                if (alive()) submit.disabled = false;
-            }
             async function initializeLists() {
                 if (focusId) {
                     const response = await api.read(`invites?scope=current&limit=${pageSize}&focus=${encodeURIComponent(focusId)}`);
@@ -558,29 +574,28 @@
                     await Promise.all([pages.pending, pages[selected]].filter(page => page !== target).map(page => load(page)));
                 } else await refresh();
             }
-            const update = event => {
-                if (!alive() || initializing || writing || dialog?.open || denial?.popup.open || document.hidden) return false;
-                if ([pages.pending, pages[selected], pages.closed].some(page => page.loading)) return false;
-                if (event && event.type !== 'account-hub-invites-changed' && Date.now() - refreshAt < 750) return false;
-                void refresh();
-                return true;
-            };
+            function update() {
+                if (!dirty || !alive() || initializing || refreshing || writing || dialog?.open || denial?.popup.open || document.hidden) return;
+                if (![pages.pending, pages[selected], pages.closed].some(page => page.loading)) void refresh();
+            }
+            function invalidate() { dirty = true; update(); }
             function scheduleExpiry() {
                 clearTimeout(expiryTimer);
                 const nearest = Math.min(pages.pending.expires ?? Infinity, selected === 'current' ? pages.current.expires ?? Infinity : Infinity);
                 const delay = nearest - Date.now();
                 if (!api.signal || !Number.isFinite(delay) || delay < 0 || document.hidden) return;
-                expiryTimer = setTimeout(() => { if (!update() && alive() && !document.hidden) expiryTimer = setTimeout(update, 5000); },
-                    Math.min(delay + 500, 2147483647));
+                expiryTimer = setTimeout(invalidate, Math.min(delay + 100, 2147483647));
             }
             if (browse && api.signal) {
-                document.addEventListener('visibilitychange', update, { signal: api.signal });
-                window.addEventListener('focus', update, { signal: api.signal });
-                window.addEventListener('account-hub-invites-changed', update, { signal: api.signal });
-                window.addEventListener('account-hub-invite-notices-changed', update, { signal: api.signal });
+                if (api.sessionToken) liveModule.watchInvitations(personalBase, api.sessionToken, api.signal, invalidate);
             }
-            await Promise.all([initializeForm().catch(report), ...(browse ? [initializeLists().catch(report)] : [])]);
+             if (browse) await initializeLists().catch(report);
+             else if (!profileMode) {
+                 await loadDefaults();
+                 if (alive()) await loadGroups().catch(report);
+             }
             initializing = false;
+            update();
             if (browse) scheduleExpiry();
             // Parent must call dispose on navigation so the one-time link is erased.
             return { dispose };

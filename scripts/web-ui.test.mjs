@@ -109,19 +109,15 @@ automaticTest('rule deletion focuses canvas and navigation preserves redo withou
     const transform=f.d.querySelector('.ar-stage').style.transform;historyKey(f.w,'redo',viewport);await turn();assert(!f.d.querySelector('[data-id=condition]'));assert.equal(f.d.querySelector('.ar-stage').style.transform,transform);assert.equal(f.d.activeElement,f.d.querySelector('.ar-viewport'));
     assert(!f.calls.some(c=>c.method==='PUT'||/\/run$|\/preview$/.test(c.path)));
 });
-automaticTest('rule group movement commits once and saved rules retain all inputs',async t=>{
+automaticTest('rule Save shortcut submits one reviewed draft with every input connection intact',async t=>{
     const f=await consolidatedRules(t);f.d.querySelector('[data-workspace-panel=rules]').hidden=false;await f.edit();
     const read=()=>JSON.parse(f.d.querySelector('#arRules').value).rules[0].circuit.nodes;
-    const before=read(),card=id=>f.d.querySelector(`[data-id=${id}]`);
-    const send=(element,type,clientX,clientY,keys={})=>element.dispatchEvent(new f.w.MouseEvent(type,{clientX,clientY,bubbles:true,cancelable:true,...keys}));
-    for(const id of ['native','condition','delete','delete'])send(card(id),'click',50,50,{ctrlKey:true});
-    send(card('condition'),'pointerdown',50,50);send(card('condition'),'pointermove',80,68);
-    assert.deepEqual(read(),before,'an in-progress move is not part of the save draft');
-    send(card('condition'),'pointerup',80,68);
-    const expected=before.map(n=>n.id==='delete'?n:{...n,x:n.x+50,y:n.y+30});
+    const before=read(),viewport=f.d.querySelector('.ar-viewport'),input=f.d.querySelector('[aria-label="Condition value"]');
+    input.value='1980';input.dispatchEvent(new f.w.Event('change'));
+    const expected=before.map(n=>n.id==='condition'?{...n,condition:{...n.condition,value:1980}}:n);
     assert.deepEqual(read(),expected);
-    historyKey(f.w,'undo',card('condition'));await turn();assert.deepEqual(read(),before);
-    historyKey(f.w,'redo',card('condition'));await turn();assert.deepEqual(read(),expected);
+    historyKey(f.w,'undo',viewport);await turn();assert.deepEqual(read(),before);
+    historyKey(f.w,'redo',viewport);await turn();assert.deepEqual(read(),expected);
     assert(!f.calls.some(c=>c.method==='PUT'||/\/run$/.test(c.path)));
     f.d.querySelector('.ar-viewport').dispatchEvent(new f.w.KeyboardEvent('keydown',{key:'s',ctrlKey:true,bubbles:true,cancelable:true}));await turn();
     const saves=f.calls.filter(c=>c.method==='PUT');assert.equal(saves.length,1);
@@ -138,8 +134,8 @@ automaticTest('rule logic-gate names are fixed type labels, not rename controls 
 });
 automaticTest('adding XOR on the canvas is undoable and cannot silently form an incomplete executable graph',async t=>{
     const f=await consolidatedRules(t);await f.edit();const read=()=>JSON.parse(f.d.querySelector('#arRules').value).rules[0].circuit,initial=JSON.stringify(read());
-    f.d.querySelector('[aria-label="Add block"]').click();
-    const xor=[...f.d.querySelectorAll('.ar-canvas-menu button')].find(b=>b.textContent==='XOR');assert(xor);xor.click();
+    f.d.querySelector('.ar-palette button[aria-label^="XOR"]').click();
+    f.d.querySelector('.ar-viewport').dispatchEvent(new f.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     const graph=read();assert(graph.nodes.some(n=>n.id==='condition'));assert(graph.nodes.some(n=>n.kind==='xor'));assert.throws(()=>f.w.RemovalCircuit.check(graph));
     historyKey(f.w,'undo');await turn();assert.equal(JSON.stringify(read()),initial);assert(!f.calls.some(c=>c.method==='PUT'||/\/run$|\/preview$/.test(c.path)));
 });
@@ -161,6 +157,29 @@ automaticTest('embedded rule lifecycle clears retained commands without forging 
     assert(!f.calls.some(c=>c.path.endsWith('/run')));assert.equal(f.d.querySelector('#arRuleCards').textContent,'');
     const reads=f.calls.filter(c=>c.method==='GET').length;outer.dispatchEvent(new f.w.Event('viewshow'));await turn();
     assert.equal(f.calls.filter(c=>c.method==='GET').length,reads+1);assert.deepEqual(forged,[]);
+});
+automaticTest('history events after Jellyfin shows the rules restore the draft without submitting it', async t => {
+    const f = await consolidatedRules(t);
+    await f.edit();
+    const input = f.d.querySelector('[aria-label="Condition value"]');
+    input.value = '1985';
+    input.dispatchEvent(new f.w.Event('change'));
+    const page = f.d.querySelector('#deletionQueueAdmin');
+    page.dispatchEvent(new f.w.Event('viewhide', { bubbles: true }));
+    page.dispatchEvent(new f.w.Event('pagehide', { bubbles: true }));
+    f.w.dispatchEvent(new f.w.HashChangeEvent('hashchange'));
+    assert.equal(f.d.querySelector('#arRuleCards').textContent, '');
+    const reads = f.calls.filter(call => call.method === 'GET').length;
+    page.dispatchEvent(new f.w.Event('viewshow', { bubbles: true }));
+    page.dispatchEvent(new f.w.Event('pageshow', { bubbles: true }));
+    f.w.dispatchEvent(new f.w.PopStateEvent('popstate'));
+    f.w.dispatchEvent(new f.w.HashChangeEvent('hashchange'));
+    await turn();
+    assert.equal(f.d.querySelector('#arForm').getAttribute('aria-busy'), 'false');
+    assert.equal(JSON.parse(f.d.querySelector('#arRules').value).rules[0].conditions[0].value, 1985);
+    assert.match(f.d.querySelector('[data-rule-draft]').textContent, /Unsaved changes/);
+    assert.equal(f.calls.filter(call => call.method === 'GET').length, reads + 1);
+    assert(!f.calls.some(call => call.method !== 'GET' && !call.path.endsWith('/media/testable')));
 });
 automaticTest('integrated rules cannot run over unsaved enablement changes or across a session switch',async t=>{
     const f=await consolidatedRules(t);await f.edit();
@@ -631,10 +650,17 @@ notificationTest('Notification settings use native fields and erase unsaved secr
     const dom = new JSDOM('<main></main>', { runScripts: 'outside-only', url: 'https://example.test/web/' });
     const { window } = dom; window.eval(await source('modules/notifications/src/AccountHub.Notifications/Web/settings.js'));
     const cleanup = await window.AccountHubNotificationSettings.mount(window.document.querySelector('main'), async path => path.includes('deliveries') ? { deliveries: [] } : { revision: 0, notificationDays: 90, routes: [] });
-    [...window.document.querySelectorAll('button')].find(n => n.textContent === 'Add route').click(); await turn();
+    [...window.document.querySelectorAll('button')].find(n => n.textContent === 'Add signed webhook').click(); await turn();
     assert.equal(window.document.querySelectorAll('textarea').length, 0);
     assert(window.document.querySelector('select.emby-select'));
-    const secret = window.document.querySelector('input[type=password]'); secret.value = 'unsaved-test-secret'; cleanup(); assert.equal(secret.value, ''); assert.equal(window.document.querySelector('main').children.length, 0); dom.window.close();
+    const [destination, secret] = window.document.querySelectorAll('input[type=password]');
+    destination.value = 'https://example.test/unsaved-test-destination';
+    secret.value = 'unsaved-test-secret';
+    cleanup();
+    assert.equal(destination.value, '');
+    assert.equal(secret.value, '');
+    assert.equal(window.document.querySelector('main').children.length, 0);
+    dom.window.close();
 });
 notificationTest('Registered notification layout editor saves only layout with the current source revision', async () => {
     const dom = new JSDOM('<main></main>', { runScripts: 'outside-only', url: 'https://example.test/web/' });
@@ -892,7 +918,9 @@ hubTest('People distinguishes a saved Seerr link from verified Discord identity 
     };
     await f.tab('People');
     const row=f.content.querySelector('tbody tr');
-    assert.match(row.textContent,/Administrator.*Active.*Discord · Linked.*Seerr · Saved link/);
+    assert.match(row.textContent,/Administrator.*Active/);
+    assert.deepEqual([...row.querySelectorAll('.hubLinkedAccounts [role=img]')].map(mark=>mark.getAttribute('aria-label')),
+        ['Discord: Verified link','Seerr: Saved link']);
     assert([...row.querySelectorAll('button')].find(b=>b.textContent==='Edit access').disabled);
     assert.equal(row.querySelector('details').open,false);
 });

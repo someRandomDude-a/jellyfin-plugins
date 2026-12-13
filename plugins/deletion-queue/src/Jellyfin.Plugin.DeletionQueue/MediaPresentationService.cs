@@ -15,7 +15,7 @@ namespace Jellyfin.Plugin.DeletionQueue;
 
 public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManager library, ICollectionManager collections,
     IItemPersistenceService persistence, IApplicationPaths paths, ArtworkRenderer renderer, TimeProvider clock,
-    TargetResolver? targets = null, LiveIdentity? identity = null, RuleStore? ruleStore = null)
+    TargetResolver? targets = null, LiveIdentity? identity = null, RuleStore? ruleStore = null, RequestWorkflowService? workflows = null)
 {
     private readonly SemaphoreSlim gate = new(1);
     private readonly Dictionary<string, (string Input, string Output)> renderedArtwork = [];
@@ -124,6 +124,37 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
         } finally { gate.Release(); }
     }
 
+    public async Task<MediaPresentationSettings> SavePresetAsync(string id, ArtworkPreset? previous, ArtworkPreset? preset,
+        Action authorize, CancellationToken ct)
+    {
+        if (!WorkflowGraphRules.Identifier(id) || previous is null && preset is null ||
+            previous is not null && previous.Id != id || preset is not null && preset.Id != id)
+            throw new QueueException("InvalidArtworkPreset");
+        preset?.Validate();
+        await gate.WaitAsync(ct);
+        try
+        {
+            return runtime.Write(Guid.NewGuid(), "administrator", "MediaPresentationConfigured", state =>
+            {
+                authorize();
+                var current = state.Presentation.Settings;
+                var presets = current.ArtworkPresets ?? [];
+                var saved = presets.SingleOrDefault(p => p.Id == id);
+                if (System.Text.Json.JsonSerializer.Serialize(saved) != System.Text.Json.JsonSerializer.Serialize(previous))
+                    throw new QueueException("RevisionChanged");
+                ArtworkPreset[] updated = saved is null ? [.. presets, preset!] : preset is null
+                    ? presets.Where(p => p.Id != id).ToArray() : presets.Select(p => p.Id == id ? preset : p).ToArray();
+                var next = current with { Revision = checked(current.Revision + 1), ArtworkPresets = updated };
+                next.Validate();
+                state.Presentation.UpdateSettings(next);
+                if (System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(state).Length > 3 * 1024 * 1024)
+                    throw new QueueException("PresentationStorageLimit");
+                return next;
+            });
+        }
+        finally { gate.Release(); }
+    }
+
     public MediaPresentationSettings SaveHandlerArtwork(string handlerId, long revision, HandlerArtworkSettings? artwork, Action authorize) =>
         runtime.Write(Guid.NewGuid(), "administrator", "HandlerArtworkConfigured", state => {
             authorize();
@@ -162,6 +193,23 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
 
     private bool VisibleToOwner(Proposal proposal) =>
         identity?.Account(proposal.OwnerId).Enabled == true && targets?.Accessible(proposal.OwnerId, proposal.Target) == true;
+
+    private static DateTimeOffset? HandlerArtworkDeadline(QueueState state, Proposal proposal, WorkflowGraph graph,
+        IReadOnlyDictionary<string, DateTimeOffset> activeDelays, DateTimeOffset now)
+    {
+        if (!ArrRemovalRules.ExecutionEnabled(state, proposal.Target) ||
+            proposal.LastCheckedAt is not { } checkedAt || checkedAt > now || checkedAt < now.AddMinutes(-2) ||
+            proposal.LastCheckEvidence is not { } evidence || RequestWorkflowRules.SafetyFailure(state, proposal, evidence, now) is not null)
+            return null;
+
+        // A generic workflow may have multiple branches with different delays.
+        // Only show a date when a single running delay directly gates all removal.
+        var removal = graph.Nodes.Where(node => node.Kind == WorkflowNodeKind.Remove || node.ActionKind == WorkflowActionKind.RemoveMedia)
+            .Select(node => node.Id).ToHashSet();
+        var gates = graph.Wires.Where(wire => removal.Contains(wire.To)).ToArray();
+        return removal.Count == 1 && gates.Length == 1 && gates[0].Output == "out" &&
+            activeDelays.TryGetValue(gates[0].From, out var deadline) ? deadline : null;
+    }
 
     private bool CurrentRule(RulePresentationIntent intent, Configuration? configuration)
     {
@@ -283,14 +331,36 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
             var wanted = new Dictionary<Guid, ArtworkPlan>();
             var defaultArtwork = new HandlerArtworkSettings(settings.OverlaysEnabled, settings.Portrait, settings.Landscape);
             var now = clock.GetUtcNow();
+            var refreshed = new Dictionary<Guid, (WorkflowPresentationAction[] Actions, DateTimeOffset? Deadline)>();
+            (WorkflowPresentationAction[] Actions, DateTimeOffset? Deadline) Refresh(Proposal proposal)
+            {
+                if (refreshed.TryGetValue(proposal.Id, out var snapshot)) return snapshot;
+                var (handler, actions) = presentation[proposal.Id];
+                if (handler is null || workflows is null || !state.ClockHealthy || !RequestWorkflowService.Mutable(proposal) ||
+                    QueueRules.HistoricalMediaNeedsReview(proposal) || proposal.Workflow is not { Runtime: var binding } ||
+                    binding.ExecutionFingerprint != WorkflowGraphRules.ExecutionFingerprint(handler.Graph))
+                    return ([], proposal.Workflow is null ? QueueRules.Project(state, proposal, proposal.OwnerId, now).ScheduledFor : null);
+                var committed = actions.Where(action => action.ActionKind == WorkflowActionKind.UpdateArtwork).Select(action => action.Id).ToHashSet();
+                var context = workflows.Context(state, proposal, graph: handler.Graph) with { Now = now };
+                var result = WorkflowEvaluator.RefreshArtwork(handler.Graph, binding, context, committed);
+                return refreshed[proposal.Id] = (result.Actions, HandlerArtworkDeadline(state, proposal, handler.Graph, result.ActiveDelays, now));
+            }
+
+            DateTimeOffset? SharedDeadline(Proposal[] proposals)
+            {
+                var dates = proposals.Select(proposal => Refresh(proposal).Deadline).ToArray();
+                return dates.All(date => date is not null) ? dates.Min() : null;
+            }
+
             foreach (var id in state.Policy.Suspended ? [] : requests.Keys.Union(ruleIntents.Keys)) {
+                ct.ThrowIfCancellationRequested();
                 var proposals = requests.GetValueOrDefault(id) ?? [];
                 if (proposals.Any(proposal => !VisibleToOwner(proposal))) continue;
                 var rulePlans = ruleIntents.GetValueOrDefault(id) ?? [];
                 var handlerBlocks = proposals.SelectMany(proposal => presentation[proposal.Id].Actions
                     .Where(action => action.ActionKind == WorkflowActionKind.UpdateArtwork)
-                    .Select(action => (PresetId: action.PresetId, Values: proposal.Workflow?.ArtworkValues?.GetValueOrDefault(action.Id),
-                        Inputs: (ArtworkInput[]?)(action.ArtworkInputs ?? []), Handler: presentation[proposal.Id].Handler?.Name)));
+                    .Select(action => (PresetId: action.PresetId, Values: Refresh(proposal).Actions.FirstOrDefault(value => value.NodeId == action.Id)?.ArtworkValues,
+                         Inputs: (ArtworkInput[]?)(action.ArtworkInputs ?? []), Handler: presentation[proposal.Id].Handler?.Name)));
                 var explicitBlocks = rulePlans.SelectMany(intent => intent.Actions.Where(action => action.Kind == WorkflowActionKind.UpdateArtwork)
                     .Select(action => (PresetId: (string?)action.PresetId, action.Values, Inputs: (ArtworkInput[]?)null, Handler: (string?)"Automatic rule")))
                     .Concat(handlerBlocks).ToArray();
@@ -300,9 +370,10 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
                     var first = explicitBlocks[0];
                     var preset = settings.ArtworkPresets?.FirstOrDefault(p => p.Id == first.PresetId);
                     if (preset is null || explicitBlocks.Any(block => block.PresetId != first.PresetId ||
-                        block.Inputs is not null && !settings.MatchesArtwork(block.PresetId, block.Inputs) ||
+                        block.Inputs is not null && (block.Values is null || !settings.MatchesArtwork(block.PresetId, block.Inputs)) ||
                         !EqualValues(first.Values, block.Values))) continue;
-                    wanted[id] = new(preset.Portrait, preset.Landscape, null, proposals.Length > 0 && proposals.All(p => p.Target.Is4K),
+                    var deadline = proposals.Length > 0 && explicitBlocks.All(block => block.Inputs is not null) ? SharedDeadline(proposals) : null;
+                    wanted[id] = new(preset.Portrait, preset.Landscape, deadline, proposals.Length > 0 && proposals.All(p => p.Target.Is4K),
                         explicitBlocks.Select(block => block.Handler).Distinct().Count() == 1 ? first.Handler ?? "Handler" : "Multiple workflows",
                          "Matched", id, proposals) { Values = first.Values, RuleIntents = rulePlans };
                     continue;
@@ -321,8 +392,7 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
                 // A shared image must never advertise one request's design for an item with conflicting requests.
                 if (styles.Length != 1 || styles[0] is not { Enabled: true } style) continue;
                 // A shared item never advertises a firm date while any edition is blocked.
-                var dates = proposals.Select(p => QueueRules.Project(state, p, p.OwnerId, now).ScheduledFor).ToArray();
-                var date = dates.All(d => d is not null) ? dates.Min() : null;
+                var date = SharedDeadline(proposals);
                 var handlerNames = proposals.Select(p => presentation[p.Id].Handler?.Name ?? "Default").Distinct().ToArray();
                 var status = proposals.Any(p => p.Status == ProposalStatus.Uncertain) ? "Outcome uncertain" : date is null ? "Pending" : "Scheduled";
                 var plan = new ArtworkPlan(style.Portrait, style.Landscape, date, proposals.All(p => p.Target.Is4K),

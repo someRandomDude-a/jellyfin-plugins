@@ -19,7 +19,7 @@ public sealed class DependenciesController(HubHost host, IPluginManager plugins,
             await host.RequireAdministratorAsync(HttpContext, ct);
             var baseline = security.Check();
             var items = new[] {
-                PluginDependency.Check(plugins, "deletion-queue", "Deletion Queue", new("3de88ba1-6d5c-49f5-854b-65a72f473f21")),
+                PluginDependency.Check(plugins, "deletion-queue", "Deletion Requests", new("3de88ba1-6d5c-49f5-854b-65a72f473f21")),
                 PluginDependency.Check(plugins, "automatic", "Deletion Requests rules", new("3de88ba1-6d5c-49f5-854b-65a72f473f21")),
                 PluginDependency.Check(plugins, "private-syncplay", "Private SyncPlay", new("09514a9e-f7a0-4c5a-91bc-3a46338298ca")),
                 PluginDependency.Check(plugins, "discord", "Discord Bridge", new("4b047046-a550-4415-b204-4206f1f18201")),

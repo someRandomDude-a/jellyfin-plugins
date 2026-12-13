@@ -93,7 +93,7 @@
                 safeErrors.add(failure);throw failure;
             }
             if (path === 'me/notices') noticeProblem = response.headers.get('X-DeletionQueue-Notice-Delivery') === 'incomplete'
-                ? 'Notification delivery is incomplete. Review the deletion queue as well.' : '';
+                ? 'Notification delivery is incomplete. Check Deletion Requests for updates.' : '';
             const result = response.status === 204 ? undefined : await response.json();
             if (requestEpoch !== epoch || session()?.key !== s.key) { syncSession(); throw new Error('Session changed.'); }
             return result;
@@ -142,7 +142,11 @@
     }
     function confirmModal(message) {
         const panel = dialog('Confirm request change'); panel.content.append(node('p', message));
-        return new Promise(resolve => { let accepted = false; panel.content.append(button('Continue', () => { accepted = alive(panel); panel.d.close(); })); panel.d.addEventListener('close', () => resolve(accepted && panel.generation === epoch), { once: true }); });
+        return new Promise(resolve => {
+            let accepted = false;
+            panel.content.append(button('Undo request', () => { accepted = alive(panel); panel.d.close(); }, 'emby-button raised button-submit'));
+            panel.d.addEventListener('close', () => resolve(accepted && panel.generation === epoch), { once: true });
+        });
     }
     const alive = panel => panel.d.isConnected && panel.generation === epoch && syncSession();
     function explanation(content) {
@@ -376,7 +380,7 @@
     }
     async function queue(initialView = null, focusId = null) {
         initialView??=get(integration,'isAdministrator')?'auto':'active';
-        const panel = dialog('Deletion queue');
+        const panel = dialog('Deletion Requests');
         panel.d.classList.add('paperList', 'dq-queue-popover');
         const anchor = document.querySelector('[data-notifications-bell], [data-account-hub-bell], .dq-local-shortcut, .dq-bell, .headerUserButton');
         const position = () => { const bounds = anchor?.getBoundingClientRect(); panel.d.style.setProperty('--dq-anchor-top', Math.max(8, bounds?.bottom || 64) + 'px'); };
@@ -389,11 +393,11 @@
         const closeIcon = node('span', 'close', 'material-icons');
         closeIcon.setAttribute('aria-hidden', 'true');
         control.replaceChildren(closeIcon);
-        control.setAttribute('aria-label', 'Close deletion queue');
+        control.setAttribute('aria-label', 'Close Deletion Requests');
         control.title = control.getAttribute('aria-label');
         if (get(integration, 'enhancedRequestsEnabled')) {
             const popout = button('', () => { panel.d.close(); return openRequests(focusId); }, 'paper-icon-button-light dq-close');
-            popout.setAttribute('aria-label', 'Open Deletion Queue in Requests');
+            popout.setAttribute('aria-label', 'Open Deletion Requests in Requests');
             popout.title = popout.getAttribute('aria-label');
             const icon = node('span', 'open_in_new', 'material-icons'); icon.setAttribute('aria-hidden', 'true');
             popout.append(icon); control.before(popout);
@@ -524,7 +528,7 @@
         await refresh();
     }
     async function preferences() {
-        const panel = dialog('Deletion queue preferences');
+        const panel = dialog('Deletion Requests preferences');
         try {
             const pref = await api('me/preferences'); if (!alive(panel)) return;
             const row = node('div', undefined, 'checkboxContainer'), label = node('label', undefined, 'emby-checkbox-label');
@@ -612,7 +616,7 @@
         await loadNotices(); if (!alive(panel)) return;
         if (noticeProblem) panel.content.append(node('p', noticeProblem));
         const actions = node('div', undefined, 'dq-actions');
-        actions.append(button('Deletion queue', queue), button('Preferences', preferences), button('Refresh', center)); panel.content.append(actions);
+        actions.append(button('Deletion Requests', queue), button('Preferences', preferences), button('Refresh', center)); panel.content.append(actions);
         if (!notices.length && !noticeProblem) panel.content.append(node('p', 'No notifications.'));
         for (const n of notices) {
             const row = node('article', undefined, 'listItem dq-notice');
@@ -822,13 +826,13 @@
         if (page.section !== section) {
             page.section = section;
             page.nativeTab = undefined;
-            page.tab = button('Deletion queue', () => {
+            page.tab = button('Deletion Requests', () => {
                 if (tabs || page.view.hidden) return selectEnhancedQueue(page);
                 hide();
             }, 'je-requests-tab emby-button dq-deletion-tab dq-web-owned');
             const icon = node('span', 'auto_delete', 'material-icons dq-removal-glyph');
             icon.setAttribute('aria-hidden', 'true');
-            page.tab.replaceChildren(icon, node('span', 'Deletion queue'));
+            page.tab.replaceChildren(icon, node('span', 'Deletion Requests'));
             page.tab.setAttribute('aria-controls', page.view.id);
             page.tab.setAttribute('aria-pressed', String(!page.view.hidden));
             const hide = () => {
@@ -898,7 +902,7 @@
                     const id = guid(get(proposal, 'id')), scheduled = date(get(proposal, 'scheduledFor'));
                     if (!id || !scheduled) continue;
                     events.push({ id: removalCalendarPrefix + id, title: get(proposal, 'title'), releaseDate: scheduled.toISOString(),
-                        releaseType: 'DeletionDate', type: 'Movie', source: 'Deletion Queue', monitored: true, hasFile: false });
+                        releaseType: 'DeletionDate', type: 'Movie', source: 'Deletion Requests', monitored: true, hasFile: false });
                 }
                 if (page.length < 100) break;
             }
@@ -1027,7 +1031,7 @@
                 header.querySelectorAll('.dq-bell').forEach(n => n.remove());
                 if (!header.querySelector('.dq-local-shortcut')) {
                     const shortcut = button('', queue, 'paper-icon-button-light headerButton dq-local-shortcut dq-web-owned');
-                    shortcut.title = 'Deletion queue'; shortcut.setAttribute('aria-label', 'Deletion queue'); shortcut.setAttribute('aria-haspopup', 'dialog');
+                    shortcut.title = 'Deletion Requests'; shortcut.setAttribute('aria-label', 'Deletion Requests'); shortcut.setAttribute('aria-haspopup', 'dialog');
                     const icon = node('span', 'auto_delete', 'material-icons'); icon.setAttribute('aria-hidden', 'true'); shortcut.append(icon); place(shortcut);
                 }
                 place(header.querySelector('.dq-local-shortcut'));
@@ -1105,7 +1109,7 @@
     async function mountContextSection(menu, scroller, captured) {
         const section = node('section', undefined, 'dq-context-section dq-web-owned');
         section.hidden = true;
-        section.setAttribute('aria-label', 'Deletion Queue');
+        section.setAttribute('aria-label', 'Deletion Requests');
         const content = node('div'); content.setAttribute('aria-busy','true');
         section.append(content); scroller.append(section);
         const valid = () => section.isConnected && (menu.tagName !== 'DIALOG' || menu.open) && syncSession() && epoch === captured.epoch;

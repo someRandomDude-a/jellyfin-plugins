@@ -125,6 +125,28 @@ public sealed class DiagnosticsTests:IDisposable
         // The caller gets an opaque correlation ID, not a false promise that an
         // exhausted diagnostics store retained it. Original history remains intact.
     }
+    [Fact] public void DiagnosticsExcludeExpiredPublishedRowsAndPruneThemOnTheNextWrite()
+    {
+        var store = new Jellyfin.Diagnostics.DiagnosticStore(root);
+        var recent = Guid.NewGuid().ToString("D");
+        var expired = Guid.NewGuid().ToString("D");
+        var now = DateTimeOffset.UtcNow;
+        store.Record(new(recent, "notifications", "error", "recent_failure", "Owned fixture", now.AddDays(-89)));
+        store.Record(new(expired, "notifications", "error", "expired_failure", "Owned fixture", now));
+        using var db = new SqliteConnection("Pooling=False;Data Source=" + Path.Combine(root, "diagnostics.db"));
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = "UPDATE diagnostics SET created=$created WHERE id=$id";
+        command.Parameters.AddWithValue("$created", now.AddDays(-91).ToString("O"));
+        command.Parameters.AddWithValue("$id", expired);
+        Assert.Equal(1, command.ExecuteNonQuery());
+        Assert.Equal(recent, Assert.Single(store.Search("", "", "", 0)).Id);
+        Assert.Empty(store.Search(expired, "", "", 0));
+        store.Record(new(Guid.NewGuid().ToString("D"), "discord-bridge", "error", "next_failure", "Owned fixture", now));
+        command.CommandText = "SELECT COUNT(*) FROM diagnostics WHERE id=$id";
+        Assert.Equal(0L, command.ExecuteScalar());
+        Assert.Equal(2, store.Search("", "", "", 0).Length);
+    }
     [Fact] public void EstablishedDiagnosticsNeverAdoptsAnEmptyReplacementDatabase()
     {
         var store=new Jellyfin.Diagnostics.DiagnosticStore(root);var id=Guid.NewGuid().ToString("D");

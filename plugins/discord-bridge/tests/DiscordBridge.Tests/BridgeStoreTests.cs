@@ -1,4 +1,5 @@
 using Jellyfin.Plugin.DiscordBridge;
+using Microsoft.Data.Sqlite;
 using Xunit;
 
 namespace DiscordBridge.Tests;
@@ -68,6 +69,35 @@ public sealed class BridgeStoreTests : IDisposable
         Assert.True(new BridgeStore(directory).Claim("1234567890"));
         Assert.False(new BridgeStore(directory).Claim("1234567890"));
         Assert.Throws<ArgumentException>(() => new BridgeStore(directory).Claim("not-an-interaction"));
+    }
+    [Fact]
+    public void ConfigurationAuditPrunesByAgeAndCountWithoutTouchingInteractionClaims()
+    {
+        var store = new BridgeStore(directory);
+        Assert.True(store.Claim("1234567890"));
+        var actor = Guid.NewGuid();
+        using var db = new SqliteConnection("Pooling=False;Data Source=" + Path.Combine(directory, "discord-bridge.db"));
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = """
+            WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<10001)
+            INSERT INTO configuration_audit(actor,revision,method,created)
+            SELECT $actor,0,'fixture',CASE WHEN n=10001 THEN $expired ELSE $now END FROM rows;
+            """;
+        var now = DateTimeOffset.UtcNow;
+        command.Parameters.AddWithValue("$actor", actor.ToString("D"));
+        command.Parameters.AddWithValue("$now", now.ToUnixTimeSeconds());
+        command.Parameters.AddWithValue("$expired", now.AddDays(-91).ToUnixTimeSeconds());
+        command.ExecuteNonQuery();
+
+        store.Save(new Configuration(), 0, null, false, actor);
+        command.CommandText = "SELECT COUNT(*) FROM configuration_audit";
+        Assert.Equal(10000L, command.ExecuteScalar());
+        command.CommandText = "SELECT COUNT(*) FROM configuration_audit WHERE created=$expired OR id=1";
+        Assert.Equal(0L, command.ExecuteScalar());
+        command.CommandText = "SELECT COUNT(*) FROM configuration_audit WHERE revision=1";
+        Assert.Equal(1L, command.ExecuteScalar());
+        Assert.False(store.Claim("1234567890"));
     }
     [Theory]
     [InlineData("https://user:password@example.com")]

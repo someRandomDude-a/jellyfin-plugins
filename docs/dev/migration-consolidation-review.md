@@ -1,4 +1,51 @@
-# 1.0 published upgrade path
+# Published upgrade path
+
+## 1.1 from v1.0.0
+
+The preceding published release is **v1.0.0**, commit
+`a4f5e3d2c93ab1ffda55995607aff80a0158ad3c`. The GitHub tag and release record
+were checked, and the Linux x64 manifest and all five archives matched the
+published SHA-256 digests.
+
+The Account Hub core baseline is `202611040001_InvitationProfiles`. The sole
+unpublished step, `202612090001_InvitationLinkLifetime`, adds a nullable
+unstarted lifetime to invitations. Published rows keep their absolute expiry,
+token and protected link capsule. New approval-required web links record a
+duration until first reveal; replacement preserves any started expiry.
+Notifications standalone delivery storage ships at revision 2 in the same
+verified release. Its single unpublished step, `2 → 3`, adds recipient-owned
+viewed-expiry preferences. It leaves first-view timestamps, inbox and History
+rows, existing type defaults and delivery claims untouched. Published
+revision-1 migration inputs still apply the shipped `1 → 2` step first.
+Per-preset comparison and metadata IDs use the published records. History
+search, library copy and retention use the existing formats.
+
+On a disposable Jellyfin 12.4 Linux x64 server, the published packages
+initialized plugin storage. With Jellyfin stopped, all five packages were
+replaced with the current `artifacts/1.1-review-contrast/linux-x64/`
+packages and storage was retained (`jellyfin-suite-test-4832e446`). Two boots
+verified the five active versions, the same native administrator, an
+archived/read notice searchable after the
+upgrade, the existing protected webhook destination and signing material, Hub
+retention, Discord and SyncPlay settings, a renamed handler, a saved disabled
+rule, and one Queue task owner. This sample did not cover old in-flight removal
+claims, interrupted format migrations, or upgrades on Windows or ARM64. Native
+Windows x64 clean install and restart passed separately on the contrast packages.
+
+A second stopped upgrade (`jellyfin-suite-test-be28fd03`) installed the Linux x64
+invitation candidate with the lifetime migration. Both boots passed the same
+state checks and preserved a published pending invitation's status and absolute
+expiry. The new lifetime field stayed unset on that row.
+
+The current revision-3 packages were installed over a fresh copy of the five
+published archives with Jellyfin stopped (`jellyfin-suite-test-58ca0839`). Both
+Linux x64 boots preserved the invitation's absolute expiry, archived notice,
+protected routing, retained plugin settings and task ownership. The personal
+viewed-expiry setting started unset, accepted a change after the first boot and
+retained it on the second. The synthetic interrupted migration test verified
+that revision 2 and its data remain intact until revision 3 commits.
+
+## v0.3.16 to 1.0
 
 The migration target is **v1.0.0**, published at
 `a4f5e3d2c93ab1ffda55995607aff80a0158ad3c`. The last published upgrade input is

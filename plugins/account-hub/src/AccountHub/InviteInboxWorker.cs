@@ -61,7 +61,7 @@ public sealed class InviteInboxWorker(HubStore store, InviteOnboardingService in
             return;
         }
         var entry = new NotificationEvent(1, notice.Id, "account-hub", InvitationNotificationCommands.LinkType, "info",
-            "Signup link ready", "Signup link for your invitation.",
+            "Signup link ready", "",
             [notice.RecipientUserId], false, DateTimeOffset.FromUnixTimeMilliseconds(notice.CreatedAt),
             CorrelationId: notice.InviteId);
         await notifications.PublishRequiredAsync(entry, ct);

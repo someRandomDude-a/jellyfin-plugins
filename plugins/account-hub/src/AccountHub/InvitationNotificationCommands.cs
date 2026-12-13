@@ -25,7 +25,7 @@ public sealed class InvitationNotificationCommands(HubStore store, IUserManager 
             if (!await invites.CanRevealLinkAsync(userId, entry.EventId, ct)) return "[]";
             return Contract.Serialize(new NotificationCommand[]
             {
-                new("reveal", "View link once", 0, entry.EventId.ToString("D")) { Interactive = true }
+                new("reveal", "View link", 0, entry.EventId.ToString("D")) { Interactive = true }
             });
         }
         if (entry is not { Type: NotificationType, AdminOnly: true } ||

@@ -94,7 +94,7 @@ public static class NotificationsMigration
                     var newProtector=protection.CreateProtector(Purpose);
                     using var tx=destination.BeginTransaction();
                     foreach(var table in RegistryTables.Where(t=>Has(legacy,t.Name)))Execute(destination,table.Sql);
-                    Execute(destination,"ALTER TABLE nh_push_jobs DROP COLUMN error; ALTER TABLE nh_push_jobs DROP COLUMN state");
+                    Execute(destination,"ALTER TABLE nh_push_jobs DROP COLUMN error; ALTER TABLE nh_push_jobs DROP COLUMN state; DROP TABLE nh_viewed_expiry");
                     foreach(var table in ExistingTables(legacy))
                     {
                         if(Columns(legacy,table)!=Columns(destination,table))throw new InvalidDataException("Legacy notification schema mismatch");
@@ -174,11 +174,13 @@ public static class NotificationsMigration
         if(Convert.ToInt32(check.ExecuteScalar())!=1)throw new InvalidDataException("Notification schema identity is damaged; restore original state");
         check.CommandText="SELECT version FROM nh_schema";
         var schema=Convert.ToInt32(check.ExecuteScalar());
-        if(schema is not (1 or 2) || publishedHubSource && schema != 1)
+        if(schema is not (1 or 2 or 3) || publishedHubSource && schema != 1)
             throw new InvalidDataException("Unsupported notification schema");
         if(schema>=2&&optional!=OptionalTables.Length)throw new InvalidDataException("Push claim storage missing; restore original state");
-        if(schema==2&&!Has(db,"nh_suppressed"))throw new InvalidDataException("Established notification suppression state missing; restore original state");
-        if(schema==2){check.CommandText="SELECT count(*) FROM pragma_table_info('nh_push_jobs') WHERE name IN ('state','error')";if(Convert.ToInt32(check.ExecuteScalar())!=2)throw new InvalidDataException("Unrecognized Push format; preserve the original stopped storage and keys");}
+        if(schema>=2&&!Has(db,"nh_suppressed"))throw new InvalidDataException("Established notification suppression state missing; restore original state");
+        if(schema>=3&&(!Has(db,"nh_viewed_expiry")||Columns(db,"nh_viewed_expiry")!="user_id:TEXT:1:1|days:INTEGER:1:0"))
+            throw new InvalidDataException("Unrecognized viewed expiry format; preserve original notification storage and keys");
+        if(schema>=2){check.CommandText="SELECT count(*) FROM pragma_table_info('nh_push_jobs') WHERE name IN ('state','error')";if(Convert.ToInt32(check.ExecuteScalar())!=2)throw new InvalidDataException("Unrecognized Push format; preserve the original stopped storage and keys");}
         ValidateRegistry(db);
     }
     private static void ValidateRegistry(SqliteConnection db)

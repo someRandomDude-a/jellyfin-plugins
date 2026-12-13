@@ -102,6 +102,34 @@ test('Arr connection test uses the saved connection and never sends credentials 
     assert.match(card.textContent, /Saved connection verified/);
 });
 
+test('a stale connection save refreshes the provider and keeps its draft pending explicit review', async t => {
+    let stale = false;
+    const { w, calls } = await setup(t, call => {
+        if (!call.path.endsWith('/radarr')) return;
+        if (call.method === 'PUT' && !stale) {
+            stale = true;
+            throw { status: 409, responseJSON: { code: 'RevisionChanged' } };
+        }
+        if (stale) return { revision: 3, baseUrl: 'https://newer.example.test', keyConfigured: true, effectsEnabled: true };
+    });
+    const card = section(w), form = card.querySelector('form'), url = card.querySelector('input[type=url]');
+    const key = card.querySelector('input[type=password]');
+    url.value = 'https://draft.example.test';
+    key.value = 'discarded-fixture-key';
+    form.dispatchEvent(new w.Event('submit', { cancelable: true })); await turn();
+    assert.equal(key.value, '');
+    assert.equal(url.value, 'https://draft.example.test');
+    assert.match(card.textContent, /https:\/\/newer\.example\.test/);
+    assert.equal(button(card, 'Save connection').disabled, true);
+    form.dispatchEvent(new w.Event('submit', { cancelable: true })); await turn();
+    assert.equal(calls.filter(c => c.method === 'PUT').length, 1);
+    assert.equal(calls.filter(c => c.method === 'GET' && c.path.endsWith('/radarr')).length, 2);
+    button(card, 'Keep my draft').click();
+    assert.equal(url.value, 'https://draft.example.test');
+    assert.equal(button(card, 'Save connection').disabled, false);
+    assert.equal(calls.filter(c => c.method === 'PUT').length, 1);
+});
+
 test('switching sessions clears unsaved credentials and prevents retained controls from writing', async t => {
     const { w, calls, switchAccount } = await setup(t);
     const card = section(w); card.querySelector('input[type=password]').value = 'unsaved-fixture-key';

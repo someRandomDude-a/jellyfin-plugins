@@ -233,4 +233,5 @@ public sealed record WorkflowEvaluation(
     public WorkflowPresentationAction[] PresentationActions { get; init; } = [];
     [JsonIgnore]
     internal string[] EmittedPulses { get; init; } = [];
+    internal IReadOnlyDictionary<string, DateTimeOffset> ActiveArtworkDelays { get; init; } = new Dictionary<string, DateTimeOffset>();
 }

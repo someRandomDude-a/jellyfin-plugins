@@ -4,7 +4,7 @@
     if (!page) return;
     // Local, accessible dialogs only: no browser alert/confirm/prompt or OS notices.
     let pendingDialog = null;
-    function modal(message, { title = 'Deletion Requests', confirm = false, input = false, value = '', accounts, review } = {}) {
+    function modal(message, { title = 'Deletion Requests', confirm = false, confirmLabel = 'Continue', destructive = false, input = false, value = '', accounts, review } = {}) {
         if (pendingDialog) return Promise.resolve(input || accounts ? null : false);
         const token = ApiClient.accessToken(), focus = document.activeElement;
         return new Promise(resolve => {
@@ -58,7 +58,10 @@
             };
             const add = (label, accepted) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'emby-button raised'; b.textContent = label; b.onclick = () => finish(accepted); actions.append(b); return b; };
             const cancel = confirm || input || accounts ? add('Cancel', false) : null;
-            const accept = add(accounts ? 'Use selection' : confirm ? 'Continue' : input ? 'Use name' : 'Close', true); dialog.append(actions);
+            const accept = add(accounts ? 'Use selection' : confirm ? confirmLabel : input ? 'Use name' : 'Close', true);
+            if (destructive) accept.dataset.tone = 'danger';
+            else if (confirm || input || accounts) accept.classList.add('button-submit');
+            dialog.append(actions);
             dialog.addEventListener('cancel', event => { event.preventDefault(); finish(false); }); dialog.addEventListener('close', () => finish(false));
             const outside = event => {
                 if (event.target !== dialog) return false;
@@ -87,6 +90,14 @@
             RevisionChanged: 'These settings changed. Review your draft and refresh before saving again.',
             TargetUnavailable: 'Choose another movie or series. This item is missing or inaccessible.',
             ArtworkInputsChanged: 'Refresh the artwork inputs or choose another preset.',
+            InvalidArtworkPreset: 'Check the artwork preset name and layouts. You can save up to 25 presets.',
+            InvalidArtworkInputs: 'Check the names and data types of the artwork variables.',
+            InvalidOverlayTemplate: 'Check the artwork text, colours and layout values.',
+            InvalidOverlayLayers: 'Keep at most 12 distinct layers per layout.',
+            InvalidOverlayLayer: 'Check that each layer fits inside the image and that its text and style are valid.',
+            InvalidWorkflowAction: 'Choose a valid action and its target.',
+            CollectionUnavailable: 'Choose an existing collection you can access.',
+            PresentationStorageLimit: 'Artwork and collection settings reached their storage limit. Remove unused presets.',
             IntegrityUnavailable: 'Request storage failed its integrity check. Restore the matching storage and keys before making changes.',
             ConnectionVerificationFailed: 'Could not verify the provider URL or API key. For Seerr, also check its Jellyfin association.',
             SeerrNewEndpointNeedsKey: 'Enter the API key for this URL.',
@@ -100,7 +111,10 @@
         const message = Object.hasOwn(messages, code) ? messages[code] : status === 429 ? messages.QueueBusy :
             status === 401 || status === 403 ? 'Sign in as an administrator and complete verification.' :
             fallback + (Number.isInteger(status) && status >= 400 && status < 600 ? ` (HTTP ${status})` : '');
-        return window.SuiteAdminUI?.failure?.(data, error, message) || message;
+        // Keep the diagnostic ID, but prefer an actionable message for known
+        // Queue errors over the shared category inferred from the HTTP status.
+        const details = Object.hasOwn(messages, code) ? { errorId: data.error?.errorId ?? data.errorId } : data;
+        return window.SuiteAdminUI?.failure?.(details, error, message) || message;
     }
     const accountKey = id => id.replaceAll('-', '').toLowerCase();
     function commandId() {
@@ -111,7 +125,53 @@
         const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
         return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
     }
-    window.DeletionRequestsUI = { confirm: message => modal(message, { confirm: true }), prompt: (message, value) => modal(message, { input: true, value }), chooseAccounts: accounts => modal('Choose the accounts to include.', { title: 'Choose accounts', accounts }), review: (title, content, actions, status) => modal('', { title, review: { content, actions, status } }), failure, commandId };
+    async function responseCode(error) {
+        const data = error?.responseJSON ?? error?.data ?? await error?.clone?.().json().catch(() => null) ?? error;
+        return data?.code ?? data?.Code;
+    }
+    function mergeDraft(base, draft, saved, lists) {
+        const conflicts = [];
+        const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+        function choose(before, edited, current, label) {
+            if (same(edited, before)) return current;
+            if (same(current, before) || same(current, edited)) return edited;
+            conflicts.push(label);
+            return edited;
+        }
+        const result = {};
+        for (const key of Object.keys(draft)) {
+            const label = lists[key];
+            if (!label || ![base[key], draft[key], saved[key]].every(Array.isArray)) {
+                result[key] = choose(base[key], draft[key], saved[key], label || key);
+                continue;
+            }
+            const [before, edited, current] = [base[key], draft[key], saved[key]].map(items => new Map(items.map(item => [item.id, item])));
+            const ids = new Set([...current.keys(), ...edited.keys()]);
+            result[key] = [...ids].map(id => choose(before.get(id), edited.get(id), current.get(id),
+                edited.get(id)?.name || current.get(id)?.name || label)).filter(item => item !== undefined);
+        }
+        return { result, conflicts };
+    }
+    // Jellyfin can destroy and recreate configuration pages during native navigation.
+    // Retain only editor data, in memory, for the exact current sign-in.
+    const editorDraft = window.DeletionRequestsUI?.editorDraft ?? (() => {
+        const drafts = new Map();
+        let session;
+        function checkSession() {
+            const current = window.ApiClient?.accessToken?.();
+            if (current !== session) { drafts.clear(); session = current; }
+        }
+        window.addEventListener('storage', checkSession);
+        window.addEventListener('hashchange', checkSession);
+        return function draft(name, owner, value) {
+            checkSession();
+            if (!session || owner !== session) return;
+            if (value === null) drafts.delete(name);
+            else if (value !== undefined) drafts.set(name, value);
+            return drafts.get(name);
+        };
+    })();
+    window.DeletionRequestsUI = { confirm: (message, options) => modal(message, { ...options, confirm: true }), prompt: (message, value) => modal(message, { input: true, value }), chooseAccounts: accounts => modal('Choose the accounts to include.', { title: 'Choose accounts', accounts }), review: (title, content, actions, status) => modal('', { title, review: { content, actions, status } }), failure, responseCode, mergeDraft, commandId, editorDraft };
     for (const event of ['viewhide', 'viewdestroy', 'pagehide']) page.addEventListener(event, () => pendingDialog?.());
     window.addEventListener('hashchange', () => pendingDialog?.());
     window.addEventListener('storage', () => pendingDialog?.());

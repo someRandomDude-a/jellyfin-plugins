@@ -103,15 +103,33 @@ public sealed class ProfileInvitationTests
         var requested = await s.Issue(); Assert.Null(requested.Token);
         var row = await s.Fixture.Store.ReadAsync((db, ct) => db.OnboardingInvites.SingleAsync(ct));
         Assert.Equal("pending_approval", row.Status); Assert.Null(row.TokenHash);
+        Assert.Equal(60, row.UnstartedLifetimeMinutes);
+        var reviewedRevision = await s.Revision();
+        var snapshot = InviteOnboardingService.ApprovalSnapshot(row);
+        s.Fixture.Clock.Now += TimeSpan.FromDays(2);
+        // Unrelated policy writes do not change this already reviewed request.
+        await s.Policy.SaveAsync(s.Owner, Guid.NewGuid(), reviewedRevision, s.Settings, Allow);
         await Assert.ThrowsAsync<IOException>(() => s.Invites.PublishApprovalAsync((_, _) => throw new IOException("Provider unavailable"), default));
         Assert.True(await s.Fixture.Store.ReadAsync((db, ct) => db.OnboardingInvites.Where(i => i.Id == row.Id).Select(i => i.ApprovalNoticePending).SingleAsync(ct)));
         Guid? notice = null; await s.Invites.PublishApprovalAsync((id, _) => { notice = id; return Task.CompletedTask; }, default);
         Assert.Equal(row.Id, notice);
         var onboarding = new InviteOnboardingService(s.Fixture.Store, new CommandGate(s.Fixture.Store, s.Fixture.Clock), s.Fixture.Clock, new Native());
-        var approved = await onboarding.ChangeAsync(s.Admin, Guid.NewGuid(), await s.Revision(), row.Id, "approve", Allow);
+        var approved = await onboarding.ChangeAsync(s.Admin, Guid.NewGuid(), reviewedRevision, row.Id, "approve", Allow, approvalSnapshot: snapshot);
         Assert.Null(approved.Token);
         Assert.Equal(s.User, Assert.Single(await onboarding.PendingInboxLinksAsync(default)).RecipientUserId);
+        s.Fixture.Clock.Now += TimeSpan.FromDays(2);
+        Assert.Null((await s.Fixture.Store.ReadAsync((db, ct) => db.OnboardingInvites.SingleAsync(ct))).TokenHash);
+        await Assert.ThrowsAsync<HubException>(() => onboarding.RevealOwnLinkAsync(s.Admin, row.Id, Allow, default));
+        var token = await onboarding.RevealOwnLinkAsync(s.User, row.Id, Allow, default);
+        var expires = s.Fixture.Clock.Now.AddHours(1).ToUnixTimeMilliseconds();
+        Assert.Equal(expires, Json(await onboarding.LookupAsync(token)).GetProperty("expiresAt").GetInt64());
+        s.Fixture.Clock.Now += TimeSpan.FromMinutes(15);
         await onboarding.ChangeAsync(s.User, Guid.NewGuid(), await s.Revision(), row.Id, "resend", Allow);
+        var replacement = await onboarding.RevealOwnLinkAsync(s.User, row.Id, Allow, default);
+        Assert.Equal(expires, Json(await onboarding.LookupAsync(replacement)).GetProperty("expiresAt").GetInt64());
+        Assert.False(Json(await onboarding.LookupAsync(token)).GetProperty("valid").GetBoolean());
+        s.Fixture.Clock.Now += TimeSpan.FromMinutes(45);
+        Assert.False(Json(await onboarding.LookupAsync(replacement)).GetProperty("valid").GetBoolean());
         Assert.Equal(s.Admin, (await s.Fixture.Store.ReadAsync((db, ct) => db.OnboardingInvites.SingleAsync(ct))).ApprovedBy);
     }
 

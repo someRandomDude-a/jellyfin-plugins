@@ -103,7 +103,9 @@ jobs:
         if: always()
         with:
           name: plugin-combination-results
-          path: artifacts/suite-combinations
+          path: |
+            artifacts/suite-combinations/results.json
+            artifacts/suite-combinations/infrastructure-failure.json
   external:
     needs: targets
     runs-on: ubuntu-latest

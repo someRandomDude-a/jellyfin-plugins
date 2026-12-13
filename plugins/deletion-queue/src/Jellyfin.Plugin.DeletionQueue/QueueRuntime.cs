@@ -44,22 +44,23 @@ public sealed class QueueRuntime : IDisposable, IStateStore
         try
         {
             store = new AuthenticatedStore(Path.Combine(paths.DataPath, "deletion-queue"));
-            if (store.Read().Schema == 1)
-                store.Write(Guid.NewGuid(), "migration", "AccountHubFormatV2", state => { state.Schema = 2; return true; });
-            if (store.Read().Schema == 2)
+            var current = store.Read();
+            if (current.Schema == 1)
+                current = store.Write(Guid.NewGuid(), "migration", "AccountHubFormatV2", state => { state.Schema = 2; return state; });
+            if (current.Schema == 2)
             {
                 var metadata = new PublishedArrConnections(paths);
                 var radarr = metadata.Read(ArrSource.Radarr);
                 var sonarr = metadata.Read(ArrSource.Sonarr);
-                store.Write(Guid.NewGuid(), "migration", "BoundedRejectionV3", state =>
+                current = store.Write(Guid.NewGuid(), "migration", "BoundedRejectionV3", state =>
                 {
                     if (radarr is not null) state.Arr.Set(ArrSource.Radarr, radarr);
                     if (sonarr is not null) state.Arr.Set(ArrSource.Sonarr, sonarr);
                     QueueMigrations.UpgradeToV3(state);
-                    return true;
+                    return state;
                 });
             }
-            if (store.Read().Hub.NotificationMode != NotificationMode.Auto)
+            if (current.Hub.NotificationMode != NotificationMode.Auto)
                 store.Write(Guid.NewGuid(), "migration", "AutomaticNotificationRouting", state => {
                     state.Hub.NotificationMode = NotificationMode.Auto; state.Hub.Revision++; return true;
                 });
@@ -138,11 +139,12 @@ public sealed class QueueRuntime : IDisposable, IStateStore
     {
         if (Interlocked.Exchange(ref failed, 1) != 0) return;
         var integrity = error as IntegrityException;
+        var stage = integrity?.Stage ?? (error is QueueException { Code: "QueueBusy" } ? "StorageBusy" : "Operation");
         // Exception messages and stack traces can contain paths or protected records.
         try
         {
             logger.LogError("Deletion queue storage stopped at {Operation}/{Stage}: {FailureType} (SQLite code {SqliteCode}). Original state preserved.",
-                operation, integrity?.Stage ?? "Operation", integrity?.FailureType ?? error.GetType().Name, integrity?.SqliteCode);
+                operation, stage, integrity?.FailureType ?? error.GetType().Name, integrity?.SqliteCode);
         }
         catch (Exception) { }
     }

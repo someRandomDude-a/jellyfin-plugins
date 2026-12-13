@@ -63,7 +63,9 @@ public sealed partial class NotificationStore
     }
 
     private const string ViewedExpiry = """
-        strftime('%s',json_extract(event,'$.firstViewedAt'))+json_extract(event,'$.layout.expireAfterViewHours')*3600
+        strftime('%s',json_extract(event,'$.firstViewedAt'))+3600*MIN(
+            json_extract(event,'$.layout.expireAfterViewHours'),
+            COALESCE((SELECT days*24 FROM nh_viewed_expiry WHERE user_id=nh_inbox.user_id),8760))
         """;
     private const string CanExpire = """
         user_id=$0 AND dismissed=0
@@ -92,5 +94,31 @@ public sealed partial class NotificationStore
         if (watch is null) return;
         watch.Expires = expires;
         watch.ExpiryKnown = true;
+    }
+
+    public int? ViewedExpiryDays(Guid user) => Run(c => ReadViewedExpiryDays(c, user));
+
+    private static int? ReadViewedExpiryDays(SqliteConnection c, Guid user)
+    {
+        using var query = Command(c, "SELECT days FROM nh_viewed_expiry WHERE user_id=$0", user);
+        return query.ExecuteScalar() is long days ? checked((int)days) : null;
+    }
+
+    public void SetViewedExpiryDays(Guid user, int? days)
+    {
+        Validation.Require(user != Guid.Empty && days is null or >= 1 and <= 7, "Choose one to seven days or use the default");
+        Run(c =>
+        {
+            if (ReadViewedExpiryDays(c, user) == days) return 0;
+            // Widening a personal interval cannot keep already-due entries active.
+            ArchiveViewed(c, user);
+            if (days is null) Execute(c, "DELETE FROM nh_viewed_expiry WHERE user_id=$0", user);
+            else Execute(c, """
+                INSERT INTO nh_viewed_expiry(user_id,days) VALUES($0,$1) ON CONFLICT(user_id) DO UPDATE SET days=excluded.days
+                """, user, days);
+            SignalInbox(user, expiryChanged: true);
+            ArchiveViewed(c, user);
+            return 0;
+        });
     }
 }

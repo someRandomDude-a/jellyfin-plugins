@@ -26,6 +26,9 @@ public sealed partial class HubStore(HubPaths paths, TimeProvider clock) : IDisp
     public bool Ready => _ready;
     internal void SignalInvitationWork() => _invitationWork.Writer.TryWrite(true);
 
+    public event Action<Guid>? InvitationsChanged;
+    internal void SignalInvitationsChanged(Guid owner) => InvitationsChanged?.Invoke(owner);
+
     public async Task WaitForInvitationWorkAsync(TimeSpan? delay, CancellationToken ct)
     {
         if (delay is null)

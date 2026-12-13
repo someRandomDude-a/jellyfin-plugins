@@ -9,7 +9,9 @@
     const confirm = document.getElementById('invite-confirm');
     // Persist only a bounded correlation ID under a one-way token fingerprint in this tab.
     // Reopening the original invitation is still required; never persist its credential or password.
-    let claimId = crypto.randomUUID(), claimKey;
+    const newId = () => crypto.randomUUID?.() ?? '10000000-1000-4000-8000-100000000000'.replace(/[018]/g,
+        digit => (Number(digit) ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> Number(digit) / 4).toString(16));
+    let claimId = newId(), claimKey;
     async function restoreClaim() {
         try {
             const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));

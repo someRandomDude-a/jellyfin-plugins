@@ -12,6 +12,7 @@
     function clear() {
         for (const card of cards) {
             card.key.value = ''; card.url.value = ''; card.saved = null;
+            card.review.hidden = true; card.review.replaceChildren();
             card.mappings.replaceChildren(); card.mappingRows = []; card.addMapping.disabled = true;
             card.save.disabled = true; card.test.disabled = true; card.allow.checked = false; card.allow.disabled = true;
             card.removal.hidden = true;
@@ -45,7 +46,22 @@
         }
         if (!current(view)) return;
         const code = value(data, 'code');
-        if (operation === 'load' || code === 'RevisionChanged') card.saved = null;
+        const uncertainSave = operation === 'save' && (!error?.status || error.status === 408 || error.status >= 500);
+        if (code === 'RevisionChanged' || uncertainSave) {
+            card.saved = null;
+            card.save.disabled = card.test.disabled = true;
+            card.status.textContent = 'Loading the latest saved connection…';
+            try {
+                const saved = await request(card, 'GET', '', undefined, view);
+                reviewSaved(card, saved, uncertainSave && code !== 'RevisionChanged');
+                return;
+            } catch (refreshError) {
+                if (!current(view) || refreshError.name === 'AbortError') return;
+                card.status.textContent = 'Could not load the saved connection. Reopen settings before saving.';
+                return;
+            }
+        }
+        if (operation === 'load') card.saved = null;
         card.save.disabled = !card.saved; card.test.disabled = !card.saved || !value(card.saved, 'keyConfigured');
         card.status.textContent = code === 'ArrNewEndpointNeedsKey' ? 'Enter the API key for this URL.'
             : code === 'ArrEffectContractUnreviewed' ? 'This version is not approved for removal. Turn off removal to save this connection for metadata.'
@@ -54,22 +70,57 @@
             : operation === 'save' && code === 'ConnectionVerificationFailed' ? 'Could not connect. Check the URL and API key. Nothing was saved.'
             : 'Operation could not be confirmed. Check the connection or reload the page. No automatic retry was made.';
     }
-    function display(card, saved, wasSaved = false) {
-        card.saved = saved; card.url.value = value(saved, 'baseUrl') || ''; card.key.value = '';
+    function applySavedConnection(card, saved) {
+        card.saved = saved;
         card.save.disabled = false; card.test.disabled = !value(saved, 'keyConfigured');
-        card.allow.disabled = false; card.allow.checked = value(saved, 'effectsEnabled') === true;
         card.key.placeholder = value(saved, 'keyConfigured') ? 'Leave blank to keep saved key' : '';
         card.removal.hidden = value(saved, 'executionIntegrated') === true;
-        card.status.textContent = value(saved, 'keyConfigured')
-            ? (wasSaved ? 'Connection saved.' : '')
-            : '';
         connectionBadge(card, value(saved, 'keyConfigured')
             ? value(saved, 'effectsEnabled') ? 'Removal enabled' : 'Metadata only'
             : 'Not set up');
+    }
+    function display(card, saved, wasSaved = false) {
+        applySavedConnection(card, saved);
+        card.url.value = value(saved, 'baseUrl') || ''; card.key.value = '';
+        card.allow.disabled = false; card.allow.checked = value(saved, 'effectsEnabled') === true;
+        card.status.textContent = wasSaved && value(saved, 'keyConfigured') ? 'Connection saved.' : '';
         card.mappings.replaceChildren(); card.mappingRows = [];
         for (const mapping of value(saved, 'pathMappings') || []) mappingRow(card, mapping);
         card.addMapping.disabled = card.mappingRows.length >= 32;
         card.updateMappings();
+    }
+    function reviewSaved(card, saved, uncertain) {
+        const { review } = card;
+        const heading = make('h4', uncertain ? 'Review the saved connection' : 'Saved connection changed');
+        heading.tabIndex = -1;
+        const mappings = make('ul');
+        for (const mapping of value(saved, 'pathMappings') || []) {
+            mappings.append(make('li', `${value(mapping, 'arrPath')} → ${value(mapping, 'jellyfinPath')}`));
+        }
+        const actions = make('div');
+        actions.className = 'dq-actions';
+        const choose = (label, apply) => {
+            const control = make('button', label);
+            control.type = 'button'; control.className = 'emby-button raised';
+            control.onclick = () => {
+                if (!current(generation) || !visible() || review.hidden || card.busy) return;
+                review.hidden = true; review.replaceChildren();
+                apply();
+                card.url.focus();
+            };
+            actions.append(control);
+        };
+        choose('Use saved settings', () => display(card, saved));
+        choose('Keep my draft', () => {
+            applySavedConnection(card, saved);
+            card.status.textContent = 'Draft kept. Review the removal permission and paths before saving again.';
+        });
+        review.replaceChildren(heading, make('p', value(saved, 'baseUrl') || 'No saved URL'),
+            make('p', value(saved, 'effectsEnabled') ? 'Removal enabled' : 'Removal off'),
+            make('p', mappings.childElementCount ? 'Saved path mappings' : 'No saved path mappings'), mappings, actions);
+        review.hidden = false;
+        card.status.textContent = 'Review the saved connection before saving again.';
+        heading.focus();
     }
     function connectionBadge(card, text, tone = 'neutral') {
         card.badge.replaceChildren(window.SuiteAdminUI?.badge?.(text, tone) || make('span', text));
@@ -134,9 +185,10 @@
         permission.append(optIn);
         const effectHelp = window.SuiteAdminUI?.help?.('This permits the scheduled task to remove the exact verified files when a request passes its handler and safety checks. Leave it off to use this provider for metadata only.', 'Removal permission help');
         if (effectHelp) permission.append(effectHelp);
-        form.append(urlContainer,keyContainer,paths,permission,actions,status);section.append(heading,removal,form);
+        const review = make('div'); review.hidden = true;
+        form.append(urlContainer,keyContainer,paths,permission,actions,status,review);section.append(heading,removal,form);
         root.insertBefore(section,root.querySelector('[data-seerr-card]'));
-        const card = { source, key, url, save, test, status, removal, allow, mappings, paths, badge, addMapping, mappingRows: [], saved: null, busy: false,
+        const card = { source, key, url, save, test, status, review, removal, allow, mappings, paths, badge, addMapping, mappingRows: [], saved: null, busy: false,
             updateMappings() { count.textContent = String(this.mappingRows.length); } };
         cards.push(card);
         addMapping.addEventListener('click', () => {

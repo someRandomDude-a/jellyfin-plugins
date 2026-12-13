@@ -247,6 +247,32 @@ async function testConsolidatedWorkflowContracts(member) {
         assert.deepEqual((await call()).data.configuration, saved.configuration);
         assert.deepEqual((await request('DeletionQueue/admin/status', { auth })).data.policy, policy, 'Saving a handler cannot silently rewrite the legacy policy');
     });
+    await cases.run('artwork preset saves isolate edits and reject a stale edit to the same preset', async () => {
+        const path = 'DeletionQueue/admin/presentation';
+        const before = (await request(path + '?includeCatalog=false', { auth })).data.settings;
+        const make = id => ({ id, name: 'Synthetic ' + id, portrait: {}, landscape: {}, inputs: [] });
+        const first = make('first-preset'), second = make('second-preset');
+        const save = (id, previous, preset, options = {}) => request(`${path}/artwork-presets/${id}`, {
+            auth, method: 'PUT', body: { previous, preset, confirmChanges: true }, ...options
+        });
+        for (const unauthorized of [null, member])
+            await save(first.id, null, first, { auth: unauthorized, expected: [401, 403] });
+        await save(first.id, null, first, { headers: { Origin: 'https://foreign.invalid' }, expected: 403 });
+        await save(first.id, null, first, { body: { previous: null, preset: first, confirmChanges: false }, expected: 409 });
+        const created = (await save(first.id, null, first)).data;
+        assert.equal(created.revision, before.revision + 1);
+        const savedFirst = created.artworkPresets.find(preset => preset.id === first.id);
+        const withSecond = (await save(second.id, null, second)).data;
+        const edited = (await save(first.id, savedFirst, { ...savedFirst, name: 'Edited first preset' })).data;
+        const updatedFirst = edited.artworkPresets.find(preset => preset.id === first.id);
+        assert.deepEqual(edited.artworkPresets.find(preset => preset.id === second.id),
+            withSecond.artworkPresets.find(preset => preset.id === second.id));
+        const rejected = await save(first.id, savedFirst, { ...savedFirst, name: 'Stale edit' }, { expected: 409 });
+        assert.equal(rejected.data.code, 'RevisionChanged');
+        assert.deepEqual((await request(path + '?includeCatalog=false', { auth })).data.settings, edited);
+        await save(first.id, updatedFirst, null);
+        await save(second.id, edited.artworkPresets.find(preset => preset.id === second.id), null);
+    });
     await cases.run('handler priority defaults and bounded administrator configuration round-trip', async () => {
         const before = (await call()).data.configuration;
         assert.equal(before.handlers[0].manualPriority, 100); assert.equal(before.handlers[0].automaticPriority, 0);
@@ -960,6 +986,13 @@ try {
         const archived=(await request(endpoint+'notifications?history=true')).data.data.notifications;
         assert(archived.some(row=>row.id===inbox[0].id&&row.dismissed&&row.read),'Dismissed notification must remain in recipient history');
         assert(!(await request(endpoint+'notifications')).data.data.notifications.some(row=>row.id===inbox[0].id),'Dismissed notification must leave the active inbox');
+        const historySearch=endpoint+'notifications?history=true&search=';
+        const term=encodeURIComponent(inbox[0].event.title.toUpperCase());
+        assert((await request(historySearch+term)).data.data.notifications.some(row=>row.id===inbox[0].id&&row.event.commands.length===0));
+        assert.deepEqual((await request(historySearch+'not-a-fixture-notification')).data.data.notifications,[]);
+        await request(endpoint+'notifications?search=notice',{expected:400});
+        await request(historySearch+'notice&search=other',{expected:400});
+        await request(historySearch+'x'.repeat(101),{expected:400});
         if(process.argv.includes('--notifications-restart')) {
             docker('restart',name);
             base = `http://127.0.0.1:${docker('port', name, '8096/tcp').split(':').at(-1)}/suite`;
@@ -980,6 +1013,7 @@ try {
         const personalUser = (await nativeFixtureUser({ Name: 'notification-preferences-user' })).data;
         const personalLogin = (await request('Users/AuthenticateByName', { method:'POST', auth:{}, body:{ Username:personalUser.name, Pw:'' } })).data;
         const personal = { token: personalLogin.accessToken };
+        assert.deepEqual((await request(historySearch+term,{auth:personal})).data.data.notifications,[]);
         await request(endpoint+'audit', { auth:personal, expected:[401,403] });
         const audit = (await request(endpoint+'audit?limit=1')).data.data;
         assert.equal(audit.page.scope, 'notifications-local'); assert.equal(audit.hubForwardingConfigured, has('hub'));
@@ -1083,7 +1117,8 @@ try {
         assert(managed.managedCollectionId, 'Native managed collection creation must persist its receipt');
         assert(managed.collections.some(c => c.id === managed.managedCollectionId));
         await request('DeletionQueue/admin/presentation', { method: 'PUT', body: { settings: initial.settings, confirmChanges: false }, expected: 409 });
-        await request('DeletionQueue/admin/presentation', { method: 'PUT', body: { settings: { ...enabled, collectionEnabled: false }, confirmChanges: false } });
+        const { artworkPresets: _artwork, collectionPresets: _collections, ...presentationFlags } = enabled;
+        await request('DeletionQueue/admin/presentation', { method: 'PUT', body: { settings: { ...presentationFlags, collectionEnabled: false }, confirmChanges: false } });
         await request('DeletionQueue/admin/presentation/sync', { method: 'POST', body: {}, expected: 204 });
         const restored = (await request('DeletionQueue/admin/presentation')).data;
         assert(restored.collections.some(c => c.id === managed.managedCollectionId), 'Disabling must retain the native collection');
@@ -1634,12 +1669,12 @@ try {
         try{
             docker('run','--rm','--network=none','--read-only','--mount',`type=bind,source=${root},target=/input,readonly`,'--mount',`type=bind,source=${join(root,'config','plugins','configurations','AccountHub')},target=/data`,'python:alpine','python','-c',seed);
             await mkdir(join(root,'link-screenshots'),{recursive:true});
-            console.log(docker('run','--rm','--network','container:'+name,'--mount',`type=bind,source=${resolve('scripts')},target=/checks,readonly`,'--mount',`type=bind,source=${input},target=/synthetic-link-fixture.json,readonly`,'--mount',`type=bind,source=${join(root,'link-screenshots')},target=/evidence`,'--env','ADMIN_SCREENSHOTS=/evidence','--env','DISPOSABLE_THEME_TEST=true','--env','THEME_TEST_BASE_URL=http://127.0.0.1:8096/suite','mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5','/bin/sh','/checks/run-public-link-acceptance.sh'));
+            console.log(docker('run','--rm','--network','container:'+name,'--mount',`type=bind,source=${resolve('scripts')},target=/checks,readonly`,'--mount',`type=bind,source=${input},target=/synthetic-link-fixture.json,readonly`,'--mount',`type=bind,source=${join(root,'link-screenshots')},target=/evidence`,'--env','ADMIN_SCREENSHOTS=/evidence','--env','DISPOSABLE_THEME_TEST=true','--env','THEME_TEST_BASE_URL=http://127.0.0.1:8096/suite','mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe','/bin/sh','/checks/run-public-link-acceptance.sh'));
         }finally{await rm(input,{force:true});if(linkFactor)linkFactor.secret=null;}
     }); }
     if(publicOnboardingUi){ await browserResults.run('public-onboarding', async () => {
         await mkdir(join(root,'signup-screenshots'),{recursive:true});
-        console.log(docker('run','--rm','--network','container:'+name,'--mount',`type=bind,source=${resolve('scripts')},target=/checks,readonly`,'--mount',`type=bind,source=${join(root,'signup-screenshots')},target=/evidence`,'--env','ADMIN_SCREENSHOTS=/evidence','--env','DISPOSABLE_THEME_TEST=true','--env','THEME_TEST_BASE_URL=http://127.0.0.1:8096/suite','mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5','/bin/sh','/checks/run-public-onboarding-acceptance.sh'));
+        console.log(docker('run','--rm','--network','container:'+name,'--mount',`type=bind,source=${resolve('scripts')},target=/checks,readonly`,'--mount',`type=bind,source=${join(root,'signup-screenshots')},target=/evidence`,'--env','ADMIN_SCREENSHOTS=/evidence','--env','DISPOSABLE_THEME_TEST=true','--env','THEME_TEST_BASE_URL=http://127.0.0.1:8096/suite','mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe','/bin/sh','/checks/run-public-onboarding-acceptance.sh'));
     }); }
     if(diagnosticsUi){ await browserResults.run('diagnostics', async () => {
         const member=(await nativeFixtureUser({Name:'diagnostics-ui-member'})).data;
@@ -1647,22 +1682,22 @@ try {
         await request(`Users/${member.id}/Policy`,{method:'POST',body:{...member.policy,isHidden:true},expected:204});
         await mkdir(join(root,'diagnostics-screenshots'),{recursive:true});
         const startPage=has('notifications')?'Notifications':{hub:'AccountHub',discord:'DiscordBridge',deletion:'DeletionQueueAdmin',syncplay:'privateSyncPlay'}[selected[0]];
-        const output=docker('run','--rm','--network','container:'+name,'--mount',`type=bind,source=${resolve('scripts')},target=/checks,readonly`,'--mount',`type=bind,source=${join(root,'diagnostics-screenshots')},target=/evidence`,'--env','ADMIN_SCREENSHOTS=/evidence','--env','DISPOSABLE_THEME_TEST=true','--env','THEME_TEST_BASE_URL=http://127.0.0.1:8096/suite','--env','DIAGNOSTICS_START_PAGE='+startPage,'mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5','/bin/sh','/checks/run-diagnostics-acceptance.sh');
+        const output=docker('run','--rm','--network','container:'+name,'--mount',`type=bind,source=${resolve('scripts')},target=/checks,readonly`,'--mount',`type=bind,source=${join(root,'diagnostics-screenshots')},target=/evidence`,'--env','ADMIN_SCREENSHOTS=/evidence','--env','DISPOSABLE_THEME_TEST=true','--env','THEME_TEST_BASE_URL=http://127.0.0.1:8096/suite','--env','DIAGNOSTICS_START_PAGE='+startPage,'mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe','/bin/sh','/checks/run-diagnostics-acceptance.sh');
         console.log(output);
     }); }
     if (browserWorkflows) { await browserResults.run('scoped-browser-commands', async () => {
         const output = docker('run', '--rm', '--network', 'container:' + name,
             '--mount', `type=bind,source=${resolve('scripts')},target=/checks,readonly`,
             '--env', 'DISPOSABLE_BROWSER_TEST=true', '--env', 'BROWSER_TEST_BASE_URL=http://127.0.0.1:8096/suite',
-            'mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5',
+            'mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe',
             '/bin/sh', '/checks/run-browser-workflows.sh');
         const line = output.split(/\r?\n/).find(line => line.startsWith('{"checks":'));
         assert(line, 'Browser check result missing');
         const result = JSON.parse(line);
-        assert.deepEqual(result.checks, ['queue-consent', 'queue-approval']);
+        assert.deepEqual(result.checks, ['queue-consent', 'queue-approval', 'rule-draft-navigation']);
         assert(result.scopedCommands && result.syntheticEffectsOnly, 'Browser command coverage incomplete');
         await writeFile(join(root, 'browser-results.json'), JSON.stringify(result, null, 2));
-        console.log('PASS installed consent/approval command scope; visual acceptance is manual.');
+        console.log('PASS installed consent/approval command scope and automatic-rule draft restoration through native Back/Forward.');
     }); }
     if (invitationProfiles) { await browserResults.run('invitation-profiles', async () => {
         const member = (await nativeFixtureUser({ Name: 'profile-invite-creator' })).data;
@@ -1721,7 +1756,46 @@ try {
         assert(options.effective.allowed && options.profile.id===profileId && options.profiles===null, 'Member must receive only the assigned profile');
         await mutate('self/invites', {uses:1,expiresInMinutes:60,profileId}, memberAuth,403);
         await mutate('self/invites', {uses:3,expiresInMinutes:60}, memberAuth,400);
-        const pending=(await mutate('self/invites',{uses:1,expiresInMinutes:60},memberAuth)).data.data;
+        const livePath = 'AccountHub/api/v1/self/invites/live';
+        await request(livePath, {auth:null, expected:[401,403]});
+        const stopLive = new AbortController();
+        const liveSignal = AbortSignal.any([stopLive.signal, AbortSignal.timeout(25_000)]);
+        async function openLive(auth) {
+            const response = await fetch(`${base}/${livePath}`, {signal:liveSignal,
+                headers:{Authorization:`MediaBrowser Token="${auth.token}"`}});
+            assert.equal(response.status, 200);
+            assert.match(response.headers.get('Content-Type'), /^text\/event-stream/);
+            const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+            let pending = '';
+            return async () => {
+                while (!pending.includes('\n\n')) {
+                    const {value, done} = await reader.read();
+                    assert(!done, 'Invitations stream ended');
+                    pending += value;
+                    assert(pending.length < 4096);
+                }
+                const end = pending.indexOf('\n\n'), frame = pending.slice(0, end);
+                pending = pending.slice(end + 2);
+                return frame;
+            };
+        }
+        let pending;
+        try {
+            const streams = await Promise.all([admin, memberAuth, otherAuth].map(openLive));
+            assert.deepEqual(await Promise.all(streams.map(next => next())), Array(3).fill('data: ready'));
+            const otherFrame = streams[2]().then(() => 'received', error => {
+                if (stopLive.signal.aborted && error.name === 'AbortError') return 'closed';
+                throw error;
+            });
+            // Keep rejection handled even when a prerequisite below fails.
+            void otherFrame.catch(() => {});
+            pending = (await mutate('self/invites',{uses:1,expiresInMinutes:60},memberAuth)).data.data;
+            assert.deepEqual(await Promise.all([streams[0](), streams[1]()]), ['data: changed', 'data: changed']);
+            await wait(500);
+            stopLive.abort();
+            assert.equal(await otherFrame, 'closed', 'Other members receive no invitation invalidation');
+            console.log('PASS installed invitation live updates: authenticated, requester and administrator scoped, and no cross-account event.');
+        } finally { stopLive.abort(); }
         assert.equal(pending.result.status,'pending_approval');assert.equal(pending.oneTimeLink,null);
         await request('AccountHub/api/v1/invites/pending', {auth:null,expected:[401,403]});
         await request('AccountHub/api/v1/invites/pending', {auth:memberAuth,expected:403});
@@ -1741,7 +1815,7 @@ try {
                 return notice;
             }, 'administrator approval notification', 90);
             assert.equal(notice.event.title, 'Invitation request');
-            assert.match(notice.event.details, /^Created by: profile-invite-creator\nCreated: [^\n]+\nExpires: [^\n]+\nMaximum uses: 1\nPermission template: Invitation access$/);
+            assert.equal(notice.event.details, 'Requested by: profile-invite-creator\nSignups: 1\nExpires: 60 min after opening the link\nAccess template: Invitation access');
             assert(notice.event.link.endsWith('&invite=' + pending.result.id));
             assert.deepEqual(notice.event.commands.map(command => [command.id, command.label, command.interactive]),
                 [['approve', 'Accept', true], ['deny', 'Reject', true]]);
@@ -1762,11 +1836,22 @@ try {
         let issued;
         if (has('notifications')) {
             const notice = await invitationLinkNotice(pending.result.id, memberAuth);
+            const ownLinkPath = `AccountHub/api/v1/self/invites/${pending.result.id}/link/view`;
+            const ownReveal = (auth, expected, headers) => request(ownLinkPath, { method: 'POST', auth, expected, headers });
+            const currentInvite = async () => (await request('AccountHub/api/v1/self/invites', { auth: memberAuth })).data.data.items
+                .find(i => i.id === pending.result.id);
+            const beforeReveal = await currentInvite();
+            assert.equal(beforeReveal.linkReady, true);
+            assert.equal(beforeReveal.expiresAt ?? null, null);
+            assert.equal(beforeReveal.expiresInMinutes, 60);
             for (const auth of [admin, otherAuth]) {
                 const inbox = (await request('Notifications/api/v1/notifications', { auth })).data.data.notifications;
                 assert(!inbox.some(row => row.event?.eventId === notice.event.eventId));
                 await viewInvitationLink(notice, auth, 404);
+                await ownReveal(auth, 404);
             }
+            await ownReveal(null, [401, 403]);
+            await ownReveal(memberAuth, 403, { Origin: 'https://different-origin.invalid' });
             await viewInvitationLink(notice, memberAuth, 404, randomUUID());
             await viewInvitationLink(notice, null, [401, 403]);
             const scoped = `AccountHub/api/v1/self/invites/inbox/${notice.event.eventId}/view`;
@@ -1776,10 +1861,14 @@ try {
             const reveal = notice.event.commands.find(command => command.id === 'reveal');
             await request(`Notifications/api/v1/notifications/${notice.id}/actions`, { method: 'POST', auth: memberAuth, expected: 409,
                 body: { id: reveal.id, commandId: randomUUID(), revision: reveal.revision, snapshot: reveal.snapshot } });
-            const attempts = await Promise.all([viewInvitationLink(notice, memberAuth, [200,404]), viewInvitationLink(notice, memberAuth, [200,404])]);
-            assert.equal(attempts.filter(reply => reply.status === 200).length, 1, 'Concurrent views can disclose the link only once');
+            const attempts = await Promise.all([viewInvitationLink(notice, memberAuth, [200,404]), ownReveal(memberAuth, [200,404])]);
+            assert.equal(attempts.filter(reply => reply.status === 200).length, 1, 'Inbox and My invitations share a single-use reveal');
             const first = attempts.find(reply => reply.status === 200).data.data.oneTimeLink;
             await viewInvitationLink(notice, memberAuth, 404);
+            await ownReveal(memberAuth, 404);
+            const afterReveal = await currentInvite();
+            assert.equal(afterReveal.linkReady, false);
+             assert(afterReveal.expiresAt > Date.now() + 59 * 60_000 && afterReveal.expiresAt <= Date.now() + 60 * 60_000);
             const rotate = (await mutate('self/invites/'+pending.result.id+'/resend',{},memberAuth)).data.data;
             assert.equal(rotate.oneTimeLink, null);
             assert.equal(rotate.result.linkInNotifications, true);
@@ -1787,6 +1876,7 @@ try {
                 body: { token: new URLSearchParams(new URL(first, base).hash.slice(1)).get('token') } })).data.data.valid, false);
             const replacementNotice = await invitationLinkNotice(pending.result.id, memberAuth, notice.event.eventId);
             issued = (await viewInvitationLink(replacementNotice, memberAuth)).data.data;
+            assert.equal((await currentInvite()).expiresAt, afterReveal.expiresAt);
             await viewInvitationLink(replacementNotice, memberAuth, 404);
             console.log('PASS installed private invitation link inbox isolation, exact notification binding, concurrent one-time viewing, and replacement.');
         }
@@ -1869,7 +1959,6 @@ try {
     if (!liveDiscord) console.log('Disposable evidence:', root);
     else console.log('Live fixture passed; credential-bearing disposable state is removed during cleanup.');
 } catch (error) {
-    if (started && !liveDiscord) { await writeFile(join(root, 'server.log'), docker('logs', name)); console.error('Server log:', join(root, 'server.log')); }
     if (liveDiscord) {
         if(readyFile&&!readyCreated){try{await writeFile(resolve(readyFile),JSON.stringify({status:'failed',stage:liveStage}),{flag:'wx'});}catch{}}
         try {

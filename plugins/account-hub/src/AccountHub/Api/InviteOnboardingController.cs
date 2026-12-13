@@ -58,7 +58,7 @@ public sealed class InviteOnboardingController(InviteOnboardingService invites, 
         return (object)await invites.CreateAsync(caller.UserId, body.GetProperty("commandId").GetGuid(), body.GetProperty("revision").GetInt64(), new InviteRequest(
             body.TryGetProperty("expiresInMinutes", out var expiry) ? expiry.GetInt32() : 10080,
             body.TryGetProperty("maxUses", out var uses) ? uses.GetInt32() : 1,
-            body.TryGetProperty("note", out var note) ? note.GetString() ?? "" : "", group, policy), token => host.AuthorizeAsync(HttpContext, CommandRisk.Configuration, token), ct);
+            body.TryGetProperty("note", out var note) ? note.GetString() ?? "" : "", group, policy), token => host.AuthorizeAsync(HttpContext, CommandRisk.Configuration, token), ct, startExpiryOnReveal: true);
     });
     [Authorize(Policy = Policies.RequiresElevation), HttpPost("api/v1/invites/{id:guid}/{operation}")]
     public Task<IActionResult> Change(Guid id, string operation, JsonElement body, CancellationToken ct) => Run(async () =>
@@ -66,7 +66,9 @@ public sealed class InviteOnboardingController(InviteOnboardingService invites, 
         var caller = await host.RequireAdministratorAsync(HttpContext, ct);
         if (operation == "edit")
             return (object)await invites.EditAsync(caller.UserId, body.GetProperty("commandId").GetGuid(), body.GetProperty("revision").GetInt64(), id,
-                new(body.GetProperty("note").GetString()!, body.GetProperty("maxUses").GetInt32(), body.GetProperty("expiresAt").GetInt64()),
+                new(body.GetProperty("note").GetString()!, body.GetProperty("maxUses").GetInt32(),
+                    body.TryGetProperty("expiresAt", out var expiresAt) ? expiresAt.GetInt64() : 0,
+                    body.TryGetProperty("expiresInMinutes", out var duration) ? duration.GetInt32() : null),
                 token => host.AuthorizeAsync(HttpContext, CommandRisk.Configuration, token), ct);
         var reason = operation == "deny" && body.TryGetProperty("reason", out var value) ? value.GetString() : null;
         var snapshot = body.TryGetProperty("approvalSnapshot", out var reviewed) ? reviewed.GetString() : null;
@@ -128,7 +130,7 @@ public sealed class InviteOnboardingController(InviteOnboardingService invites, 
     [AllowAnonymous, HttpGet("invite-assets/{file}")]
     public IActionResult Asset(string file)
     {
-        if (file is not ("invite-public.js" or "invite-admin.js" or "invite-policy.mjs" or "invite-personal.mjs")) return NotFound();
+        if (file is not ("invite-public.js" or "invite-admin.js" or "invite-policy.mjs" or "invite-personal.mjs" or "invite-live.mjs")) return NotFound();
         var stream = GetType().Assembly.GetManifestResourceStream("AccountHub.Web." + file);
         return stream is null ? NotFound() : File(stream, "text/javascript");
     }

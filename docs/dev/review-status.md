@@ -7,6 +7,366 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 
 ## Current suite
 
+### 1.1 release privacy review (2026-12-13 UTC)
+
+- Reviewed diagnostic projection, invitation credential storage and command
+  results, live handshakes, and Notifications Push and routing storage.
+  Invitation credentials use hashes and protected delivery capsules where
+  readback is required; Push subscriptions and delivery routing use protected
+  records. Recipient notification content, audit history and operational
+  metadata remain in their owning stores.
+- Sampled installed x64 and emulated ARM64 server logs contained no matches
+  for raw invitation fragments, credential query parameters, authorization
+  values or fixture passwords. This covers the exercised disposable workloads;
+  custom host/proxy logging and live providers were outside the review.
+- Browser failure evidence keeps controlled phases, statuses and counts.
+  It omits raw browser errors, assertion payloads, page state and the public
+  link screenshot. Injected synthetic failures verified that arbitrary
+  error content was absent from the emitted messages and evidence. The
+  combination artifact includes only structured verdicts, and fixture failures
+  do not create a separate copy of the raw Docker log.
+
+### 1.1 Account Hub layouts and Notifications (2026-12-13 UTC)
+
+- The [current Linux x64 review server](http://127.0.0.1:61738/suite/web/index.html#/home)
+  (`jellyfin-suite-test-c1737e97`) runs the five validated
+  `artifacts/1.1-invitation-live-focus/linux-x64/` packages on Jellyfin 12.4.
+  Installed invitation, scoped consent/approval, Back/Forward and synthetic
+  library checks passed. Each synthetic library addition produced one durable
+  Bridge intake; no live Discord send was attempted.
+- Account Hub now keeps the admin invitation scroll region mounted during
+  refreshes. Installed Chromium at 320 and 390 CSS pixels kept keyboard
+  focus and horizontal position when a second session submitted a request,
+  and arrow-key scrolling continued afterward. On desktop, holding an actual
+  list response until Details was open verified that Escape returned focus to
+  the same invitation after its row was replaced. Previous/next pagination
+  across 26 requests passed at 1440, 320 and 390 CSS pixels. The 92 focused
+  invitation and general UI checks passed.
+- Installed Chromium confirmed Discord Bridge's approved channel, embed
+  editor, shared-editor links and independent route filters. At 320 and
+  390 CSS pixels the member My invitations dialog and Notifications History
+  passed with GlassFin. See [the numbered review](1.1-tasklist.md) for
+  Notifications lifecycle, synthetic Push proof and the open elapsed-time
+  observation.
+
+### 1.1 end-to-end candidate review (2026-12-13 UTC)
+
+- A fresh Linux x64 install of the same five packages passed the full
+  permissions, wiring, library and v1 workflow groups, including native
+  authorization and same-origin denial, policy drift/reset, concurrent
+  account creation, consent and approval, and Back/Forward draft recovery.
+  Abrupt restart preserved native identities and policies and the Hub
+  revision. Eight databases passed read-only integrity, foreign-key and
+  identity checks. Missing Hub, Diagnostics, Notifications and automatic-rule
+  storage stayed contained, and restoring the original fixture files recovered
+  each affected workflow.
+- Installed Chromium passed public signup, synthetic native `/link` and
+  Diagnostics across all five plugin tabs. It also verified the rules
+  provider markers under native Light, Dark and GlassFin and tap-to-place
+  in both canvases with touch emulation.
+- On the retained review server, two isolated signed-in Chromium sessions
+  created and joined a private party by code. Both decoded the synthetic
+  movie and advanced their native players. A third account had no access to
+  the movie and could not discover the party; ending the party cleared both
+  memberships. Playback passed on desktop and at 390 CSS pixels in Chromium
+  mobile emulation, with GlassFin loaded in the narrow member session.
+- The latest five ARM64 packages passed validation and installed startup
+  checks under QEMU. The Windows-backed bind-mount fixture authenticated
+  the Queue journal before restart, then stopped Queue at `Startup/StorageBusy`
+  after restart. The original `jellyfin-suite-test-c4f15649` is preserved
+  and stopped. The byte-checked copy on Docker-managed Linux volumes,
+  `jellyfin-arm-review-a51e7bb7`, passed two boots: the Queue authenticated
+  the retained journal and registered exactly one removal maintenance task
+  both times. Physical ARM64 remains unverified.
+
+### 1.1 dialogs, actions and canvas scrolling (2026-12-12 UTC)
+
+- The [dialog and canvas review server](http://127.0.0.1:50572/suite/web/index.html#/home)
+  (`jellyfin-suite-test-b741f079`) runs the validated
+  `artifacts/1.1-dialog-scroll/linux-x64/` packages. The installed invitation,
+  scoped consent and approval, Back/Forward draft, and exact-source asset checks
+  passed, along with 165 focused JavaScript checks.
+- The Add rule or library input dialog now supports backdrop dismissal and
+  restores opener focus. Rule and library-input removal now have explicitly
+  labelled destructive actions and confirm the impact on connections. Installed
+  Chromium verified Cancel, Escape and backdrop dismissal, focus restoration
+  and no write on cancellation across the reviewed rule, handler, artwork and
+  invitation dialogs. Narrow rule and invitation checks passed at 320 and
+  390 CSS pixels. Confirming rule removal changed only the draft.
+- Installed Chromium used real browser wheel input in both canvases: ordinary
+  wheel scrolled the Jellyfin page, and Ctrl+wheel zoomed only the canvas.
+  At 320 and 390 CSS pixels, emulated one-finger panning moved both axes without
+  scrolling the page or changing zoom. Physical touch is tracked separately.
+
+### 1.1 open-issue follow-up (2026-12-12 UTC)
+
+- The five current Linux x64 and Linux ARM64 packages validated under
+  `artifacts/1.1-open-issues/`. The [preceding Linux x64 review server](http://127.0.0.1:63321/suite/web/index.html#/home)
+  (`jellyfin-suite-test-e8008633`) passed the installed invitation profiles,
+  public onboarding, scoped consent/approval, native Back/Forward and
+  Notifications checks. All 49 installed DLLs matched the five current
+  Linux x64 archives by SHA-256.
+- A separate installed run of the current Linux x64 packages passed native
+  movie and episode announcements: separate grouping, account-specific
+  preferences, current access and revocation, rescan deduplication, and one
+  durable Discord Bridge intake per item. Live Discord was not exercised.
+- Installed Chromium reproduced a settings-loading race and verified genuine
+  Seerr, delivery and account-permission revision conflicts after the fix.
+  The forms wait for their saved revisions before accepting edits. Seerr
+  kept the URL draft and cleared the unsaved key; delivery merged a disjoint
+  setting; each review focused the overlap or saved settings and did not replay
+  the save.
+- The People link marks expose separate accessible labels for verified Discord
+  links and saved Seerr links. The focused JS run passed 187 checks, including
+  delayed form initialization, protected administrator access, and a single
+  rule save preserving the draft's input graph. Pointer placement remained
+  covered by disposable Chromium review, including both canvases with touch
+  emulation at 390 CSS pixels. Provider markers passed with native Light, Dark
+  and GlassFin.
+- The current installed candidate passed Chromium checks at 320 CSS pixels
+  for People actions, Discord permission overrides and inheritance, and
+  Deletion Requests Save controls. My invitations, Invitation Details and
+  Deny restored focus on dismissal; cancelling the administrator dialogs
+  made no write. Artwork-variable and handler-delete dialogs also passed
+  Close or Cancel, Escape and backdrop dismissal with focus restoration.
+- Queue now retries a busy read-only startup authentication once with the
+  existing two-second replay budget per attempt, and reuses authenticated
+  state between ordered startup migrations. All 39 focused checkpoint,
+  migration and Arr API checks passed, including persistent busy failure
+  without a journal or seal change. On QEMU (`aarch64`), the current packages
+  authenticated the Queue store on boot and after stop/start of
+  `jellyfin-arm-review-a4c58d69`. Both probes found the retained journal and
+  exactly one removal maintenance task. Its Docker-managed volume was copied
+  and byte-checked before boot; the original failure fixture
+  `jellyfin-suite-test-cb8e0031` remains stopped. Physical ARM64 is unverified.
+
+### 1.1 follow-up (2026-12-12)
+
+- Earlier Linux x64 packages: `artifacts/1.1-review-revision3/linux-x64/`.
+  [Review server](http://127.0.0.1:54268/suite/web/index.html#/home):
+  `jellyfin-suite-test-666fbf35`. All five validated archives matched
+  51 installed binaries by SHA-256; the seven reviewed embedded browser assets
+  matched their local source. The freshness gate passed with Playwright 1.66.0
+  and jsdom 31.2.0.
+- Installed Chromium passed the direct approval-card signup link, copy fallback,
+  one-time disclosure across both surfaces, native signup and reuse denial.
+  The first visible My invitations open revealed the link at 320 CSS pixels
+  on the current build and at 390 on the preceding build. A lost approval
+  response produced one approval write, and replacement kept the started expiry.
+  Installed library, scoped consent/approval and native Back/Forward workflow
+  checks passed on the current build.
+- Installed Chromium reproduced the reported generic artwork error on the
+  preceding candidate by submitting a 26th preset. Queue returned
+  `InvalidArtworkPreset`; the dashboard showed “This item changed. Refresh and
+  review it.” The earlier fresh-save and revision-conflict checks still passed.
+- Installed Chromium saved a new artwork preset, showed the precise capacity
+  error, focused invalid layer text, and retained a draft through a real
+  same-preset conflict until an explicit second Save. A real stale invitation
+  policy save fetched the new revision, focused the overlapping profile choice,
+  merged the unrelated field and did not replay the write. At 320 CSS pixels,
+  Notifications saved and reloaded the personal archive interval, left the other
+  account unchanged, and rejected eight days through the installed API.
+- With a simulated connection reset before a Radarr write reached Jellyfin,
+  the installed editor made a real read-only refresh, retained the URL draft,
+  cleared the unsaved key, focused the review and made no second save.
+- Browser mocks passed settings-draft preservation and read-only refresh after
+  rejected or uncertain saves. The focused UI runs passed 241 checks (145
+  suite, 96 Notifications). .NET runs passed 458 Account Hub, 244 Notifications
+  module, and 174 standalone Notifications checks.
+- Reverified the published baseline, `v1.0.0` at
+  `a4f5e3d2c93ab1ffda55995607aff80a0158ad3c`. A stopped upgrade with the current
+  packages passed two Linux x64 boots on `jellyfin-suite-test-58ca0839`.
+  Notifications schema `2 → 3` preserved the archived notice and protected
+  routing. A new personal preference survived restart. Account Hub preserved
+  the published invitation's absolute expiry.
+- The prior review server remains available at
+  [the previous build](http://127.0.0.1:49914/suite/web/index.html#/home)
+  (`jellyfin-suite-test-9ecace14`) after Docker reassigned its host port.
+
+### 1.1 local review (2026-12-09)
+
+- See the [numbered 1.1 inventory](1.1-tasklist.md) for implementation,
+  evidence and outstanding checks. No 1.1 commit, tag or publication was made.
+- The follow-up build refreshed dependencies after the freshness gate reported
+  newer stable releases. The updater verified 98 declarations, and bootstrap
+  verified .NET SDK 11.0.101. Private SyncPlay now resolves hls.js 1.7.5;
+  syntax checks and 82 frontend tests passed. Physical playback acceptance
+  remains open.
+- Linux x64 installed suites passed invitation approval and denial, requester-only
+  link retrieval, one-time use across views, native signup, History search,
+  library additions, local Web Push configuration, preset conflict isolation,
+  native collection creation, and scoped consent and approval. Chromium's
+  native Jellyfin Back/Forward test retained the automatic-rule draft without
+  submitting it.
+- December 9 Linux x64 review packages: `artifacts/1.1-review-live/linux-x64/`.
+  The installed invitation profiles, library and scoped browser workflows
+  passed on [that disposable build](http://127.0.0.1:49914/suite/web/index.html#/home)
+  (`jellyfin-suite-test-9ecace14`). This set updates Account Hub,
+  Notifications and Deletion Requests and retains the preceding Discord
+  Bridge and Private SyncPlay packages. The focused browser suites passed
+  79 tests and the Notifications browser suite passed 96. Account Hub passed
+  458 .NET tests and the focused Queue checkpoint, presentation and workflow
+  tests passed 71. The focused Notifications expiry and Push presentation
+  suite passed 21. Chromium measured the rule dialog's Cancel button text at
+  11.84:1 in native Light and 7.68:1 in Dark, and checked People actions and
+  the bare artwork variable example in both themes.
+  At 390 CSS pixels, separate administrator and requester sessions confirmed
+  live creation and denial, one approval POST despite losing its response,
+  first-view expiry, and replacement without renewing that expiry. The
+  installed Notifications bell showed the invitation details as labelled
+  rows. At 320 CSS pixels, Chromium checked direct People actions, Discord
+  permission edits and Deletion Requests Save controls. The final invitation
+  subset passed 73 .NET tests. All five final Linux x64 archives matched their
+  catalog checksums and SHA-256 sidecars.
+  The stopped published upgrade passed two Linux x64 boots and preserved the
+  expiry of a published pending invitation. The final package uses the same
+  Account Hub migration assembly, verified by SHA-256.
+- Previous packages: `artifacts/1.1-review-contrast/`. Compared with
+  `artifacts/1.1-review-final/`, the source changes are the two link color rules
+  in Account Hub and Discord Bridge. Archive entry hashes changed only for
+  their respective plugin DLLs; the other nine archives are byte-identical.
+  All 15 archives validated across Linux x64, Linux ARM64 and Windows x64;
+  the release-set validator confirmed stable identities, version and ABI,
+  catalog MD5, SHA-256 sidecars, SBOM and license inventories, and archive safety.
+  The Windows x64 installation exposed Jellyfin's managed DLL scan attempting
+  to load native SQLite in Notifications and Deletion Requests. Windows packages
+  now declare their managed assembly allowlist, retaining the native SQLite
+  library. The validator rejects an allowlist that includes the native DLL.
+  Native Windows x64 Jellyfin 12.4 passed two boots on the contrast packages
+  with all five plugins active, the same native administrator, Queue storage,
+  Notifications readiness, and one removal task.
+  The contrast build is running on the Linux x64
+  [review server](http://127.0.0.1:64576/suite/web/index.html#/home)
+  (`jellyfin-suite-test-d92889ff`).
+- The contrast Linux ARM64 packages passed a clean boot in QEMU: all five
+  plugins were active, and the authenticated checks confirmed Queue storage,
+  Notifications readiness and one removal task. On the Windows bind-mounted
+  restart, all five loaded but Queue stopped at `Startup/Operation` and
+  preserved the fixture's original state. A restart from a stopped copy on a
+  Docker-managed Linux volume reproduced the same Queue startup failure. The
+  original Queue database contained eight journal records and passed
+  SQLite's read-only `quick_check`; that check does not validate the plugin's
+  authenticated journal replay. Native ARM64 restart remains unverified.
+- Installed Chromium confirmed artwork draft conflict resolution after native
+  navigation, a disjoint handler merge requiring another Save, and an overlapping
+  rule edit that preserved the draft and newer server revision. The handler
+  and rule conflicts passed again on the upgraded contrast fixture. Unsaved
+  handler and artwork drafts also survived native Back and Forward without a
+  settings write. Chromium also confirmed Discord settings deep links,
+  independent delivery filters, announcement embed preview and Undo, and
+  History search and focus on close.
+- Installed Chromium verified Close or Cancel, Escape, backdrop dismissal and
+  focus restoration for the artwork-variable dialog, My invitations, and
+  administrator Invitation Details and Deny. The invitation dialogs passed at
+  320 and 390 CSS pixels on the contrast build, with no write on
+  administrator dismissal.
+  Handler Save, Duplicate and Delete had
+  distinct styling. Cancel, Escape and backdrop dismissal of the explicit
+  Delete confirmation preserved the draft and restored focus without a save.
+- At 320 and 390 CSS pixels on the contrast build, Chromium checked Account
+  Hub People role labels and expanded member actions, and Discord permission
+  search, overrides, inheritance and discard without a settings write. At both
+  widths, the active handler Save remained reachable after scrolling, inactive
+  Save controls were hidden, and the local entry-point and artwork saves fit
+  the viewport.
+  Earlier Chromium checks covered GlassFin Notifications History at 390 pixels.
+  Desktop Dark review also found crowded invitation columns and unreadable
+  default link colors. The Invitations table now keeps readable columns in
+  its scrollable region, and Account Hub and Discord Bridge links use the
+  current theme. Installed Chromium checked the table and creator ID in Details,
+  Escape and focus restoration, keyboard scrolling on narrow screens, and
+  previous/next pagination across 26 pending requests on a separate fixture.
+  The contrast build passed the invitation layout and keyboard checks at
+  1440, 320 and 390 CSS pixels. Both Discord Bridge links reached their shared
+  editors and, with the Account Hub My invitations link, stayed underlined
+  and measured 7.53:1 to 9.03:1 against their rendered surfaces in native Light
+  and Dark.
+- Installed Chromium verified drag, click-to-place, keyboard placement and
+  cancellation, and distinct wheel and Ctrl+wheel behavior in both canvases.
+  Tap-to-place passed in Chromium touch emulation at 390 CSS pixels.
+  On the contrast build, the four rule metadata provider labels and markers
+  stayed distinct in native Light, native Dark and GlassFin. Chromium also
+  checked handler user-list authoring, the separate Hold request and mixed-unit
+  Delay controls, and automatic-rule hour, day and absolute date/time
+  comparisons. In both canvases, opening Disconnect from beside a wire exercised
+  its wider hit area, and dropping beside an output port reconnected the wire.
+  Missing artwork or collection targets focused the relevant handler block
+  without a save request.
+- Installed library notice reads confirmed the seven-day setting, one-time
+  first-view timestamp, Inbox retention immediately after viewing, and
+  independent recipient state. Elapsed expiry was covered by clock-driven
+  Notifications tests. The retained `jellyfin-suite-test-cb4376a7` fixture
+  began an installed observation on December 9 at 01:57 UTC. Its viewed
+  episode first becomes eligible for auto-archive on December 16 at 01:57 UTC;
+  the separate recipient's first-view state was unchanged. Keep this server's
+  storage and clock intact until the post-deadline Inbox and History checks.
+- The current installed Inbox returned compact library movie and episode titles
+  and separate grouping identities for the two synthetic items. On the
+  upgraded contrast fixture, installed Private SyncPlay audited party creation
+  and invitation creation and revocation without sending their self-confirming
+  notices. Ending the party produced one concise Inbox notice.
+- Installed Chromium at 320 and 390 CSS pixels verified saving
+  and reading back a personal viewed-expiry setting, recipient isolation,
+  rejection of eight days, first read while still in Inbox, dismissal, History
+  search, local-date headings and focus restoration. History was checked
+  with GlassFin. All 96 bell JavaScript
+  checks, 244 Notifications module checks and 174 standalone Notifications
+  .NET checks passed.
+- An installed synthetic Push subscription read a published episode notice
+  with the same title as Inbox and the short fallback for its empty body.
+  The endpoint denied invalid proofs, cross-account reads and a valid proof
+  after the subscription was removed. The Notifications package contents
+  match the current build byte-for-byte. No message was sent to a Push
+  provider; real-device delivery remains open.
+- Under concurrent local review, the Deletion Requests store stopped at
+  `Read/ReplayBudget` and preserved the original fixture state. The replay
+  budget is unchanged. A timeout before an append now denies access with
+  `429 QueueBusy` and `Retry-After`; a timeout after commit still freezes
+  access. Neither path exposes unauthenticated state or repairs storage.
+  The 19 checkpoint tests passed, including both timeout paths. The earlier
+  fixture (`jellyfin-suite-test-caf203d3`) retains its original state.
+- On the current package, installed automatic-rule preview and handler preview
+  against a synthetic Sonarr-backed request separated native Favorites, Likes,
+  partial and complete episode playback. Revoking TV-library access removed the
+  user's matching watchlist and episode entries. The Sonarr connection had
+  removal disabled.
+- Installed presentation checks rendered a committed typed artwork value,
+  changed the item's poster, and added it to the configured collection for a
+  viewer with library access. A viewer whose library access was revoked could
+  not see the item. Artwork sync did not change the request revision or Delay
+  start time. Handler preview showed the elapsed Delay without a removal claim.
+  After Undo, both the manually triggered artwork task and a native Jellyfin
+  interval run restored the original poster in separate fixtures. The interval
+  fixture first ran the task once to establish the completion record Jellyfin
+  uses to schedule subsequent runs. Collection sync removed the owned membership
+  while retaining the collection. The current package also passed the installed
+  Sonarr-backed handler preview, artwork and collection sync, and manual task
+  restoration after Undo.
+- A separate Linux x64 installed fixture used the same Deletion Requests and
+  Notifications archives (verified by SHA-256), disposable Radarr and Sonarr,
+  synthetic files and explicit path mappings. The task waited for native
+  consent, separate administrator approval and the real 45-second handler
+  Delay. It removed the exact Radarr movie, only the selected Sonarr season,
+  and the selected whole Sonarr series with per-file claims. Settled claims
+  survived restart without repeating work. A second fixture withheld the
+  response after Radarr removed a file and force-stopped only the disposable
+  Jellyfin process. Restart retained the uncertain claim without another
+  provider write. Read-only reconciliation verified the removed file and left
+  the unexecuted remainder of the plan untouched.
+- The published `v1.0.0` Linux x64 [two-boot upgrade](migration-consolidation-review.md#11-from-v100)
+  to `artifacts/1.1-review-contrast/linux-x64/` preserved the sampled settings
+  and history on both boots (`jellyfin-suite-test-4832e446`). No format
+  migration was added.
+- The full local suite passed after the replay-budget and layout changes:
+  2,170 .NET tests across nine projects, all registered Node test and syntax
+  groups, and offline packaging and catalog checks. One opt-in Arr read test
+  was skipped by the suite; the separate installed fixture exercised real
+  disposable provider instances. Live Discord and device Web Push delivery,
+  physical touch and playback, and wider skin acceptance remain open. After the
+  link color changes, 40 focused invitation, Discord permission and UI safety
+  tests passed, along with 19 Queue checkpoint tests and 20 viewed-expiry and
+  Push presentation tests.
+
 ### 1.0.0 publication and catalog repair (2026-12-08)
 
 - `v1.0.0` at `a4f5e3d2c93ab1ffda55995607aff80a0158ad3c` published all 15

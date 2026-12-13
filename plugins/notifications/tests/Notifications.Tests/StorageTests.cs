@@ -162,7 +162,7 @@ public sealed class StorageTests:IDisposable
             using(var row=cmd.ExecuteReader()){Assert.True(row.Read());Assert.Equal("dead_letter",row.GetString(0));Assert.Equal("delivery_uncertain",row.GetString(1));Assert.Equal(2,row.GetInt32(2));Assert.Equal("original-body",row.GetString(3));}
             // Extraction deliberately re-protects with the standalone owner's keys.
             cmd.CommandText="SELECT revision FROM nh_settings WHERE id=1";Assert.Equal(7L,cmd.ExecuteScalar());
-            cmd.CommandText="SELECT version FROM nh_schema";Assert.Equal(2L,cmd.ExecuteScalar());
+            cmd.CommandText="SELECT version FROM nh_schema";Assert.Equal(3L,cmd.ExecuteScalar());
             cmd.CommandText="SELECT count(*) FROM nh_push_jobs";Assert.Equal(family>0?1L:0L,cmd.ExecuteScalar());
             if(family>0){cmd.CommandText="SELECT state||':'||error||':'||attempts FROM nh_push_jobs WHERE id=$push";cmd.Parameters.AddWithValue("$push",push.ToString());Assert.Equal("uncertain:delivery_uncertain:2",cmd.ExecuteScalar());}
         }
@@ -187,7 +187,7 @@ public sealed class StorageTests:IDisposable
         source.Accept(entry,"synthetic-hash",[(user,true,Array.Empty<Route>(),null)]);var job=Assert.Single(source.PushJobs());
         using(var db=new SqliteConnection("Pooling=False;Data Source="+sourcePath))
         {
-            db.Open();using var cmd=db.CreateCommand();cmd.CommandText="ALTER TABLE nh_push_jobs DROP COLUMN error; ALTER TABLE nh_push_jobs DROP COLUMN state; UPDATE nh_schema SET version="+revision;cmd.ExecuteNonQuery();
+            db.Open();using var cmd=db.CreateCommand();cmd.CommandText="ALTER TABLE nh_push_jobs DROP COLUMN error; ALTER TABLE nh_push_jobs DROP COLUMN state; DROP TABLE nh_viewed_expiry; UPDATE nh_schema SET version="+revision;cmd.ExecuteNonQuery();
         }
         if(revision!=1)
         {
@@ -201,7 +201,7 @@ public sealed class StorageTests:IDisposable
         Assert.Equal(1,System.Text.Json.JsonSerializer.SerializeToElement(current.PushHealth()).GetProperty("claimedOrNeedsReview").GetInt64());
         using var check=new SqliteConnection("Pooling=False;Data Source="+Create().Database);check.Open();using var query=check.CreateCommand();query.CommandText="SELECT id,state FROM nh_push_jobs";
         using(var row=query.ExecuteReader()){Assert.True(row.Read());Assert.Equal(job.Id,row.GetString(0));Assert.Equal("uncertain",row.GetString(1));}
-        query.CommandText="SELECT version FROM nh_schema";Assert.Equal(2L,query.ExecuteScalar());
+        query.CommandText="SELECT version FROM nh_schema";Assert.Equal(3L,query.ExecuteScalar());
         Assert.Empty(Open(Create()).PushJobs());Assert.Single(current.PushTargets(user));
     }
     [Fact] public void StandaloneStoreDoesNotRequireHubAndSurvivesRestart()
@@ -210,6 +210,40 @@ public sealed class StorageTests:IDisposable
         store.Preferences(user,[new("*","*","in-app",false)]);
         Assert.Contains(Path.Combine("Notifications","notifications.db"),storage.Database);
         Assert.False(Open(Create()).Preferences(user).Single().Enabled);
+    }
+    [Fact] public void PublishedRevisionTwoPreservesTheInboxAndResumesAnInterruptedViewedExpiryMigration()
+    {
+        var storage = Create();
+        var user = Guid.NewGuid();
+        var store = Open(storage);
+        var entry = new NotificationEvent(1, Guid.NewGuid(), "deletion-queue", "proposal.created",
+            "info", "Existing notice", "Keep existing view", [user], false, DateTimeOffset.UtcNow)
+            { Layout = new() { ExpireAfterViewHours = 168 } };
+        store.Accept(entry, "synthetic-hash", [(user, true, [], null)]);
+        var row = Assert.Single(store.Inbox(user, 0, 25, null, false));
+        Assert.True(store.Mark(user, row.Id, false));
+        var viewedAt = Assert.Single(store.Inbox(user, 0, 25, null, false)).Event.FirstViewedAt;
+        using var db = new SqliteConnection("Pooling=False;Data Source=" + storage.Database);
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = """
+            DROP TABLE nh_viewed_expiry; UPDATE nh_schema SET version=2;
+            CREATE TRIGGER fail_revision BEFORE UPDATE ON nh_schema BEGIN SELECT RAISE(ABORT,'synthetic interruption'); END;
+            """;
+        command.ExecuteNonQuery();
+        Assert.False(Open(Create()).Ready);
+        command.CommandText = "SELECT version FROM nh_schema";
+        Assert.Equal(2L, command.ExecuteScalar());
+        command.CommandText = "SELECT count(*) FROM sqlite_master WHERE name='nh_viewed_expiry'";
+        Assert.Equal(0L, command.ExecuteScalar());
+        command.CommandText = "DROP TRIGGER fail_revision";
+        command.ExecuteNonQuery();
+        var upgraded = Open(Create());
+        Assert.True(upgraded.Healthy());
+        Assert.Null(upgraded.ViewedExpiryDays(user));
+        Assert.Equal(viewedAt, Assert.Single(upgraded.Inbox(user, 0, 25, null, false)).Event.FirstViewedAt);
+        upgraded.SetViewedExpiryDays(user, 2);
+        Assert.Equal(2, Open(Create()).ViewedExpiryDays(user));
     }
     [Fact] public void LegacyInboxIdsPreferencesAndEncryptedRoutesMigrateToIndependentStableStorage()
     {
@@ -266,7 +300,7 @@ public sealed class StorageTests:IDisposable
     [Fact]public void PrePushLegacySchemaMigratesWithoutInventingSubscriptions(){
         var legacy=Path.Combine(root,"AccountHub");Directory.CreateDirectory(legacy);var protection=DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(legacy,"keys")),b=>b.SetApplicationName("AccountHub"));_=protection.CreateProtector("test").Protect("initialize");
         var database=Path.Combine(legacy,"account-hub.db");var old=new NotificationStore(new(){DatabasePath=database},protection,TimeProvider.System);var user=Guid.NewGuid();old.Preferences(user,[new("*","*","in-app",false)]);
-        using(var db=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=database}.ToString())){db.Open();using var cmd=db.CreateCommand();cmd.CommandText="DROP TABLE nh_push_jobs; DROP TABLE nh_push_subscriptions; DROP TABLE nh_push_settings; DROP TABLE nh_suppressed; UPDATE nh_schema SET version=1";cmd.ExecuteNonQuery();}
+        using(var db=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=database}.ToString())){db.Open();using var cmd=db.CreateCommand();cmd.CommandText="DROP TABLE nh_push_jobs; DROP TABLE nh_push_subscriptions; DROP TABLE nh_push_settings; DROP TABLE nh_suppressed; DROP TABLE nh_viewed_expiry; UPDATE nh_schema SET version=1";cmd.ExecuteNonQuery();}
         var current=Open(Create());Assert.False(current.Preferences(user).Single().Enabled);Assert.False(current.PushSettings().Enabled);Assert.Empty(current.PushTargets(user));
     }
     [Fact] public void MissingBoundDatabaseIsNeverRecreated()
@@ -381,7 +415,7 @@ public sealed class StorageTests:IDisposable
         using var db=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=database,Pooling=false}.ToString());
         db.Open();
         using var cmd=db.CreateCommand();
-        cmd.CommandText="ALTER TABLE nh_push_jobs DROP COLUMN error; ALTER TABLE nh_push_jobs DROP COLUMN state; UPDATE nh_schema SET version=1";
+        cmd.CommandText="ALTER TABLE nh_push_jobs DROP COLUMN error; ALTER TABLE nh_push_jobs DROP COLUMN state; DROP TABLE nh_viewed_expiry; UPDATE nh_schema SET version=1";
         cmd.ExecuteNonQuery();
     }
     public void Dispose(){SqliteConnection.ClearAllPools();if(Directory.Exists(root))Directory.Delete(root,true);}

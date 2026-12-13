@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Diagnostics;
 using DeletionQueue.Core;
 using Microsoft.Data.Sqlite;
 
@@ -36,6 +35,7 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
     private readonly Guid installation;
     private readonly string database;
     private readonly Action<string>? fault;
+    private readonly TimeProvider clock;
     private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
     private const int MaximumPayloadBytes = 4 * 1024 * 1024;
     private const long MaximumJournalBytes = 256L * 1024 * 1024;
@@ -55,9 +55,10 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
 
     public AuthenticatedStore(string directory) : this(directory, null) { }
 
-    internal AuthenticatedStore(string directory, Action<string>? fault)
+    internal AuthenticatedStore(string directory, Action<string>? fault, TimeProvider? clock = null)
     {
         this.fault = fault;
+        this.clock = clock ?? TimeProvider.System;
         this.directory = directory;
         Directory.CreateDirectory(directory);
         RejectLink(directory);
@@ -104,7 +105,13 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
                 WriteInitialHead();
                 Write(Guid.NewGuid(), "installation", "Initialized", _ => true);
             }
-            _ = Read();
+            try { _ = ReadAuthenticated(); }
+            catch (QueueException error) when (error.Code == "QueueBusy")
+            {
+                // A cold or briefly busy store can miss its first replay budget.
+                // Retry authentication once, with the same limits and no intervening write.
+                _ = ReadAuthenticated();
+            }
         }
         catch
         {
@@ -235,7 +242,7 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
             if ((long)schema.ExecuteScalar()! != 0) throw new IntegrityException("Unexpected private database schema; no query or write attempted.");
             var state = new QueueState();
             var history = new Queue<JournalEntry>();
-            var replay = Stopwatch.StartNew();
+            var replayStarted = clock.GetTimestamp();
             long sequence = 0;
             var digest = "genesis";
             var commands = new HashSet<Guid>();
@@ -282,10 +289,10 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
             using var reader = query.ExecuteReader();
             while (reader.Read())
             {
-                if (replay.Elapsed > TimeSpan.FromSeconds(2))
+                if (clock.GetElapsedTime(replayStarted) > TimeSpan.FromSeconds(2))
                 {
                     stage = "ReplayBudget";
-                    throw new IntegrityException("Journal replay budget exceeded; plugin stopped without resetting state.");
+                    throw new TimeoutException("Journal replay budget exceeded.");
                 }
                 if (reader.GetFieldType(0) != typeof(long) || reader.GetInt64(6) != 36 || reader.GetInt64(7) > 64)
                     throw new IntegrityException("Invalid journal metadata size/type.");
@@ -334,6 +341,7 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
         // A busy authentication attempt never grants access to unverified state.
         // Only callers that have not appended a record may report a retryable rejection.
         catch (SqliteException error) when (allowBusy && IsBusy(error)) { throw new QueueException("QueueBusy"); }
+        catch (TimeoutException) when (allowBusy && stage == "ReplayBudget") { throw new QueueException("QueueBusy"); }
         catch (Exception error) { throw IntegrityException.At(stage, error); }
     }
 

@@ -32,6 +32,90 @@ public sealed class CheckpointTests : IDisposable
     }
 
     [Fact]
+    public void ReplayBudgetRejectsBeforeAppendAndRecoversWithTheSameJournalAndSeal()
+    {
+        var clock = new ReplayClock();
+        using var store = new AuthenticatedStore(directory, null, clock);
+        var initial = store.History().ToArray();
+        var seal = File.ReadAllBytes(Seal);
+        var commandId = Guid.NewGuid();
+        clock.Slow = true;
+
+        Assert.Equal("QueueBusy", Assert.Throws<QueueException>(() => store.Read()).Code);
+        Assert.Equal("QueueBusy", Assert.Throws<QueueException>(() =>
+            store.Write<bool>(commandId, "fixture", "Not yet applied", _ => throw new InvalidOperationException())).Code);
+        Assert.Equal(initial.Length, Scalar("SELECT COUNT(*) FROM journal"));
+        Assert.Equal(seal, File.ReadAllBytes(Seal));
+
+        clock.Slow = false;
+        Assert.Equal(initial, store.History());
+        Assert.True(store.Write(commandId, "fixture", "Applied", _ => true));
+        Assert.Equal(commandId, store.History().Last().CommandId);
+    }
+
+    [Fact]
+    public void StartupRetriesReadOnlyAuthenticationOnceAfterAColdReplayTimeout()
+    {
+        JournalEntry[] history;
+        using (var store = new AuthenticatedStore(directory))
+        {
+            store.Write(Guid.NewGuid(), "fixture", "Policy", state => { state.Schema = 2; return true; });
+            history = store.History().ToArray();
+        }
+        var seal = File.ReadAllBytes(Seal);
+        var clock = new ReplayClock { JumpOnCall = 2 };
+        using (var recovered = new AuthenticatedStore(directory, null, clock))
+        {
+            Assert.Equal(history.Length + 3, clock.TimestampReads);
+            Assert.Equal(2, recovered.Read().Schema);
+            Assert.Equal(history, recovered.History());
+        }
+
+        clock.Slow = true;
+        var readsBefore = clock.TimestampReads;
+        Assert.Equal("QueueBusy", Assert.Throws<QueueException>(() => new AuthenticatedStore(directory, null, clock)).Code);
+        Assert.Equal(4, clock.TimestampReads - readsBefore);
+        Assert.Equal(history.Length, Scalar("SELECT COUNT(*) FROM journal"));
+        Assert.Equal(seal, File.ReadAllBytes(Seal));
+        using var reopened = new AuthenticatedStore(directory);
+        Assert.Equal(history, reopened.History());
+    }
+
+    [Fact]
+    public void ReplayBudgetDuringRotationDoesNotReportAnAlreadyCommittedAppendAsBusy()
+    {
+        var clock = new ReplayClock();
+        var appendCount = 0;
+        using (var store = new AuthenticatedStore(directory, stage =>
+        {
+            if (stage == "AppendCommitted" && ++appendCount == 128) clock.Slow = true;
+        }, clock))
+        {
+            var failure = Assert.Throws<IntegrityException>(() => FillToRotation(store));
+            Assert.Equal("ReplayBudget", failure.Stage);
+            Assert.Equal(128, Scalar("SELECT COUNT(*) FROM journal"));
+        }
+
+        using var reopened = new AuthenticatedStore(directory);
+        Assert.Equal(128, reopened.History().Last().Sequence);
+        Assert.Equal(DateTimeOffset.UnixEpoch.AddSeconds(127), reopened.Read().LastHeartbeat);
+    }
+
+    private sealed class ReplayClock : TimeProvider
+    {
+        private long timestamp;
+        public bool Slow { get; set; }
+        public int JumpOnCall { get; init; }
+        public int TimestampReads { get; private set; }
+        public override long GetTimestamp()
+        {
+            TimestampReads++;
+            if (Slow || TimestampReads == JumpOnCall) timestamp += 3 * TimestampFrequency;
+            return timestamp;
+        }
+    }
+
+    [Fact]
     public void RepeatedRotationsBoundGrowthPreserveStateHistoryAndOldCommandReplayProtection()
     {
         var oldCommand = Guid.NewGuid();

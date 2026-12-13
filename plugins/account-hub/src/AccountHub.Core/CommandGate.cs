@@ -15,7 +15,8 @@ public sealed class CommandGate(HubStore store, TimeProvider clock)
     /// </summary>
     internal async Task<JsonElement> ExecuteAsync<T>(Guid actor, string operation, Guid commandId, long revision,
         T intent, Func<CancellationToken, Task> authorize,
-        Func<AccountHubDbContext, CancellationToken, Task<JsonElement>> mutate, CancellationToken ct = default)
+        Func<AccountHubDbContext, CancellationToken, Task<JsonElement>> mutate, CancellationToken ct = default,
+        bool requireRevision = true)
     {
         if (actor == Guid.Empty || commandId == Guid.Empty || operation.Length > 128)
             throw new HubException("invalid_request", "Actor, operation and command ID are required");
@@ -33,12 +34,12 @@ public sealed class CommandGate(HubStore store, TimeProvider clock)
                 return JsonSerializer.Deserialize<JsonElement>(existing.ResultJson, Wire.Options);
             }
             var before = await store.ReadAsync((db, token) => db.State.AsNoTracking().SingleAsync(token), ct);
-            if (before.Revision != revision) throw new HubException("revision_changed", "Reload the current revision before retrying");
+            if (requireRevision && before.Revision != revision) throw new HubException("revision_changed", "Reload the current revision before retrying");
             await authorize(ct);
             return await store.WriteAsync(async (db, token) =>
             {
             var state = await db.State.SingleAsync(token);
-            if (state.Revision != revision) throw new HubException("revision_changed", "Reload the current revision before retrying");
+            if (requireRevision && state.Revision != revision) throw new HubException("revision_changed", "Reload the current revision before retrying");
             var result = await mutate(db, token);
             state.Revision++;
             await AuditLedger.AppendAsync(db, new AuditEvent
