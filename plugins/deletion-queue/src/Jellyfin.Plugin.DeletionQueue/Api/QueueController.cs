@@ -3,6 +3,7 @@ using DeletionQueue.Infrastructure;
 using DeletionQueue.Core.Workflows;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Entities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -152,13 +153,16 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
                 p.OwnerId == caller.Id && QueueRules.HistoricalMediaNeedsReview(p)) && targets.Accessible(caller.Id, p))
                 existing.Add(p.Target.JellyfinItemId, p.Id);
         }
-        var choices = seasons.Select(season => Choice(season.Id, season.IndexNumber)).Append(Choice(seriesId, null));
+        var choices = seasons.Select(season => Choice(season.Id, season.IndexNumber,
+            season.HasImage(ImageType.Thumb, 0) ? "Thumb" : season.HasImage(ImageType.Primary, 0) ? "Primary" : null))
+            .Append(Choice(seriesId, null, null));
         return Ok(new { Title = title, Choices = choices.ToArray() });
 
-        object Choice(Guid itemId, int? seasonNumber) => new
+        object Choice(Guid itemId, int? seasonNumber, string? imageType) => new
         {
             ItemId = itemId,
             SeasonNumber = seasonNumber,
+            ImageType = imageType,
             ProposalId = existing.TryGetValue(itemId, out var proposalId) ? (Guid?)proposalId : null
         };
     }

@@ -21,8 +21,10 @@ Backend changes also need this handoff when they alter frontend behaviour.
   **Whole series** and **Movies** as separate targets and open a previously saved
   rule to verify its existing scope. Use light and dark themes.
 - **Members and administrators, TV details and media menus:** Open **Request
-  removal** on a series, season or episode. Switch between individual seasons and
-  **Whole series** using the keyboard and touch. **Review selection** should
+  removal** on a series, season or episode. Check the **Whole series** checkbox
+  above the season cards, then select a season and confirm it clears the checkbox.
+  Check real artwork and the fallback for a season without artwork. Use both
+  the keyboard and touch. **Review selection** should
   identify the exact scope, and **Change selection** should discard the old
   confirmation. An active request should open for its own scope. Try an owned
   season, a season owned by someone else, and a whole series that exceeds your

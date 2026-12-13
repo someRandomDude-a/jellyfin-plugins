@@ -165,23 +165,64 @@
         panel.current = () => panel.d.open && alive(panel) && route === location.href;
         return panel;
     }
-    function choiceList(panel, legend, choices, review) {
+    function seasonArtwork(choice) {
+        const artwork = node('span', undefined, 'dq-season-art');
+        artwork.setAttribute('aria-hidden', 'true');
+        artwork.append(node('span', 'tv', 'material-icons'));
+        if (choice.imageType === 'Primary' || choice.imageType === 'Thumb') {
+            const image = node('img');
+            image.alt = '';
+            image.loading = 'lazy';
+            image.decoding = 'async';
+            image.addEventListener('load', () => { artwork.dataset.loaded = 'true'; }, { once: true });
+            image.addEventListener('error', () => image.remove(), { once: true });
+            image.src = serverRoot + '/Items/' + choice.itemId + '/Images/' + choice.imageType + '?maxWidth=320&maxHeight=240';
+            artwork.append(image);
+        }
+        return artwork;
+    }
+    function choiceList(panel, legend, choices, review, wholeSeries) {
         const fields = node('fieldset', undefined, 'dq-scope-choices');
-        fields.append(node('legend', legend));
+        fields.append(node('legend', wholeSeries ? 'Individual seasons' : legend));
+        const rows = node('div', undefined, wholeSeries ? 'dq-season-grid' : undefined);
+        fields.append(rows);
         const name = 'dq-choice-' + command();
         let selected;
         const next = button('Review selection', () => { if (selected && panel.current()) return review(selected); });
-        next.disabled = true;
+        const select = choice => { selected = choice; next.disabled = !choice; };
+        select(null);
+        const whole = node('input'); whole.type = 'checkbox';
         for (const choice of choices) {
-            const row = node('label', undefined, 'dq-scope-choice');
+            const row = node('label', undefined, wholeSeries ? 'dq-scope-choice dq-season-choice' : 'dq-scope-choice');
             const control = node('input'); control.type = 'radio'; control.name = name;
-            control.addEventListener('change', () => { selected = choice; next.disabled = false; });
+            control.addEventListener('change', () => { whole.checked = false; select(choice); });
             const marker = node('span', undefined, 'dq-scope-marker'); marker.setAttribute('aria-hidden', 'true');
-            row.append(control, marker, node('span', choice.label));
-            fields.append(row);
+            const copy = node('span', undefined, 'dq-choice-copy');
+            copy.append(node('strong', choice.label));
+            if (choice.existing) copy.append(node('span', 'Request in progress', 'dq-choice-status'));
+            row.append(control, marker, copy);
+            if (wholeSeries) row.append(seasonArtwork(choice));
+            rows.append(row);
         }
-        panel.content.replaceChildren(fields, next);
-        fields.querySelector('input')?.focus();
+        if (!wholeSeries) {
+            panel.content.replaceChildren(fields, next);
+            fields.querySelector('input')?.focus();
+            return;
+        }
+        const allSeasons = node('label', undefined, 'dq-whole-choice');
+        const allCopy = node('span', undefined, 'dq-choice-copy');
+        allCopy.append(node('strong', 'Whole series'), node('span', wholeSeries.existing ? 'Request in progress' : 'Include every season', 'dq-choice-status'));
+        allSeasons.append(whole, allCopy);
+        whole.addEventListener('change', () => {
+            const activeSeason = fields.querySelector('input:checked');
+            if (activeSeason) activeSeason.checked = false;
+            select(whole.checked ? wholeSeries : null);
+        });
+        const title = node('h3', legend, 'dq-scope-title');
+        panel.content.replaceChildren(title, allSeasons);
+        if (choices.length) panel.content.append(fields);
+        panel.content.append(next);
+        whole.focus();
     }
     async function chooseRemoval(itemId) {
         const panel = removalPanel();
@@ -191,13 +232,14 @@
             if (!panel.current()) return;
             const choices = (get(result, 'choices') || []).map(option => {
                 const number = get(option, 'seasonNumber'), existing = guid(get(option, 'proposalId'));
-                return { itemId: guid(get(option, 'itemId')), existing, number,
-                    label: (number == null ? 'Whole series' : 'Season ' + number) + (existing ? ' · Request in progress' : '') };
+                return { itemId: guid(get(option, 'itemId')), existing, number, imageType: get(option, 'imageType'),
+                    label: number === 0 ? 'Specials (Season 0)' : 'Season ' + number };
             }).filter(option => option.itemId);
             const choose = () => {
                 panel.d.querySelector('.dq-error').textContent = '';
-                choiceList(panel, get(result, 'title') || 'Choose what to remove', choices, selected => selected.existing
-                    ? proposal(selected.existing) : propose(selected.itemId, panel, choose, selected));
+                choiceList(panel, get(result, 'title') || 'Choose what to remove', choices.filter(option => option.number != null),
+                    selected => selected.existing ? proposal(selected.existing) : propose(selected.itemId, panel, choose, selected),
+                    choices.find(option => option.number == null));
             };
             if (choices.length) choose();
             else panel.content.replaceChildren(node('p', 'No removal options are available.'));

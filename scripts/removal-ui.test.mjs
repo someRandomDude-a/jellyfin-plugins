@@ -204,21 +204,40 @@ test('menus omit ineligible items and known collections do not trigger a removal
 test('episode context opens scope choices and submits only the explicitly confirmed season', async () => {
     const series = '33333333333333333333333333333333', first = '44444444444444444444444444444444', second = '55555555555555555555555555555555';
     const preview = path => {
-        const itemId = path.split('/').at(-2), seasonNumber = itemId === first ? 1 : 2;
+        const itemId = path.split('/').at(-2), seasonNumber = itemId === series ? null : itemId === first ? 1 : 2;
         return { ok: true, status: 200, json: async () => ({ title: `Fixture · Season ${seasonNumber}`, kind: 'Series', seasonNumber,
             selection: { itemId, is4K: false }, fingerprint: 'fingerprint-' + seasonNumber, snapshot: 'snapshot-' + seasonNumber }) };
     };
     const f = await fixture(false, { removal: { canPropose: false, chooseScope: true, targetItemId: series, proposals: [] },
-        choices: { title: 'Fixture series', choices: [{ itemId: first, seasonNumber: 1 }, { itemId: second, seasonNumber: 2 }, { itemId: series }] }, preview });
+        choices: { title: 'Fixture series', choices: [{ itemId: first, seasonNumber: 1, imageType: 'Primary' }, { itemId: second, seasonNumber: 2 }, { itemId: series }] }, preview });
     try {
         f.d.querySelector('.itemAction').dispatchEvent(new f.w.MouseEvent('contextmenu',{bubbles:true}));
         const menu=f.d.createElement('div');menu.className='actionSheet';menu.getClientRects=()=>[{}];menu.innerHTML='<div class="actionSheetScroller"></div>';f.d.body.append(menu);await tick();
         const action=menu.querySelector('.dq-context-action');assert.equal(action.getAttribute('aria-label'), 'Choose removal scope');
         action.click();menu.remove();await tick();
         const control = text => [...f.d.querySelectorAll('dialog button')].find(b => b.textContent === text);
-        const pick = number => { f.d.querySelectorAll('dialog input[type=radio]')[number - 1].click(); control('Review selection').click(); };
+        const seasonControls = () => [...f.d.querySelectorAll('dialog input[type=radio]')];
+        const pick = number => { seasonControls()[number - 1].click(); control('Review selection').click(); };
+        const whole = f.d.querySelector('dialog input[type=checkbox]');
         assert(control('Review selection').disabled);
+        const artwork = f.d.querySelector('dialog img');
+        assert.equal(artwork.getAttribute('src'), `https://test.invalid/suite/Items/${first}/Images/Primary?maxWidth=320&maxHeight=240`);
+        seasonControls()[0].click();
+        whole.click();
+        assert(whole.checked);
+        assert(seasonControls().every(input => !input.checked));
+        whole.click();
+        assert(control('Review selection').disabled);
+        whole.click();
+        seasonControls()[0].click();
+        assert(!whole.checked);
         assert(!f.calls.some(c => c.path.endsWith('/preview')));
+        whole.click();
+        control('Review selection').click();
+        await tick();
+        assert(control('Request removal of entire series'));
+        assert(f.calls.some(c => c.path.endsWith('/targets/items/' + series + '/preview')));
+        control('Change selection').click();
         pick(1); await tick();
         const stale = control('Request removal of season 1'); assert(stale);
         control('Change selection').click();

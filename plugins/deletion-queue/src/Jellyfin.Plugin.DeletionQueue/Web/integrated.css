@@ -43,6 +43,38 @@
 .dq-scope-choice :checked + .dq-scope-marker { justify-content: flex-end; }
 .dq-scope-choice:has(:checked) { border-color: var(--theme-primary-color, currentColor); font-weight: 600; }
 .dq-scope-choice:has(:focus-visible) { outline: 2px solid var(--theme-primary-color, currentColor); outline-offset: -3px; }
+.dq-scope-title { margin: 0 0 .65em; overflow-wrap: anywhere; }
+.dq-panel .dq-whole-choice {
+    display: flex; align-items: center; gap: .9em; margin: 0 0 1em; padding: .85em 1em;
+    border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: .75em; cursor: pointer;
+}
+.dq-whole-choice > input {
+    inline-size: 1.5em; block-size: 1.5em; flex: none; margin: 0; accent-color: var(--theme-primary-color, auto);
+}
+.dq-whole-choice:has(:checked), .dq-panel .dq-season-choice:has(:checked) {
+    background: color-mix(in srgb, var(--theme-primary-color, currentColor) 12%, transparent);
+    border-color: var(--theme-primary-color, currentColor);
+}
+.dq-whole-choice:has(:focus-visible) { outline: 2px solid var(--theme-primary-color, currentColor); outline-offset: -3px; }
+.dq-choice-copy { display: grid; gap: .15em; min-inline-size: 0; overflow-wrap: anywhere; }
+.dq-choice-status { font-size: .8em; font-weight: normal; }
+.dq-season-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10em), 1fr));
+    gap: .65em; padding: .35em .15em .15em;
+}
+.dq-panel .dq-season-choice {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .55em .65em;
+    align-content: start; margin: 0; padding: .45em .55em .65em;
+}
+.dq-season-art {
+    position: relative; grid-area: 1 / 1 / 2 / -1; display: grid; place-items: center;
+    aspect-ratio: 16 / 10; overflow: hidden; border-radius: .4em;
+    background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.dq-season-art > .material-icons { font-size: 1.8em; opacity: .6; }
+.dq-season-art > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; }
+.dq-season-art[data-loaded] > .material-icons { visibility: hidden; }
+.dq-season-art[data-loaded] > img { opacity: 1; }
 .dq-actions { display: flex; gap: .5em; flex-wrap: wrap; }
 .dq-actions [data-answer=allow][aria-pressed=true] { background: color-mix(in srgb, var(--dq-success) 25%, transparent); }
 .dq-actions [data-answer=keep][aria-pressed=true] { background: color-mix(in srgb, var(--dq-danger) 25%, transparent); }
