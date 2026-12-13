@@ -20,6 +20,8 @@ async function fixture(failure = false, data = {}) {
         const path = new URL(url).pathname; calls.push({ path, url: String(url), ...options });
         await data.beforeResponse?.(path);
         const preview = path.endsWith('/preview');
+        if (path.endsWith('/removal-choices')) return { ok: true, status: 200, json: async () => data.choices };
+        if (preview && data.preview) return data.preview(path);
         if(path.endsWith('/removal')&&data.removalStatus)return {ok:false,status:data.removalStatus,headers:{get:name=>name==='Retry-After'?'60':null},json:async()=>({code:'RateLimited'})};
         return { ok: !preview || !failure, status: preview && failure ? 409 : 200, headers: { get: () => null }, json: async () => preview ? failure ? { code: 'SeerrNotConfigured' } : { title: 'Fixture movie', kind: 'Movie', executionAvailable: true } : path.endsWith('/removal') ? data.removal || { canPropose: true, proposals: [] } : path.endsWith('/notices') ? [] : path.endsWith('/integration') ? data.integration || {} :path.endsWith('/approvals')?typeof data.approvals==='function'?data.approvals():data.approvals||[]: path.endsWith('/proposals') ? data.proposals || [] : data.detail || {} };
     };
@@ -199,16 +201,35 @@ test('menus omit ineligible items and known collections do not trigger a removal
         assert.equal(f.calls.filter(call => call.path.endsWith('/removal')).length, 1);
     } finally { f.dom.window.close(); }
 });
-test('episode context removal explicitly previews the parent series, never an episode or season deletion', async () => {
-    const series='33333333333333333333333333333333';
-    const f=await fixture(false,{removal:{canPropose:true,wholeSeries:true,targetItemId:series,proposals:[]}});
+test('episode context opens scope choices and submits only the explicitly confirmed season', async () => {
+    const series = '33333333333333333333333333333333', first = '44444444444444444444444444444444', second = '55555555555555555555555555555555';
+    const preview = path => {
+        const itemId = path.split('/').at(-2), seasonNumber = itemId === first ? 1 : 2;
+        return { ok: true, status: 200, json: async () => ({ title: `Fixture · Season ${seasonNumber}`, kind: 'Series', seasonNumber,
+            selection: { itemId, is4K: false }, fingerprint: 'fingerprint-' + seasonNumber, snapshot: 'snapshot-' + seasonNumber }) };
+    };
+    const f = await fixture(false, { removal: { canPropose: false, chooseScope: true, targetItemId: series, proposals: [] },
+        choices: { title: 'Fixture series', choices: [{ itemId: first, seasonNumber: 1 }, { itemId: second, seasonNumber: 2 }, { itemId: series }] }, preview });
     try {
         f.d.querySelector('.itemAction').dispatchEvent(new f.w.MouseEvent('contextmenu',{bubbles:true}));
         const menu=f.d.createElement('div');menu.className='actionSheet';menu.getClientRects=()=>[{}];menu.innerHTML='<div class="actionSheetScroller"></div>';f.d.body.append(menu);await tick();
-        const action=menu.querySelector('.dq-context-action');assert.equal(action.textContent.includes('Request removal of entire series'),true);
+        const action=menu.querySelector('.dq-context-action');assert.equal(action.getAttribute('aria-label'), 'Choose removal scope');
         action.click();menu.remove();await tick();
-        assert(f.calls.some(c=>c.path.endsWith('/targets/items/'+series+'/preview')));
-        assert(!f.calls.some(c=>c.method==='DELETE'||c.path.endsWith('/proposals')));
+        const control = text => [...f.d.querySelectorAll('dialog button')].find(b => b.textContent === text);
+        const pick = number => { f.d.querySelectorAll('dialog input[type=radio]')[number - 1].click(); control('Review selection').click(); };
+        assert(control('Review selection').disabled);
+        assert(!f.calls.some(c => c.path.endsWith('/preview')));
+        pick(1); await tick();
+        const stale = control('Request removal of season 1'); assert(stale);
+        control('Change selection').click();
+        pick(2); await tick();
+        stale.click(); await tick();
+        assert(!f.calls.some(c => c.method === 'DELETE' || c.path.endsWith('/proposals')));
+        control('Request removal of season 2').click(); await tick();
+        const [submission] = f.calls.filter(c => c.method === 'POST' && c.path.endsWith('/proposals'));
+        const { commandId, ...body } = JSON.parse(submission.body);
+        assert(commandId);
+        assert.deepEqual(body, { selection: { itemId: second, is4K: false }, fingerprint: 'fingerprint-2', snapshot: 'snapshot-2' });
     }finally{f.dom.window.close();}
 });
 test('thumbnails stay untouched and queued context menus show concise status and revisioned consent/Undo actions', async () => {

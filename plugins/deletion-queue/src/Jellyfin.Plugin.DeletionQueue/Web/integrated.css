@@ -27,6 +27,22 @@
 .dq-panel-content { padding: 0 1.25em 1.25em; }
 .dq-panel label { display: block; margin: 1em 0; }
 .dq-panel input[type=number] { display: block; margin-top: .5em; }
+.dq-scope-choices { border: 0; padding: 0; margin: 0 0 .75em; min-inline-size: 0; max-block-size: 40dvh; overflow: auto; }
+.dq-panel .dq-scope-choice {
+    position: relative; display: flex; align-items: center; gap: .85em;
+    min-block-size: 2.75em; box-sizing: border-box; margin: .35em .2em;
+    padding: .45em .7em; border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: .65em; cursor: pointer;
+}
+.dq-scope-choice > input { position: absolute; inline-size: 1px; block-size: 1px; margin: 0; opacity: 0; }
+.dq-scope-marker {
+    display: inline-flex; flex: none; align-items: center; box-sizing: border-box;
+    inline-size: 2.15em; block-size: 1.25em; padding: .15em;
+    border: 1px solid currentColor; border-radius: 1em;
+}
+.dq-scope-marker::before { content: ''; inline-size: .8em; block-size: .8em; border-radius: 50%; background: currentColor; }
+.dq-scope-choice :checked + .dq-scope-marker { justify-content: flex-end; }
+.dq-scope-choice:has(:checked) { border-color: var(--theme-primary-color, currentColor); font-weight: 600; }
+.dq-scope-choice:has(:focus-visible) { outline: 2px solid var(--theme-primary-color, currentColor); outline-offset: -3px; }
 .dq-actions { display: flex; gap: .5em; flex-wrap: wrap; }
 .dq-actions [data-answer=allow][aria-pressed=true] { background: color-mix(in srgb, var(--dq-success) 25%, transparent); }
 .dq-actions [data-answer=keep][aria-pressed=true] { background: color-mix(in srgb, var(--dq-danger) 25%, transparent); }

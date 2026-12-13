@@ -20,6 +20,14 @@ Backend changes also need this handoff when they alter frontend behaviour.
   results when a rule's target does not exist in its selected library. Check
   **Whole series** and **Movies** as separate targets and open a previously saved
   rule to verify its existing scope. Use light and dark themes.
+- **Members and administrators, TV details and media menus:** Open **Request
+  removal** on a series, season or episode. Switch between individual seasons and
+  **Whole series** using the keyboard and touch. **Review selection** should
+  identify the exact scope, and **Change selection** should discard the old
+  confirmation. An active request should open for its own scope. Try an owned
+  season, a season owned by someone else, and a whole series that exceeds your
+  ownership. Check loading, permission errors, Close and Escape, and native light
+  and dark themes plus any installed skin used for media menus.
 
 Use the [current disposable server](http://127.0.0.1:61738/suite/web/index.html#/home)
 (`jellyfin-suite-test-c1737e97`) and the synthetic accounts in the handoff.

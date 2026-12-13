@@ -1,5 +1,7 @@
 using System.Net;
 using System.Reflection;
+using System.Security.Claims;
+using System.Text.Json;
 using DeletionQueue.Core;
 using DeletionQueue.Infrastructure;
 using DeletionQueue.Core.Workflows;
@@ -7,6 +9,7 @@ using Jellyfin.Data;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.DeletionQueue;
+using Jellyfin.Plugin.DeletionQueue.Api;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
@@ -18,6 +21,8 @@ using MediaBrowser.Model.MediaInfo;
 using MediaBrowser.Model.Users;
 using MediaBrowser.Controller.Session;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 
 namespace DeletionQueue.Tests;
 
@@ -39,6 +44,7 @@ public sealed class ArrTargetResolverTests : IDisposable
     private readonly Movie movie = new() { Id = Guid.NewGuid(), Name = "Fixture", Path = "/movies/fixture/fixture.mkv", ProviderIds = new() { ["Tmdb"] = "100" } };
     private readonly Series series = new() { Id = Guid.NewGuid(), Name = "Fixture series", Path = "/series/fixture", ProviderIds = new() { ["Tmdb"] = "101", ["Tvdb"] = "200" } };
     private readonly Season season;
+    private readonly Season sibling;
     private readonly Episode episode;
     private readonly QueueRuntime runtime;
     private readonly ArrTargetResolver resolver;
@@ -91,6 +97,7 @@ public sealed class ArrTargetResolverTests : IDisposable
     public ArrTargetResolverTests()
     {
         season = new() { Id = Guid.NewGuid(), SeriesId = series.Id, Name = "Season 1", IndexNumber = 1 };
+        sibling = new() { Id = Guid.NewGuid(), SeriesId = series.Id, Name = "Season 2", IndexNumber = 2 };
         episode = new() { Id = Guid.NewGuid(), SeriesId = series.Id, ParentIndexNumber = 1, Path = "/series/fixture/S01/fixture.mkv" };
         paths = Fake<IApplicationPaths>((m, _) => m.Name == "get_DataPath" ? directory : throw new NotSupportedException(m.Name));
         runtime = new(paths, NullLogger<QueueRuntime>.Instance, TimeProvider.System);
@@ -111,7 +118,9 @@ public sealed class ArrTargetResolverTests : IDisposable
         {
             "GetItemById" => new BaseItem[] { movie, series, season, episode }.FirstOrDefault(i => i.Id == (Guid)args[0]! && !(inaccessibleEpisode && i == episode)),
             "GetItemList" => ((InternalItemsQuery)args[0]!).IncludeItemTypes.Contains(Jellyfin.Data.Enums.BaseItemKind.Movie) ? new BaseItem[] { movie } :
-                ((InternalItemsQuery)args[0]!).IncludeItemTypes.Contains(Jellyfin.Data.Enums.BaseItemKind.Series) ? new BaseItem[] { series } : scopeIncomplete ? new BaseItem[] { movie } : new BaseItem[] { episode },
+                ((InternalItemsQuery)args[0]!).IncludeItemTypes.Contains(Jellyfin.Data.Enums.BaseItemKind.Series) ? new BaseItem[] { series } :
+                ((InternalItemsQuery)args[0]!).IncludeItemTypes.Contains(Jellyfin.Data.Enums.BaseItemKind.Season) ? new BaseItem[] { season, sibling } :
+                scopeIncomplete ? new BaseItem[] { movie } : new BaseItem[] { episode },
             _ => throw new NotSupportedException(m.Name)
         });
         var media = Fake<IMediaSourceManager>((m, args) =>
@@ -622,6 +631,31 @@ public sealed class ArrTargetResolverTests : IDisposable
         alternate = true;
         await Assert.ThrowsAsync<QueueException>(() => intake.ResolveForIntakeAsync(new(owner.Id, true), new(movie.Id, null, false), default));
         Assert.Equal(0, writes);
+    }
+
+    [Fact]
+    public async Task TelevisionChoicesFromAnEpisodeIncludeOnlyNativeVisibleSeasonsWithoutProviderCalls()
+    {
+        runtime.Write(Guid.NewGuid(), "fixture", "OwnRequests", state =>
+        {
+            state.Policy.Accounts[owner.Id] = ProposalAuthority.OwnRequests;
+            return true;
+        });
+        var controller = new QueueController(runtime, new LiveIdentity(users), Intake(), users, null!, TimeProvider.System, null!)
+        {
+            ControllerContext = new() { HttpContext = new DefaultHttpContext
+            {
+                User = new(new ClaimsIdentity([new("Jellyfin-IsApiKey", "false"), new("Jellyfin-UserId", owner.Id.ToString())], "fixture"))
+            } }
+        };
+        var context = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(await controller.ItemRemoval(episode.Id)).Value);
+        Assert.True(context.GetProperty("ChooseScope").GetBoolean());
+        var choices = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(controller.ItemRemovalChoices(episode.Id)).Value);
+        Assert.Equal(series.Name, choices.GetProperty("Title").GetString());
+        Assert.Equal([season.Id, series.Id], choices.GetProperty("Choices").EnumerateArray().Select(choice => choice.GetProperty("ItemId").GetGuid()));
+        Assert.Empty(providerCalls);
+        inaccessibleEpisode = true;
+        Assert.Throws<QueueException>(() => controller.ItemRemovalChoices(episode.Id));
     }
 
     [Fact]

@@ -69,7 +69,7 @@ public static class SeerrOwnership
     }
 
     public static async Task<bool> OwnsAsync(JsonElement info, Guid caller, bool is4K, bool series,
-        Func<int, CancellationToken, Task<JsonElement>> loadUser, CancellationToken ct)
+        Func<int, CancellationToken, Task<JsonElement>> loadUser, CancellationToken ct, IReadOnlySet<int>? nativeSeasons = null)
     {
         if (!info.TryGetProperty("requests", out var requests) || requests.ValueKind != JsonValueKind.Array) return false;
         if (requests.GetArrayLength() > 64) throw new QueueException("OwnershipScanIncomplete");
@@ -98,7 +98,9 @@ public static class SeerrOwnership
         if (!anyOwned || !series) return anyOwned;
         if (!info.TryGetProperty("seasons", out var inventory) || inventory.ValueKind != JsonValueKind.Array || inventory.GetArrayLength() is 0 or > 1000) return false;
         var managed = inventory.EnumerateArray().Where(s => Number(s, is4K ? "status4k" : "status") is 3 or 4 or 5).ToArray();
-        return managed.Length > 0 && managed.All(s => Number(s, "seasonNumber", -1) >= 0 && seasons.Contains(Number(s, "seasonNumber")));
+        var managedNumbers = managed.Select(s => Number(s, "seasonNumber", -1)).ToHashSet();
+        return managedNumbers.Count > 0 && !managedNumbers.Contains(-1) && managedNumbers.IsSubsetOf(seasons) &&
+            (nativeSeasons is null || managedNumbers.IsSupersetOf(nativeSeasons));
     }
     private static int Number(JsonElement e, string key, int fallback = 0) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) ? n : fallback;
     private static string Text(JsonElement e, string key) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";

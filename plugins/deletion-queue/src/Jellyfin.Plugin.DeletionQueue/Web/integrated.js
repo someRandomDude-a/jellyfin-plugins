@@ -155,30 +155,107 @@
             node('p', 'Recent viewers must allow removal. New activity requires fresh approval. Seerr request history is retained.'));
         content.append(help);
     }
-    async function propose(itemId) {
-        const panel = dialog('Request removal'); panel.content.append(node('p', 'Checking media and request ownership…'));
+    function removalPanel() {
+        const panel = dialog('Request removal');
+        const route = location.href;
+        const reads = new AbortController();
+        panel.d.dataset.dqRemovalRoute = route;
+        panel.d.addEventListener('close', () => reads.abort(), { once: true });
+        panel.signal = reads.signal;
+        panel.current = () => panel.d.open && alive(panel) && route === location.href;
+        return panel;
+    }
+    function choiceList(panel, legend, choices, review) {
+        const fields = node('fieldset', undefined, 'dq-scope-choices');
+        fields.append(node('legend', legend));
+        const name = 'dq-choice-' + command();
+        let selected;
+        const next = button('Review selection', () => { if (selected && panel.current()) return review(selected); });
+        next.disabled = true;
+        for (const choice of choices) {
+            const row = node('label', undefined, 'dq-scope-choice');
+            const control = node('input'); control.type = 'radio'; control.name = name;
+            control.addEventListener('change', () => { selected = choice; next.disabled = false; });
+            const marker = node('span', undefined, 'dq-scope-marker'); marker.setAttribute('aria-hidden', 'true');
+            row.append(control, marker, node('span', choice.label));
+            fields.append(row);
+        }
+        panel.content.replaceChildren(fields, next);
+        fields.querySelector('input')?.focus();
+    }
+    async function chooseRemoval(itemId) {
+        const panel = removalPanel();
+        panel.content.append(node('p', 'Loading removal options…'));
         try {
-            const preview = await api(typeof itemId === 'object' ? 'targets/preview' : 'targets/items/' + itemId + '/preview', 'POST', typeof itemId === 'object' ? itemId : {});
-            if (!alive(panel)) return;
-            panel.content.replaceChildren(node('h3', get(preview, 'title')));
-            panel.content.append(node('p', (get(preview, 'kind') === 1 || get(preview, 'kind') === 'Series' ? 'Whole series' : 'Movie') + (get(preview, 'is4K') ? ' · 4K' : ' · Standard')));
+            const result = await api('targets/items/' + itemId + '/removal-choices', 'GET', undefined, panel.signal);
+            if (!panel.current()) return;
+            const choices = (get(result, 'choices') || []).map(option => {
+                const number = get(option, 'seasonNumber'), existing = guid(get(option, 'proposalId'));
+                return { itemId: guid(get(option, 'itemId')), existing, number,
+                    label: (number == null ? 'Whole series' : 'Season ' + number) + (existing ? ' · Request in progress' : '') };
+            }).filter(option => option.itemId);
+            const choose = () => {
+                panel.d.querySelector('.dq-error').textContent = '';
+                choiceList(panel, get(result, 'title') || 'Choose what to remove', choices, selected => selected.existing
+                    ? proposal(selected.existing) : propose(selected.itemId, panel, choose, selected));
+            };
+            if (choices.length) choose();
+            else panel.content.replaceChildren(node('p', 'No removal options are available.'));
+        } catch (err) {
+            if (!panel.current()) return;
+            panel.content.replaceChildren(button('Try again', () => chooseRemoval(itemId)));
+            showError(err, panel.d);
+        }
+    }
+    async function propose(itemId, panel = removalPanel(), back, selected) {
+        panel.content.replaceChildren(node('p', 'Checking media and request ownership…'));
+        try {
+            const preview = await api(typeof itemId === 'object' ? 'targets/preview' : 'targets/items/' + itemId + '/preview', 'POST', typeof itemId === 'object' ? itemId : {}, panel.signal);
+            if (!panel.current()) return;
+            const selection = get(preview, 'selection'), season = get(preview, 'seasonNumber');
+            const isSeries = get(preview, 'kind') === 1 || get(preview, 'kind') === 'Series';
+            const requestOnly = get(preview, 'requestOnly');
+            if (selected && (guid(get(selection, 'itemId'))?.replaceAll('-', '').toLowerCase() !== itemId.replaceAll('-', '').toLowerCase()
+                || (season ?? null) !== (selected.number ?? null) || !isSeries || requestOnly)) {
+                const error = new Error('This selection changed. Choose what to remove again.');
+                safeErrors.add(error); throw error;
+            }
+            const heading = node('h3', get(preview, 'title')); heading.tabIndex = -1;
+            panel.content.replaceChildren(heading);
+            const scope = requestOnly ? 'Pending request' : season != null ? 'Season ' + season : isSeries ? 'Whole series' : 'Movie';
+            panel.content.append(node('p', scope + (get(preview, 'is4K') ? ' · 4K' : ' · Standard')));
             const handler = get(preview, 'handlerName');
             if (handler) panel.content.append(node('p', `Handler: ${handler}`, 'dq-hint'));
             else if (!get(preview, 'requestOnly')) explanation(panel.content);
             if (get(preview, 'requestOnly')) panel.content.append(node('p', 'Automatic decline is unavailable. Request history is kept.', 'dq-warning'));
             else if (!get(preview, 'executionAvailable')) panel.content.append(node('p', 'Automatic removal is currently unavailable for this item.', 'dq-warning'));
-            panel.content.append(button(get(preview,'kind')===1||get(preview,'kind')==='Series'?'Request removal of entire series':'Request removal', async () => {
-                const p = await api('proposals', 'POST', { commandId: command(), selection: get(preview, 'selection'),
-                    fingerprint: get(preview, 'fingerprint'), snapshot: get(preview, 'snapshot') });
-                 if (alive(panel)) {
-                     const feedback = node('p', 'Removal requested.');
-                     feedback.setAttribute('role', 'status');
-                     panel.content.replaceChildren(feedback, button('View requests', () => queue('active', get(p, 'id'))));
-                     panel.d.querySelector('.dq-close').focus();
-                 }
-                window.dispatchEvent(new Event('suite-removal-changed')); await loadNotices();
+            if (back) panel.content.append(button('Change selection', back, 'emby-button button-flat'));
+            panel.content.append(button(requestOnly ? 'Request decline' : season != null ? 'Request removal of season ' + season :
+                isSeries ? 'Request removal of entire series' : 'Request removal', async () => {
+                if (!panel.current() || !heading.isConnected) return;
+                panel.content.replaceChildren(node('p', 'Submitting request…'));
+                try {
+                    const p = await api('proposals', 'POST', { commandId: command(), selection,
+                        fingerprint: get(preview, 'fingerprint'), snapshot: get(preview, 'snapshot') });
+                    if (panel.current()) {
+                      const feedback = node('p', 'Removal requested.');
+                      feedback.setAttribute('role', 'status');
+                      panel.content.replaceChildren(feedback, button('View requests', () => queue('active', get(p, 'id'))));
+                      panel.d.querySelector('.dq-close').focus();
+                    }
+                    window.dispatchEvent(new Event('suite-removal-changed')); await loadNotices();
+                } catch (err) {
+                    if (!panel.current()) return;
+                    panel.content.replaceChildren(button('View requests', () => queue('active')));
+                    showError(err, panel.d);
+                }
             }));
-        } catch (err) { if (alive(panel)) { panel.content.replaceChildren(button('Try again', () => propose(itemId))); showError(err, panel.d); } }
+            heading.focus();
+        } catch (err) {
+            if (!panel.current()) return;
+            panel.content.replaceChildren(back ? button('Change selection', back) : button('Try again', () => propose(itemId)));
+            showError(err, panel.d);
+        }
     }
     function statusHelp(text) {
         const wrap = node('span', undefined, 'dq-help'), control = node('button', '?', 'emby-button button-flat dq-help-button'); control.type = 'button';
@@ -635,8 +712,10 @@
                 b.closest('.mainDetailButtons') && routeId() !== id) {
                 schedule(); throw new Error('This media changed. Reopen its removal action.');
             }
-            const queued = get(itemStates.get(id)?.data, 'proposals')?.[0];
-            return queued ? proposal(get(queued, 'id')) : propose(guid(get(itemStates.get(id)?.data,'targetItemId')) || id);
+            const data = itemStates.get(id)?.data;
+            if (get(data, 'chooseScope')) return chooseRemoval(id);
+            const queued = get(data, 'proposals')?.[0];
+            return queued ? proposal(get(queued, 'id')) : propose(guid(get(data, 'targetItemId')) || id);
         }, cls + ' dq-media-action dq-web-owned');
         b.dataset.dqItem = id; b.disabled=true; b.hidden = b.classList.contains('detailButton');
         b.setAttribute('aria-busy','true'); b.setAttribute('aria-label', 'Checking removal status'); b.title = 'Checking removal status';
@@ -710,11 +789,12 @@
             const cached={data};control.removeAttribute('aria-busy');
             control.hidden = get(cached.data, 'reason') === 'TargetUnavailable';
             const p = get(cached.data, 'proposals')?.[0];
-            control.disabled = !p && get(cached.data, 'canPropose') === false;
-            const signature = p ? JSON.stringify([get(p, 'id'), get(p, 'revision'), get(p, 'status'), get(p, 'reason'), get(p, 'statusLabel')]) : JSON.stringify([get(cached.data, 'canPropose'), get(cached.data, 'reason')]);
+            const choose = get(cached.data, 'chooseScope');
+            control.disabled = !choose && !p && get(cached.data, 'canPropose') === false;
+            const signature = choose ? 'choose-scope' : p ? JSON.stringify([get(p, 'id'), get(p, 'revision'), get(p, 'status'), get(p, 'reason'), get(p, 'statusLabel')]) : JSON.stringify([get(cached.data, 'canPropose'), get(cached.data, 'reason')]);
             if (control.dataset.removalSignature === signature) return;
             control.dataset.removalSignature = signature;
-            if (p) paintStage(control, p);
+            if (p && !choose) paintStage(control, p);
             else { control.removeAttribute('data-removal-status'); control.setAttribute('aria-label', 'Request removal'); control.title = 'Request removal'; control.replaceChildren(node('span', 'delete_outline', 'material-icons'), node('span', 'Request removal', 'dq-action-label')); }
             if (control.disabled) { const reason = unavailableReason(get(cached.data, 'reason')); control.setAttribute('aria-label', reason); control.title = reason; control.querySelector('.dq-action-label').textContent = reason; }
             const host = control.closest('.je-request-card') || control.closest('.mainDetailButtons')?.parentElement;
@@ -748,8 +828,14 @@
             const candidates = get(page, 'requests') || [];
             if (candidates.length === 1) return propose({ requestId: get(candidates[0], 'requestId'), is4K: get(candidates[0], 'is4K') });
             if (candidates.length > 1) {
-                const panel = dialog('Choose request');
-                for (const request of candidates) panel.content.append(button(get(request, 'is4K') ? '4K request' : 'Standard request', () => propose({ requestId: get(request, 'requestId'), is4K: get(request, 'is4K') })));
+                const panel = removalPanel();
+                const choices = candidates.map(request => ({ label: get(request, 'is4K') ? '4K request' : 'Standard request',
+                    selection: { requestId: get(request, 'requestId'), is4K: get(request, 'is4K') } }));
+                const choose = () => {
+                    panel.d.querySelector('.dq-error').textContent = '';
+                    choiceList(panel, 'Choose a request', choices, selected => propose(selected.selection, panel, choose));
+                };
+                choose();
                 return;
             }
             if (!get(page, 'hasMore')) break;
@@ -1144,8 +1230,10 @@
             const result = await mediaState(captured.id); if (!valid()) return;
             content.replaceChildren();
             const proposals = get(result, 'proposals') || [];
+            if (get(result, 'chooseScope')) action('Choose removal scope', 'delete_outline', () => chooseRemoval(captured.id));
             if (!proposals.length) {
-                if (get(result, 'canPropose')) { action(get(result,'wholeSeries')?'Request removal of entire series':'Request removal', 'delete_outline', () => propose(guid(get(result,'targetItemId'))||captured.id)); section.hidden = false; }
+                if (get(result, 'canPropose')) { action('Request removal', 'delete_outline', () => propose(guid(get(result,'targetItemId'))||captured.id)); section.hidden = false; }
+                else if (content.querySelector('button')) section.hidden = false;
                 else section.remove();
                 return;
             }
@@ -1242,6 +1330,8 @@
     }
     function navigate() {
         context = null;
+        const removal = document.querySelector('dialog.dq-web-owned[data-dq-removal-route]');
+        if (removal?.open && removal.dataset.dqRemovalRoute !== location.href) removal.close();
         if (requestsNavigation && !onRequestsRoute()) finishRequestsNavigation();
         refreshVisible();
     }
