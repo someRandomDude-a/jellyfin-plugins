@@ -50,6 +50,10 @@ foreach ($item in $plugins) {
     $assembly = Join-Path $stage $item.files[0]
     if ([Reflection.AssemblyName]::GetAssemblyName($assembly).Version.ToString() -ne $version) { throw 'Assembly/catalog version mismatch' }
     $meta = [ordered]@{ guid=$item.id; name=$item.name; version=$version; targetAbi=$targetAbi; description=$item.description; overview=$item.description; owner=$Repository.Split('/')[0]; category='General' }
+    if ('e_sqlite3.dll' -in $item.files) {
+        # Jellyfin otherwise tries to load every DLL in the plugin folder as a managed assembly.
+        $meta.assemblies = @($item.files | Where-Object { $_ -like '*.dll' -and $_ -ne 'e_sqlite3.dll' })
+    }
     $meta | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stage 'meta.json') -Encoding utf8NoBOM
     Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)

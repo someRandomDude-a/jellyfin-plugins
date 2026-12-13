@@ -52,6 +52,13 @@ foreach ($runtime in @('linux-x64','linux-arm64','win-x64')) {
             if ($asset -in @('DeletionQueue','Notifications')) {
                 $native = if ($runtime -eq 'win-x64') { 'e_sqlite3.dll' } else { 'libe_sqlite3.so' }
                 if ($native -notin $names) { throw "Missing native SQLite runtime: $name" }
+                if ($runtime -eq 'win-x64') {
+                    $managed = @($names | Where-Object { $_ -like '*.dll' -and $_ -ne $native })
+                    $allowlist = @($meta.assemblies)
+                    if ($managed.Count -ne $allowlist.Count -or (Compare-Object -ReferenceObject $managed -DifferenceObject $allowlist -CaseSensitive)) {
+                        throw "Windows managed assembly allowlist does not match the packaged assemblies: $name"
+                    }
+                }
             }
             if ($asset -eq 'Notifications' -and 'Jellyfin.LibraryNotifications.dll' -notin $names) { throw "Missing Notifications library observer dependency: $name" }
         } finally { $archive.Dispose() }

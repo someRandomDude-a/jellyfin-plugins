@@ -15,7 +15,7 @@ public sealed class PushPresentationTests
     }
     [Theory]
     [InlineData("account-hub","account.created","Account Hub")]
-    [InlineData("deletion-queue","proposal.updated","Deletion Queue")]
+    [InlineData("deletion-queue","proposal.updated","Deletion Requests")]
     [InlineData("private-syncplay","party.started","Private SyncPlay")]
     [InlineData("jellyfin-security","security.alert","Security")]
     [InlineData("discord-bridge","transport.unavailable","Discord Bridge")]
@@ -69,6 +69,25 @@ public sealed class PushPresentationTests
         await f.Publish(f.Event() with{Title=new string('x',200),Body="original"});var id=Assert.Single(f.Store.Inbox(f.Host.Alice,0,25,null,false)).Id;
         var result=await new PushPresentation(f.Store,f.Host,f.Service,f.Clock).ReadAsync(Request(f,Subscription(),id),default);
         Assert.Equal(160,result.Title.Length);Assert.EndsWith("…",result.Title);Assert.StartsWith("Review ",result.Body);Assert.DoesNotContain("original",result.Body);
+    }
+    [Fact]
+    public async Task LibraryEpisodeUsesTheSameCompactCopyInInboxAndPush()
+    {
+        var f = new Fixture();
+        f.Store.ConfigurePush(0, true, "https://example.test/");
+        f.Store.SetPreference(f.Host.Alice, new("notifications", "category.library.requested", "in-app", true));
+        var entry = f.Event() with { Source = "notifications", Type = "library.episode.added",
+            Title = "New episode available", Body = "Fixture Series · Season 2, episode 7\nSecond act",
+            Metadata = new() { ["itemId"] = Guid.NewGuid().ToString("D"), ["libraryCategories"] = "requested" } };
+        await f.Service.PublishLibraryAsync(entry, default);
+        var row = Assert.Single(f.Store.Inbox(f.Host.Alice, 0, 25, null, false));
+        var inbox = await f.Service.PresentAsync(f.Host.Alice, row.Event, [], default);
+        var push = await new PushPresentation(f.Store, f.Host, f.Service, f.Clock).ReadAsync(Request(f, Subscription(), row.Id), default);
+        Assert.Equal("Fixture Series · S02E07", inbox.Title);
+        Assert.Equal("Jellyfin · " + inbox.Title, push.Title);
+        Assert.Equal("Second act", inbox.Body);
+        Assert.Equal(inbox.Body, push.Body);
+        Assert.Equal(entry.Body, row.Event.Body);
     }
     [Fact] public async Task ConcurrentRichReadsHaveAHardWorkLimitWithoutAnUnboundedWaitQueue() {
         var f=new Fixture();f.Store.ConfigurePush(0,true,"https://example.test/");await f.Publish(f.Event());var id=Assert.Single(f.Store.Inbox(f.Host.Alice,0,25,null,false)).Id;

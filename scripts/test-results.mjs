@@ -1,5 +1,5 @@
 // Independent groups can continue; dependent steps inside a group still stop.
-export function testResults() {
+export function testResults({ includeFailureDetails = true } = {}) {
     const failures = [];
     return {
         async run(name, action) {
@@ -8,7 +8,7 @@ export function testResults() {
                 failures.push(name);
                 // Existing fixture diagnostics remain attached to each failed group.
                 console.error('FAIL test group: ' + name);
-                console.error(error.message);
+                if (includeFailureDetails) console.error(error.message);
             }
         },
         finish() {

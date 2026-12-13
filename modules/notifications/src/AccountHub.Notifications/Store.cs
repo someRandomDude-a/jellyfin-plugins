@@ -40,18 +40,19 @@ public sealed partial class NotificationStore
                 int schema;
                 using (var version = Command(c, "SELECT version FROM nh_schema"))
                     schema = Convert.ToInt32(version.ExecuteScalar());
-                if (schema is not (1 or 2)) throw new InvalidOperationException("Unsupported notification schema; preserve original stopped storage and keys");
+                if (schema is not (1 or 2 or 3)) throw new InvalidOperationException("Unsupported notification schema; preserve original stopped storage and keys");
                 if (established)
                 {
                     var required = new[] { "nh_events", "nh_event_content", "nh_logical", "nh_inbox", "nh_deliveries", "nh_preferences", "nh_settings", "nh_tokens", "nh_receipts" };
-                    if (schema == 2) required = [..required, "nh_push_settings", "nh_push_subscriptions", "nh_push_jobs", "nh_suppressed"];
+                    if (schema >= 2) required = [..required, "nh_push_settings", "nh_push_subscriptions", "nh_push_jobs", "nh_suppressed"];
+                    if (schema >= 3) required = [..required, "nh_viewed_expiry"];
                     foreach (var table in required)
                         if (Scalar(c,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name=$0",table) != "1")
                             throw new InvalidOperationException("Established notification tables are missing; restore original stopped storage and keys");
                 }
                 if (schema>=2&&Scalar(c,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='nh_push_jobs'")!="1")
                     throw new InvalidOperationException("Established push jobs are missing; restore original notification storage");
-                if (schema == 2 && (Scalar(c,"SELECT count(*) FROM pragma_table_info('nh_push_jobs') WHERE name IN ('state','error')") != "2"))
+                if (schema >= 2 && (Scalar(c,"SELECT count(*) FROM pragma_table_info('nh_push_jobs') WHERE name IN ('state','error')") != "2"))
                     throw new InvalidOperationException("Unrecognized consolidated Push claim format; candidate-state recovery requires separate review");
                 Execute(c, """
                 CREATE TABLE IF NOT EXISTS nh_events(source TEXT NOT NULL,event_id TEXT NOT NULL,hash TEXT NOT NULL,logical_key TEXT NOT NULL,result TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(source,event_id));
@@ -86,6 +87,11 @@ public sealed partial class NotificationStore
                     Execute(c,"ALTER TABLE nh_push_jobs ADD COLUMN state TEXT NOT NULL DEFAULT 'pending'; ALTER TABLE nh_push_jobs ADD COLUMN error TEXT;");
                     Execute(c,"UPDATE nh_push_jobs SET state='uncertain',error='delivery_uncertain'; UPDATE nh_schema SET version=2;");
                 }
+                if (schema <= 2)
+                    Execute(c, """
+                        CREATE TABLE nh_viewed_expiry(user_id TEXT PRIMARY KEY NOT NULL,days INTEGER NOT NULL CHECK(typeof(days)='integer' AND days BETWEEN 1 AND 7));
+                        UPDATE nh_schema SET version=3;
+                        """);
                 transaction.Commit();
                 return 0;
             });
@@ -104,11 +110,11 @@ public sealed partial class NotificationStore
             var builder = new SqliteConnectionStringBuilder(connectionString) { Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 1 };
             using var db = new SqliteConnection(builder.ToString()); db.Open();
             using var check = db.CreateCommand(); check.CommandTimeout = 1;
-            check.CommandText = "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('nh_schema','nh_events','nh_event_content','nh_logical','nh_inbox','nh_deliveries','nh_preferences','nh_settings','nh_tokens','nh_receipts','nh_push_settings','nh_push_subscriptions','nh_push_jobs','nh_suppressed')";
-            if (Convert.ToInt32(check.ExecuteScalar()) != 14) return false;
+            check.CommandText = "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('nh_schema','nh_events','nh_event_content','nh_logical','nh_inbox','nh_deliveries','nh_preferences','nh_settings','nh_tokens','nh_receipts','nh_push_settings','nh_push_subscriptions','nh_push_jobs','nh_suppressed','nh_viewed_expiry')";
+            if (Convert.ToInt32(check.ExecuteScalar()) != 15) return false;
             check.CommandText = "SELECT count(*),min(version),max(version) FROM nh_schema";
             using var row = check.ExecuteReader();
-            return row.Read() && row.GetInt32(0) == 1 && row.GetInt32(1) == 2 && row.GetInt32(2) == 2;
+            return row.Read() && row.GetInt32(0) == 1 && row.GetInt32(1) == 3 && row.GetInt32(2) == 3;
         }
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or InvalidOperationException) { return false; }
     }
@@ -274,7 +280,8 @@ public sealed partial class NotificationStore
             return result;
         });
 
-    public IReadOnlyList<InboxRow> Inbox(Guid user, int skip, int limit, string? source, bool unread, bool includeAdmin = true, bool history = false,bool blocked=false) => Run(c =>
+    public IReadOnlyList<InboxRow> Inbox(Guid user, int skip, int limit, string? source, bool unread, bool includeAdmin = true, bool history = false,
+        bool blocked = false) => Run(c =>
     {
         TrimSuppressed(c,user);
         ArchiveViewed(c,user);
@@ -290,12 +297,12 @@ public sealed partial class NotificationStore
         return rows;
     });
     public (InboxRow Row,bool Blocked)? InboxItemForOpen(Guid user,Guid id,bool includeAdmin)=>Run<(InboxRow Row,bool Blocked)?>(c=>{
-        using var command=Command(c,"""
+        using var command=Command(c,$"""
             SELECT event,is_read,dismissed,EXISTS(SELECT 1 FROM nh_suppressed s WHERE s.id=nh_inbox.id),created,rowid,
               CASE WHEN dismissed=0 AND NOT EXISTS(SELECT 1 FROM nh_suppressed s WHERE s.id=nh_inbox.id)
                 AND json_type(event,'$.layout.expireAfterViewHours')='integer'
                 AND json_extract(event,'$.layout.expireAfterViewHours') BETWEEN 1 AND 8760
-                AND strftime('%s',json_extract(event,'$.firstViewedAt'))+json_extract(event,'$.layout.expireAfterViewHours')*3600 <= $3 THEN 1 ELSE 0 END
+                 AND {ViewedExpiry} <= $3 THEN 1 ELSE 0 END
             FROM nh_inbox WHERE id=$0 COLLATE NOCASE AND user_id=$1 COLLATE NOCASE AND ($2=1 OR json_extract(event,'$.adminOnly')=0)
             """,id,user,includeAdmin,Now);
         using var reader=command.ExecuteReader();if(!reader.Read())return null;

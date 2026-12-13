@@ -52,8 +52,8 @@ public sealed class Registrator : IPluginServiceRegistrator
         Jellyfin.PluginSupport.SuiteDiagnostics.Register(services,"notifications");
         AccountHub.Api.NotificationIntegration.RegisterNotificationTypes(services, new("notifications", "1", [
             new("notifications.*", "Notification delivery issues", "Notification delivery or its settings need administrator review", "administrators", new(), []) { Defaults=new(Importance:"high"), Example=new("Delivery needs attention","A notification could not be delivered. Review delivery health.","warning") },
-            new("library.movie.added", "New movies", "A movie is added to a selected library", "explicit-users", new(), []) { PushNavigation="link", Defaults=new(Importance:"low"), Example=new("Example Movie (2026)","A new movie is available in your library.",Image:true) },
-            new("library.episode.added", "New episodes", "An episode is added to a selected library", "explicit-users", new(), []) { PushNavigation="link", Defaults=new(Importance:"low"), Example=new("Example Series · S01E02 · A new adventure","Season 1, episode 2 is now available.",Image:true) }
+            new("library.movie.added", "New movies", "A movie is added to a selected library", "explicit-users", new() { ExpireAfterViewHours = 7 * 24 }, []) { PushNavigation="link", Defaults=new(Importance:"low"), Example=new("Example Movie (2026)","A new movie is available in your library.",Image:true) },
+            new("library.episode.added", "New episodes", "An episode is added to a selected library", "explicit-users", new() { ExpireAfterViewHours = 7 * 24 }, []) { PushNavigation="link", Defaults=new(Importance:"low"), Example=new("Example Series · S01E02 · A new adventure","Season 1, episode 2 is now available.",Image:true) }
         ]) { Grouping=new("groupId","Show or movie","groupLabel"), PreferenceCategories = [
             new("library.movie.added", "New movies") { Groupable = true, Channels = ["in-app", "discord"] },
             new("library.episode.added", "New episodes") { Groupable = true, Channels = ["in-app", "discord"] },

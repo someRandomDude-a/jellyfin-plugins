@@ -311,6 +311,43 @@ public sealed class WorkflowTests
     }
 
     [Fact]
+    public void ArtworkRefreshUsesTheCommittedDelayWithoutStartingTimersOrPublishingNewActions()
+    {
+        var graph = new WorkflowGraph(1,
+            [new("start", WorkflowNodeKind.Start), new("eligible", WorkflowNodeKind.Fact) { Field = "eligible" },
+             new("delay", WorkflowNodeKind.Delay) { DelaySeconds = 60 }, new("remove", WorkflowNodeKind.Remove),
+             new("poster", WorkflowNodeKind.Action) { ActionKind = WorkflowActionKind.UpdateArtwork, PresetId = "timer",
+                 ArtworkInputs = [new("seconds", WorkflowValueKind.Number)] },
+             new("other", WorkflowNodeKind.Action) { ActionKind = WorkflowActionKind.RestoreArtwork }],
+            [new("eligible", "value", "delay", "in"), new("delay", "out", "remove", "in"),
+             new("start", "out", "poster", "in"), new("delay", "remaining", "poster", "value-seconds"),
+             new("start", "out", "other", "in")]);
+        WorkflowContext At(int seconds, bool? eligible) => Context with
+        {
+            Now = Context.Now.AddSeconds(seconds),
+            Facts = new Dictionary<string, WorkflowValue> { ["eligible"] = WorkflowValue.Bool(eligible) }
+        };
+        var committed = new HashSet<string> { "poster", "other" };
+        var initial = new WorkflowRuntimeState();
+        var withoutStart = WorkflowEvaluator.RefreshArtwork(graph, initial, At(20, true), committed);
+        Assert.Empty(initial.DelayStarts);
+        Assert.Empty(withoutStart.ActiveDelays);
+        Assert.Equal("Unavailable", Assert.Single(withoutStart.Actions).ArtworkValues!["seconds"]);
+
+        var saved = RoundTrip(WorkflowEvaluator.Evaluate(graph, initial, At(0, true)).State);
+        var before = JsonSerializer.Serialize(saved);
+        var halfway = WorkflowEvaluator.RefreshArtwork(graph, saved, At(30, true), committed);
+        Assert.Equal(Context.Now.AddSeconds(60), halfway.ActiveDelays["delay"]);
+        Assert.Equal("30", Assert.Single(halfway.Actions).ArtworkValues!["seconds"]);
+        var unknown = WorkflowEvaluator.RefreshArtwork(graph, saved, At(45, null), committed);
+        Assert.Empty(unknown.ActiveDelays);
+        Assert.Equal("Unavailable", Assert.Single(unknown.Actions).ArtworkValues!["seconds"]);
+        var finished = WorkflowEvaluator.RefreshArtwork(graph, saved, At(61, true), committed);
+        Assert.Equal("0", Assert.Single(finished.Actions).ArtworkValues!["seconds"]);
+        Assert.Equal(before, JsonSerializer.Serialize(saved));
+    }
+
+    [Fact]
     public void UserFanInUnionsWithoutDuplicates()
     {
         var graph = Extend(ConsentGraph(), [new("more", WorkflowNodeKind.Users) { Users = [Alice] }], [new("more", "users", "consent", "users")]);

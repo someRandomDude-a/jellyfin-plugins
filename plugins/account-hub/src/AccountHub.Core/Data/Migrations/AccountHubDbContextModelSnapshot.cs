@@ -17,6 +17,7 @@ namespace AccountHub.Core.Data.Migrations
 #pragma warning disable 612, 618
             modelBuilder.HasAnnotation("ProductVersion", "10.0.11");
             InvitationProfilesSnapshot.Configure(modelBuilder);
+            modelBuilder.Entity("AccountHub.Core.Data.OnboardingInvite").Property<int?>("UnstartedLifetimeMinutes");
 
             modelBuilder.Entity("AccountHub.Core.Data.AuditRow", b =>
                 {

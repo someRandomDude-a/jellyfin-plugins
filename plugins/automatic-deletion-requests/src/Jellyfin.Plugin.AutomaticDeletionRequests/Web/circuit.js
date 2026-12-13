@@ -82,7 +82,7 @@
         dialog.className = 'dq-modal dq-art-input-name';
         heading.id = 'dq-art-input-' + id();
         dialog.setAttribute('aria-labelledby', heading.id);
-        const label = element('label', 'Input name'), name = element('input'), hint = element('p', `${type} · Use {name} in artwork text.`);
+        const label = element('label', 'Input name'), name = element('input'), hint = element('p', `${type} · Enter a name without braces, e.g. remaining_days.`);
         name.required = true;
         name.maxLength = 32;
         name.pattern = '[A-Za-z][A-Za-z0-9_\\-]{0,31}';
@@ -148,6 +148,80 @@
         const details=document.createElement('details'),summary=document.createElement('summary'),items=document.createElement('div');
         details.className='dq-block-library';summary.textContent='Add a block';items.className='dq-library-items';
         details.append(summary,items);layout.append(details);return {details,items};
+    }
+    function blockPlacement(viewport, stage, zoom, notice) {
+        const preview = document.createElement('span');
+        preview.className = 'dq-placement-preview';
+        preview.hidden = true;
+        preview.setAttribute('aria-hidden', 'true');
+        viewport.after(preview);
+        let selected, dragged;
+        const clear = () => {
+            selected?.button.removeAttribute('aria-pressed');
+            selected = dragged = null;
+            preview.hidden = true;
+            delete viewport.dataset.placing;
+        };
+        function place(item, x, y) {
+            const bounds = stage.getBoundingClientRect();
+            clear();
+            item.add(Math.round((x - bounds.left) / zoom()), Math.round((y - bounds.top) / zoom()));
+        }
+        viewport.addEventListener('pointermove', event => {
+            if (!selected || event.pointerType === 'touch') return;
+            preview.hidden = false;
+            preview.style.left = event.clientX + 'px';
+            preview.style.top = event.clientY + 'px';
+        });
+        viewport.addEventListener('pointerleave', () => preview.hidden = true);
+        viewport.addEventListener('click', event => {
+            if (!selected || event.button !== 0 || event.target.closest(canvasItem)) return;
+            event.stopImmediatePropagation();
+            place(selected, event.clientX, event.clientY);
+        }, true);
+        viewport.addEventListener('keydown', event => {
+            if (!selected) return;
+            if (event.key === 'Escape') clear();
+            else if (event.key === 'Enter' && event.target === viewport) {
+                const bounds = viewport.getBoundingClientRect();
+                event.preventDefault();
+                place(selected, bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+            }
+        });
+        viewport.addEventListener('dragover', event => {
+            if (!dragged) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'copy';
+        });
+        viewport.addEventListener('drop', event => {
+            if (!dragged) return;
+            event.preventDefault();
+            place(dragged, event.clientX, event.clientY);
+        });
+        return (button, label, add) => {
+            const item = { button, add };
+            button.draggable = true;
+            button.addEventListener('dragstart', event => {
+                clear();
+                dragged = item;
+                event.dataTransfer.setData('text/plain', label);
+                event.dataTransfer.effectAllowed = 'copy';
+            });
+            button.addEventListener('dragend', clear);
+            return () => {
+                clear();
+                selected = item;
+                button.setAttribute('aria-pressed', 'true');
+                preview.textContent = label;
+                viewport.dataset.placing = 'true';
+                viewport.focus({ preventScroll: true });
+                notice('Click empty canvas to place ' + label + ', or press Enter. Escape cancels.');
+            };
+        };
+    }
+    const providerNames = { jellyfin: 'Jellyfin', seerr: 'Seerr', radarr: 'Radarr', sonarr: 'Sonarr' };
+    function markProvider(control, source) {
+        if (Object.hasOwn(providerNames, source)) control.dataset.metadataProvider = source;
     }
     function wirePicker(host, origin, title, choices, apply) {
         if (host.querySelector('.dq-wire-picker[open]')) return;
@@ -226,7 +300,7 @@
         (search || (choices.length ? select : cancel)).focus();
     }
     function canvasHelp(toolbar) {
-        const guidance = 'Choose an input to pick its source, or drag from an output. Focus a block to edit it. Middle-drag or swipe empty space to pan. Press Escape to cancel wiring or Ctrl/Cmd+Z to undo.';
+        const guidance = 'Drag a block from the palette, or select it and click the canvas to place it. Choose an input or drag from an output to connect. Ctrl+scroll zooms. Middle-drag or swipe to pan. Escape cancels; Ctrl/Cmd+Z undoes.';
         const help = window.SuiteAdminUI?.help?.(guidance, 'Canvas help');
         if (help) { toolbar.append(help); return; }
         const details = document.createElement('details'), summary = document.createElement('summary'), text = document.createElement('p');
@@ -259,7 +333,7 @@
     function panCanvas(viewport,read,update,begin,end=()=>{}){
         let drag=null;
         viewport.addEventListener('pointerdown',event=>{
-            if(drag||!(event.button===1||event.pointerType==='touch'&&!event.target.closest(canvasItem)))return;
+            if(drag||viewport.dataset.placing||!(event.button===1||event.pointerType==='touch'&&!event.target.closest(canvasItem)))return;
             event.preventDefault();event.stopImmediatePropagation();
             const [x,y]=read();drag={pointer:event.pointerId,x,y,left:event.clientX,top:event.clientY};
             viewport.setPointerCapture?.(event.pointerId);viewport.dataset.panning='true';begin();
@@ -730,7 +804,7 @@ ${catalog().map(f=>`- ${f.id}: ${f.label} (${f.source}, ${f.type}${f.unit?', '+f
         toolButton(panel, 'Search', () => load(0, input.value.trim()));
         panel.append(results, feedback); parent.append(panel);
     }
-    window.RemovalCanvas={colors,gradient,history,arrange,fitBlocks,nearInput,editableTitle,logicName,gateLabel,gateShape,fixedSwitch,artworkInputName,mergeArtworkInputs,nodeLabel,livePreview,previewGraph,inspectSignal,historyGraph,restoreGraphView,defaultHelp,authoringGuide,ruleGuide,saveShortcut,blockLibrary,canvasNotice,boxSelection,panCanvas,blockDrag,toggleId,wirePicker,canvasHelp,jsonExchange,previewDetails,collectionCreator,collectionFinder,markSignal,testLegend,id};
+    window.RemovalCanvas={colors,gradient,history,arrange,fitBlocks,nearInput,editableTitle,logicName,gateLabel,gateShape,fixedSwitch,artworkInputName,mergeArtworkInputs,nodeLabel,livePreview,previewGraph,inspectSignal,historyGraph,restoreGraphView,defaultHelp,authoringGuide,ruleGuide,saveShortcut,blockLibrary,blockPlacement,providerNames,markProvider,canvasNotice,boxSelection,panCanvas,blockDrag,toggleId,wirePicker,canvasHelp,jsonExchange,previewDetails,collectionCreator,collectionFinder,markSignal,testLegend,id};
     function legacy(rule) {
         const nodes = [{id:'start',kind:'start',x:40,y:40,inputs:[]}];
         rule.conditions.forEach((condition,i) => nodes.push({id:'c'+i,kind:'condition',x:80,y:160+i*190,inputs:[],condition:copy(condition)}));
@@ -879,17 +953,27 @@ ${catalog().map(f=>`- ${f.id}: ${f.label} (${f.source}, ${f.type}${f.unit?', '+f
             else if(custom){n.circuit=upgrade(copy(custom.circuit));n.name=custom.name;}
             g.nodes.push(n);selected=n.id;save();render();return n;
         }
-        function paletteButton(label,kind,item){const b=btn(palette,label,()=>add(kind,160-g.panX/g.zoom,120-g.panY/g.zoom,item));b.dataset.kind=kind;b.setAttribute('aria-label',label);
+        const placeBlock = blockPlacement(viewport, stage, () => g.zoom, notice);
+        const more = el('details'), extraBlocks = el('div');
+        more.className = 'dq-palette-more';
+        more.append(el('summary', 'More blocks'), extraBlocks);
+        function paletteButton(label,kind,item){
+            const b=btn(['metadata', 'custom'].includes(kind) ? extraBlocks : palette,label,()=>select());
+            const select = placeBlock(b, label, (x, y) => {
+                if (disposed || !viewport.isConnected) return;
+                edits.transaction(() => add(kind, Math.max(-10000, Math.min(10000, x)), Math.max(-10000, Math.min(10000, y)), item));
+            });
+            b.dataset.kind=kind;b.setAttribute('aria-label',label);
             if (gatePath(kind)) b.prepend(gateShape(kind));
             else {const icon=el('span',kind==='metadata'?'storage':kind==='condition'?'filter_alt':kind==='switch'?'toggle_on':'extension');icon.className='material-icons';icon.setAttribute('aria-hidden','true');b.prepend(icon);}
-            b.draggable=true;b.ondragstart=e=>e.dataTransfer.setData('text/plain',JSON.stringify({kind,source:item?.source,index:item?custom.indexOf(item):-1}));}
-        for(const source of ['jellyfin','seerr','sonarr','radarr'])paletteButton(source[0].toUpperCase()+source.slice(1)+' metadata','metadata',{source});
+            if (kind === 'metadata') markProvider(b, item.source);
+        }
+        for(const [source, name] of Object.entries(providerNames)) paletteButton(name+' metadata','metadata',{source});
         for(const kind of ['condition','and','or','xor','not'])paletteButton(kind==='condition'?'Condition':gateLabel(kind),kind);
         paletteButton('Fixed switch','switch');
         paletteButton('Value','value');
         if (!filterMode) for (const [kind, label] of Object.entries(presentationNames)) paletteButton(label, kind);
-        palette.title='Drag a block onto the canvas. Connect output to input. Use + to add an AND/OR input.';
-        viewport.ondragover=e=>e.preventDefault();viewport.ondrop=e=>{e.preventDefault();try{const data=JSON.parse(e.dataTransfer.getData('text/plain'));if(!['condition','and','or','xor','not','custom','metadata','value','switch'].includes(data.kind)&&(filterMode||!isPresentation(data)))return;if(data.kind==='metadata'&&!['jellyfin','seerr','sonarr','radarr'].includes(data.source))return;const r=viewport.getBoundingClientRect();add(data.kind,(e.clientX-r.left-g.panX)/g.zoom,(e.clientY-r.top-g.panY)/g.zoom,data.kind==='metadata'?{source:data.source}:custom[data.index]);}catch{}};
+        palette.append(more);
         const valueTargets=literal=>g.nodes.filter(n=>n.kind==='condition'&&n.valueInput&&n.inputs.at(-1)===literal.id);
         const signalBound = literal => g.nodes.some(n => n.kind !== 'condition' && n.kind !== 'artwork' && n.inputs.includes(literal.id) ||
             n.kind === 'artwork' && n.inputs[0] === literal.id);
@@ -1094,6 +1178,7 @@ ${catalog().map(f=>`- ${f.id}: ${f.label} (${f.source}, ${f.type}${f.unit?', '+f
                     title.textContent=n.source[0].toUpperCase()+n.source.slice(1)+' metadata';
                     const expand=btn(block,n.expanded?'Collapse':'Show outputs',()=>{n.expanded=!n.expanded;render();sync();});expand.setAttribute('aria-expanded',String(!!n.expanded));
                     block.dataset.sourceType=n.source;
+                    markProvider(block, n.source);
                     const outputs=el('div');outputs.className='ar-metadata-outputs';
                     if(n.expanded){const search=el('input');search.type='search';search.placeholder='Find metadata…';search.setAttribute('aria-label','Search '+n.source+' metadata');block.append(search,outputs);search.oninput=()=>{for(const row of outputs.children)row.hidden=!row.textContent.toLowerCase().includes(search.value.toLowerCase());wires();};outputs.onscroll=()=>wires();}
                     if(!n.expanded){const fields=catalog().filter(f=>f.source===n.source),chosen=fieldSelections.get(n.id)||fields[0]?.id;fieldSelections.set(n.id,chosen);const row=el('div');row.className='ar-metadata-summary';control(row,chosen,fields.map(f=>[f.id,f.label+' · '+f.type]),v=>{fieldSelections.set(n.id,v);render();},'Metadata output');const port=socket(n,0,true);port.dataset.field=chosen||'';port.style.setProperty('--ar-socket',colors[definition(chosen)?.type]||colors.metadata);port.onclick=e=>{e.stopPropagation();selectOutput(n,chosen);};port.onpointerdown=e=>{e.stopPropagation();startWire(e,n,chosen);};row.append(port);block.append(row);}
@@ -1161,6 +1246,7 @@ ${catalog().map(f=>`- ${f.id}: ${f.label} (${f.source}, ${f.type}${f.unit?', '+f
                 for(let i=0;i<n.inputs.length;i++){
                     const row=el('div'), port=socket(n,i), from=g.nodes.find(other=>other.id===n.inputs[i]);
                     row.className='ar-port-row';row.append(port,el('span',inputLabel(n,i)));
+                    row.onclick = event => { if (!event.target.closest('button')) { event.stopPropagation(); port.click(); } };
                     if(from){
                         const source = definition(fieldAt(n,i))?.label || nodeLabel(from);
                         port.setAttribute('aria-description','Connected to '+source);
@@ -1210,7 +1296,9 @@ ${catalog().map(f=>`- ${f.id}: ${f.label} (${f.source}, ${f.type}${f.unit?', '+f
             }
             if(!filterMode&&allSources.length){
                 const scope=el('section');scope.className='ar-block ar-scope-anchor paperList';scope.style.left='-260px';scope.style.top='40px';scope.append(el('header','Library inputs'));
-                const port=btn(scope,'●',()=>{if(libraryLink)onRoute(libraryLink,true);});port.className='ar-socket ar-input';port.setAttribute('aria-label','Connect library input');stage.append(scope);
+                const port=btn(scope,'●',()=>{if(libraryLink){const source=libraryLink;libraryLink=null;onRoute(source,true);}});port.className='ar-socket ar-input';port.setAttribute('aria-label','Connect library input');
+                scope.onclick = event => { if (libraryLink && !event.target.closest('button')) port.click(); };
+                stage.append(scope);
             }
             if(!filterMode)for(const [i,source]of allSources.entries()){
                 const card=el('section');card.className='ar-block ar-source';const position=g.sources[source.id]||{x:-600,y:i*170};card.style.left=position.x+'px';card.style.top=position.y+'px';card.dataset.source=source.id;
@@ -1245,7 +1333,7 @@ ${catalog().map(f=>`- ${f.id}: ${f.label} (${f.source}, ${f.type}${f.unit?', '+f
             if(metadata){const title=document.createElementNS(svg.namespaceURI,'title');title.textContent=fieldDefault(definition(field));hit.append(title);b.setAttribute('aria-description',title.textContent);}
         });}
         const drawWires=wires;
-        viewport.onwheel=event=>{if(event.target.closest('input,select,textarea,.ar-metadata-outputs'))return;event.preventDefault();const r=viewport.getBoundingClientRect(),x=event.clientX-r.left,y=event.clientY-r.top,old=g.zoom;g.zoom=Math.max(.25,Math.min(2,old*Math.exp(-Math.max(-120,Math.min(120,event.deltaY*(event.deltaMode===1?12:1)))*.0015)));g.panX=Math.max(-10000,Math.min(10000,x-(x-g.panX)*g.zoom/old));g.panY=Math.max(-10000,Math.min(10000,y-(y-g.panY)*g.zoom/old));transform();sync();};
+        viewport.onwheel=event=>{if(!event.ctrlKey||event.target.closest('input,select,textarea,.ar-metadata-outputs'))return;event.preventDefault();const r=viewport.getBoundingClientRect(),x=event.clientX-r.left,y=event.clientY-r.top,old=g.zoom;g.zoom=Math.max(.25,Math.min(2,old*Math.exp(-Math.max(-120,Math.min(120,event.deltaY*(event.deltaMode===1?12:1)))*.0015)));g.panX=Math.max(-10000,Math.min(10000,x-(x-g.panX)*g.zoom/old));g.panY=Math.max(-10000,Math.min(10000,y-(y-g.panY)*g.zoom/old));transform();sync();};
         stage.addEventListener('pointerdown',event=>{const card=event.target.closest('.ar-source');if(card&&!event.target.closest('header,button,input,select,textarea'))card.querySelector('header').onpointerdown(event);});
         wires=function(){drawWires();const scope=stage.querySelector('.ar-scope-anchor');
             if (scope) for (const source of stage.querySelectorAll('[data-source][data-attached=true]')) {
@@ -1289,7 +1377,6 @@ ${catalog().map(f=>`- ${f.id}: ${f.label} (${f.source}, ${f.type}${f.unit?', '+f
             choice('Cancel',()=>{});root.append(menu);menu.style.left=Math.max(0,Math.min(event.clientX-root.getBoundingClientRect().left,root.clientWidth-180))+'px';menu.style.top=Math.max(0,event.clientY-root.getBoundingClientRect().top)+'px';menu.querySelector('button')?.focus();
         }
         viewport.addEventListener('contextmenu',event=>{if(event.target.closest('.ar-source'))return;event.preventDefault();const wire=event.target.closest('path[data-target]'),block=g.nodes.find(n=>n.id===event.target.closest('.ar-block')?.dataset.id);contextMenu(event,wire?g.nodes.find(n=>n.id===wire.dataset.target):null,Number(wire?.dataset.input||0),null,block);});
-        btn(palette,'More…',()=>{const r=viewport.getBoundingClientRect();contextMenu({clientX:r.left+40,clientY:r.top+40});}).setAttribute('aria-label','Add block');
         root.addEventListener('pointerup',()=>edits.begin(),true);
         root.addEventListener('keydown',event=>{if(event.target.closest('input,select,textarea,[contenteditable=true]'))return;if((event.ctrlKey||event.metaKey)&&['z','y'].includes(event.key.toLowerCase())){event.preventDefault();event.stopPropagation();if(event.key.toLowerCase()==='y'||event.shiftKey)edits.redo();else edits.undo();}if(event.key==='ContextMenu'||event.shiftKey&&event.key==='F10'){event.preventDefault();const r=viewport.getBoundingClientRect();contextMenu({clientX:r.left+40,clientY:r.top+40});}});
         panCanvas(viewport,()=>[g.panX,g.panY],(x,y)=>{g.panX=Math.max(-10000,Math.min(10000,x));g.panY=Math.max(-10000,Math.min(10000,y));transform();},closeMenu,()=>sync());
@@ -1343,25 +1430,55 @@ ${catalog().map(f=>`- ${f.id}: ${f.label} (${f.source}, ${f.type}${f.unit?', '+f
         sync();if(!draftHistory)edits.reset();
         return {dispose(){disposed=true;if(resizeFrame!==null)cancelFrame(resizeFrame);if(wheelFrame!==null)cancelFrame(wheelFrame);closeMenu();root.querySelector('.dq-wire-picker[open],.dq-art-input-name[open]')?.close();observer?.disconnect();messages.disconnect();root.remove();},trace(values,report={}){if(!disposed){states=values;previewEvidence=report.evidence||{};previewMeta=report;if(!Object.keys(values).length)root.querySelector('.dq-signal-inspector')?.remove();paintStates();wires();}}};
     }
+    function invalidBlock(node, message) {
+        throw Object.assign(new Error(message), { blockId: node?.id });
+    }
     function check(g,depth=0,budget={n:0}){
-        if(!g||![1,2,3].includes(g.version)||depth>4||!Array.isArray(g.nodes)||g.nodes.length<3||g.nodes.length>128||(budget.n+=g.nodes.length)>256)throw Error();
+        if(!g||![1,2,3].includes(g.version)||depth>4||!Array.isArray(g.nodes)||g.nodes.length>128||(budget.n+=g.nodes.length)>256)
+            invalidBlock(null, 'Check the circuit format and block limit.');
         const hasPresentation = g.nodes.some(isPresentation);
-        const ids=new Map();for(const n of g.nodes){if(!n||typeof n.id!=='string'||!/^[a-zA-Z0-9_-]{1,100}$/.test(n.id)||ids.has(n.id)||!isPresentation(n)&&!['start','delete','condition','and','or','xor','not','custom','metadata','value'].includes(n.kind)||!Number.isFinite(n.x)||!Number.isFinite(n.y)||!Array.isArray(n.inputs)||n.inputs.length>128||n.kind==='xor'&&(n.inputs.length<2||new Set(n.inputs).size!==n.inputs.length))throw Error();ids.set(n.id,n);if(n.kind==='custom')check(n.circuit,depth+1,budget);if(n.kind==='value'&&(g.version!==3||n.inputs.length||!['number','text','boolean','date','user','list'].includes(n.valueType)))throw Error();}
+        const ids = new Map();
+        for (const n of g.nodes) {
+            if (!n || typeof n.id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(n.id) || ids.has(n.id) ||
+                !isPresentation(n) && !['start','delete','condition','and','or','xor','not','custom','metadata','value'].includes(n.kind) ||
+                !Number.isFinite(n.x) || !Number.isFinite(n.y) || !Array.isArray(n.inputs) || n.inputs.length > 128)
+                invalidBlock(n, 'Replace or reconnect the invalid block.');
+            ids.set(n.id, n);
+            if (n.kind === 'xor' && (n.inputs.length < 2 || new Set(n.inputs).size !== n.inputs.length))
+                invalidBlock(n, 'Connect at least two different inputs.');
+            if (n.kind === 'custom') {
+                try { check(n.circuit, depth + 1, budget); }
+                catch (error) { invalidBlock(n, 'Open the custom block: ' + error.message); }
+            }
+            if (n.kind === 'value' && (g.version !== 3 || n.inputs.length || !['number','text','boolean','date','user','list'].includes(n.valueType)))
+                invalidBlock(n, 'Choose a valid value type.');
+        }
         const optional = (n, index) => n.kind === 'artwork' && index > 0 || n.kind === 'delete' && hasPresentation;
-        if(g.nodes.filter(n=>n.kind==='start').length!==(g.version===1?1:0)||g.nodes.filter(n=>n.kind==='delete').length!==1||g.nodes.some(n=>n.inputs.some((id,index)=>id===''? !optional(n,index):!ids.has(id)||isPresentation(ids.get(id)))))throw Error();
+        const result = g.nodes.filter(n => n.kind === 'delete');
+        if (g.nodes.filter(n => n.kind === 'start').length !== (g.version === 1 ? 1 : 0) || result.length !== 1)
+            invalidBlock(result[0], 'Keep one result block and use the matching circuit format.');
+        if (g.nodes.length < 3) invalidBlock(result[0], 'Connect the blocks that decide when this rule matches.');
+        for (const n of g.nodes)
+            if (n.inputs.some((id, index) => id === '' ? !optional(n, index) : !ids.has(id) || isPresentation(ids.get(id))))
+                invalidBlock(n, 'Connect each required input to a compatible block.');
         for (const n of g.nodes.filter(isPresentation)) {
             const bound = n.kind !== 'artwork' && n.collectionId != null ?
                 n.presetId == null && /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(n.collectionId) &&
                     !/^0+$/.test(n.collectionId.replaceAll('-', '')) :
                 n.collectionId == null && /^[a-zA-Z0-9_-]{1,100}$/.test(n.presetId || '');
-            if (depth !== 0 || g.version !== 3 || !bound ||
-                 !n.inputs[0] || ['metadata','delete'].includes(ids.get(n.inputs[0]).kind) ||
-                 ids.get(n.inputs[0]).kind === 'value' && ids.get(n.inputs[0]).valueType !== 'boolean') throw Error();
-            if (n.kind !== 'artwork') { if (n.inputs.length !== 1) throw Error(); continue; }
+             if (!bound) invalidBlock(n, n.kind === 'artwork' ? 'Choose an artwork preset.' : 'Choose a collection.');
+             if (depth !== 0 || g.version !== 3 ||
+                  !n.inputs[0] || ['metadata','delete'].includes(ids.get(n.inputs[0]).kind) ||
+                  ids.get(n.inputs[0]).kind === 'value' && ids.get(n.inputs[0]).valueType !== 'boolean')
+                 invalidBlock(n, 'Connect a true/false signal to this action.');
+             if (n.kind !== 'artwork') {
+                 if (n.inputs.length !== 1) invalidBlock(n, 'Connect one input to this collection action.');
+                 continue;
+             }
             if (!Array.isArray(n.artworkInputs) || n.artworkInputs.length > 12 ||
                 n.inputs.length !== n.artworkInputs.length + 1 || n.artworkFields?.length !== n.artworkInputs.length ||
                 n.artworkInputs.some(input => !input || !/^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(input.name) ||
-                    !['Text','Number','Date','Boolean'].includes(input.type))) throw Error();
+                     !['Text','Number','Date','Boolean'].includes(input.type))) invalidBlock(n, 'Check the artwork input names and types.');
         }
          for(const n of g.nodes){if(fanIn(n.kind)&&n.inputs.length<2)throw Error();if(g.version>=2){if(n.kind==='metadata'&&(!['jellyfin','seerr','sonarr','radarr'].includes(n.source)||n.inputs.length))throw Error();if(n.kind==='condition'){
              const c=n.condition, other=c?.referenceField||c?.usersField;

@@ -23,7 +23,7 @@ public sealed class WebPushTests
         var f=new Fixture();f.Store.SaveSettings(new(0,[new("old","*","*","discord","12345")]));f.Store.ConfigurePush(0,true,"https://example.test/");f.Store.SavePush(f.Host.Bob,Subscription());await f.Publish(f.Event(true));var job=Assert.Single(f.Store.PushJobs());
         var delivery=f.Store.Claim()!;f.Store.Complete(delivery,new(false,false,"synthetic lost acknowledgment"));
         using var db=new Microsoft.Data.Sqlite.SqliteConnection("Pooling=False;Data Source="+f.Options.DatabasePath);db.Open();using var cmd=db.CreateCommand();
-        cmd.CommandText="ALTER TABLE nh_push_jobs DROP COLUMN error; ALTER TABLE nh_push_jobs DROP COLUMN state; UPDATE nh_schema SET version=1; CREATE TRIGGER deny_upgrade BEFORE UPDATE ON "+(phase=="push"?"nh_push_jobs":"nh_schema")+" BEGIN SELECT RAISE(ABORT,'synthetic migration failure'); END";cmd.ExecuteNonQuery();
+        cmd.CommandText="ALTER TABLE nh_push_jobs DROP COLUMN error; ALTER TABLE nh_push_jobs DROP COLUMN state; DROP TABLE nh_viewed_expiry; UPDATE nh_schema SET version=1; CREATE TRIGGER deny_upgrade BEFORE UPDATE ON "+(phase=="push"?"nh_push_jobs":"nh_schema")+" BEGIN SELECT RAISE(ABORT,'synthetic migration failure'); END";cmd.ExecuteNonQuery();
         Assert.False(new NotificationStore(f.Options,f.Protection,f.Clock).Ready);
         cmd.CommandText="SELECT version FROM nh_schema";Assert.Equal(1L,cmd.ExecuteScalar());
         cmd.CommandText="SELECT count(*) FROM pragma_table_info('nh_push_jobs') WHERE name IN ('state','error')";Assert.Equal(0L,cmd.ExecuteScalar());
@@ -96,13 +96,13 @@ public sealed class WebPushTests
     {
         var f=new Fixture();f.Store.ConfigurePush(0,true,"https://example.test/");f.Store.SavePush(f.Host.Alice,Subscription());await f.Publish(f.Event());var original=Assert.Single(f.Store.PushJobs());
         using var db=new Microsoft.Data.Sqlite.SqliteConnection("Pooling=False;Data Source="+f.Options.DatabasePath);db.Open();using var cmd=db.CreateCommand();
-        cmd.CommandText="ALTER TABLE nh_push_jobs DROP COLUMN error; ALTER TABLE nh_push_jobs DROP COLUMN state; UPDATE nh_schema SET version="+revision;cmd.ExecuteNonQuery();
+        cmd.CommandText="ALTER TABLE nh_push_jobs DROP COLUMN error; ALTER TABLE nh_push_jobs DROP COLUMN state; DROP TABLE nh_viewed_expiry; UPDATE nh_schema SET version="+revision;cmd.ExecuteNonQuery();
         var reopened=new NotificationStore(f.Options,f.Protection,f.Clock);
         Assert.Equal(revision==1,reopened.Ready);
         if(revision==1){Assert.Empty(reopened.PushJobs());Assert.Equal(1,ReviewCount(reopened));}
         cmd.CommandText="SELECT id,event_id FROM nh_push_jobs";using(var row=cmd.ExecuteReader()){Assert.True(row.Read());Assert.Equal(original.Id,row.GetString(0));Assert.Equal(original.EventId,Guid.Parse(row.GetString(1)));}
         var sender=new Transport();
-        if(revision==1){await new WebPush(reopened,f.Host,f.Clock,sender).ProcessAsync(default);cmd.CommandText="SELECT version FROM nh_schema";Assert.Equal(2L,cmd.ExecuteScalar());}
+        if(revision==1){await new WebPush(reopened,f.Host,f.Clock,sender).ProcessAsync(default);cmd.CommandText="SELECT version FROM nh_schema";Assert.Equal(3L,cmd.ExecuteScalar());}
         else{await Assert.ThrowsAsync<NotificationException>(()=>new WebPush(reopened,f.Host,f.Clock,sender).ProcessAsync(default));cmd.CommandText="SELECT version FROM nh_schema";Assert.Equal((long)revision,cmd.ExecuteScalar());cmd.CommandText="SELECT count(*) FROM pragma_table_info('nh_push_jobs') WHERE name IN ('state','error')";Assert.Equal(0L,cmd.ExecuteScalar());}
         Assert.Empty(sender.Sent);
     }

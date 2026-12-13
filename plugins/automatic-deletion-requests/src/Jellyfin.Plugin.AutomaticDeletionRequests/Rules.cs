@@ -166,14 +166,18 @@ public static class RuleEngine
                 return Compare(c with{Field="year",Conversion=null,ReferenceField=null},JsonSerializer.SerializeToElement(number),now);
             }
             if(c.ReferenceField is {} reference){if(!evidence.TryGetValue(reference,out var other)||!ValidEvidence(c with{Field=reference},other))return null;
-                var field=MetadataCatalog.Find(c.Field)!;
-                if(field.Type=="list"&&field.ElementType=="user"&&c.Operator is "contains" or "not-contains"){
-                    if(!Guid.TryParse(other.GetString(),out var user)||user==Guid.Empty)return null;
-                    var ids=value.EnumerateArray().Select(v=>Guid.TryParse(v.GetString(),out var id)&&id!=Guid.Empty?(Guid?)id:null).ToArray();
-                    if(ids.Any(id=>id is null))return null;
-                    return c.Operator=="contains"?ids.Contains(user):!ids.Contains(user);
-                }
                 c=c with{Value=other};}
+            if (MetadataCatalog.Find(c.Field)?.ElementType == "user" && c.Operator is "contains" or "not-contains")
+            {
+                if (!Guid.TryParse(c.Value.GetString(), out var user) || user == Guid.Empty) return null;
+                var contains = false;
+                foreach (var entry in value.EnumerateArray())
+                {
+                    if (!Guid.TryParse(entry.GetString(), out var id) || id == Guid.Empty) return null;
+                    contains |= id == user;
+                }
+                return c.Operator == "contains" ? contains : !contains;
+            }
             return Compare(c,value,now);
         }
         catch (Exception e) when (e is InvalidOperationException or FormatException or OverflowException) { return null; }

@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text.Json;
 using AccountHub.Api;
+using DeletionQueue.Core;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.AutomaticDeletionRequests;
 using MediaBrowser.Common.Configuration;
@@ -37,7 +38,8 @@ public sealed class LiveRuleTests
             var saved=store.Read(s=>s.Configuration);
             Assert.Equal(actor.Id,saved.ActorId); Assert.Equal(Guid.Empty,saved.LibraryId);
             Assert.Equal(filter.LibraryId,Assert.Single(saved.Filters!).LibraryId);
-            Assert.Throws<InvalidOperationException>(()=>controller.Save(new(saved with{Revision=0},false)));
+            Assert.Equal("RevisionChanged", Assert.Throws<QueueException>(()=>controller.Save(new(saved with{Revision=0},false))).Code);
+            Assert.Equal(saved.Revision, store.Read(s => s.Configuration.Revision));
             context.User=new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity([
                 new("Jellyfin-UserId",actor.Id.ToString()),new("Jellyfin-IsApiKey","true")],"fixture"));
             Assert.Throws<UnauthorizedAccessException>(()=>controller.Save(new(saved,false)));

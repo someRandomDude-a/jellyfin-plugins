@@ -33,7 +33,7 @@ test('right-click supports itemAction metadata and menu removal without a close 
         const menu = f.d.createElement('div'); menu.className = 'actionSheet'; menu.getClientRects = () => [{}]; menu.innerHTML = '<div class="actionSheetScroller"></div>'; f.d.body.append(menu); await tick();
         const action = menu.querySelector('.dq-context-action'); assert(action); assert.equal(action.querySelector('.actionSheetItemText').textContent, 'Request removal');
         assert.equal(action.querySelector('.material-icons').textContent, 'delete_outline');
-        assert(menu.querySelector('section[aria-label="Deletion Queue"]')); assert.equal(menu.querySelector('.dq-timeline'), null);
+        assert(menu.querySelector('section[aria-label="Deletion Requests"]')); assert.equal(menu.querySelector('.dq-timeline'), null);
         action.click(); menu.remove(); await tick();
         assert.equal(f.d.querySelector('dialog h2').textContent, 'Request removal');
         const preview = f.calls.find(c => c.path.endsWith('/preview')); assert.equal(preview.method, 'POST'); assert.equal(preview.body, '{}');
@@ -325,7 +325,7 @@ test('Enhanced refresh reloads removal dates while browsing and filter redraws r
         await waitFor(() => reads() === 2 && calendar.querySelector('.dq-calendar-event')?.textContent.includes('Updated scheduled movie'));
         f.w.dispatchEvent(new f.w.Event('suite-removal-changed'));
         await waitFor(() => reads() === 3 && calendar.querySelector('.dq-calendar-event'));
-        calendar.querySelector('.dq-calendar-event').click(); await tick(); assert.equal(f.d.querySelector('dialog h2').textContent, 'Deletion queue');
+        calendar.querySelector('.dq-calendar-event').click(); await tick(); assert.equal(f.d.querySelector('dialog h2').textContent, 'Deletion Requests');
         f.w.ApiClient.accessToken = () => null;
         f.w.dispatchEvent(new f.w.Event('storage'));
         await waitFor(() => !calendar.querySelector('[data-event-id^="dq-removal:"]'));
@@ -365,7 +365,7 @@ test('review links open the queue without navigating and pin, highlight and scro
     try {
         const link = f.d.createElement('a'); link.href = '#/home?deletionQueueProposal=' + id; link.textContent = 'Review request'; f.d.body.append(link);
         const location = f.w.location.href; link.click(); await tick(); await tick();
-        assert.equal(f.w.location.href, location); assert.equal(f.d.querySelector('dialog h2').textContent, 'Deletion queue');
+        assert.equal(f.w.location.href, location); assert.equal(f.d.querySelector('dialog h2').textContent, 'Deletion Requests');
         const selected = f.d.querySelector('.dq-highlight'); assert(selected); assert.equal(selected.dataset.requestId, id); assert.equal(selected.dataset.scrolled, 'true'); assert.equal(f.d.activeElement, selected);
         assert.equal(f.d.querySelectorAll('[data-request-id="' + id + '"]').length, 1); assert(f.calls.some(call => call.url.includes('view=history')));
         assert.equal(selected.querySelectorAll('.dq-timeline time').length, 2); assert.equal(selected.querySelector('[aria-current=step]').dataset.checkpoint, 'closed');
@@ -422,7 +422,7 @@ test('Enhanced Requests can show the queue without Seerr, and disabled Requests 
                 assert.equal(owner.querySelector('.dq-deletion-tab'), null);
                 f.d.querySelector('.dq-local-shortcut').click();
                 await waitFor(() => f.d.querySelector('dialog [role=tabpanel][aria-busy=false]'));
-                assert.equal(f.d.querySelector('[aria-label="Open Deletion Queue in Requests"]'), null);
+                assert.equal(f.d.querySelector('[aria-label="Open Deletion Requests in Requests"]'), null);
             }
         } finally { f.w.close(); }
     }
@@ -449,7 +449,7 @@ test('the full queue shortcut is exposed only by the enabled Enhanced integratio
             } };
             f.w.JellyfinEnhanced = enhanced;
             f.d.querySelector('.dq-local-shortcut').click(); await tick();
-            const popout = f.d.querySelector('[aria-label="Open Deletion Queue in Requests"]');
+            const popout = f.d.querySelector('[aria-label="Open Deletion Requests in Requests"]');
             popout.click();
             if (mode === 'unavailable') {
                 await waitFor(() => f.d.querySelector('dialog [role=tabpanel][aria-busy=false]'));
@@ -481,7 +481,7 @@ test('popout focuses the selected request in an already-mounted Requests deletio
         const section = f.d.createElement('section'); section.className = 'je-requests-section'; section.innerHTML = '<h2>Requests</h2><div class="je-requests-tabs"><button>All</button></div>'; f.d.body.append(section); await tick();
         f.w.JellyfinEnhanced = { downloadsPage: { showPage: () => {} } };
         const link = f.d.createElement('a'); link.href = '#/home?deletionQueueProposal=' + id; f.d.body.append(link); link.click(); await tick(); await tick();
-        f.d.querySelector('[aria-label="Open Deletion Queue in Requests"]').click(); await tick(); await tick();
+        f.d.querySelector('[aria-label="Open Deletion Requests in Requests"]').click(); await tick(); await tick();
         assert(!f.d.querySelector('dialog')); assert.equal(section.querySelector('.dq-highlight').dataset.requestId, id); assert.equal(section.querySelector('.dq-highlight').dataset.scrolled, 'true');
     } finally { f.dom.window.close(); }
 });

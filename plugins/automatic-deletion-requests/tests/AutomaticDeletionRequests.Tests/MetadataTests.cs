@@ -71,6 +71,52 @@ public sealed class MetadataTests
         data.Played=true;facts=native.Read(movie,fields,default);Assert.Equal(1,facts["jellyfin.completedWatchCount"].GetInt64());Assert.Equal(user.Id.ToString("D"),facts["jellyfin.seenSinceAddedBy"][0].GetString());
         data.LastPlayedDate=null;facts=native.Read(movie,fields,default);Assert.False(facts.ContainsKey("jellyfin.lastViewedAt"));Assert.False(facts.ContainsKey("jellyfin.seenSinceAddedBy"));
     }
+    [Fact]
+    public void NativeWatchlistAndEpisodeCompletionUseDifferentEvidence()
+    {
+        var user = new Jellyfin.Database.Implementations.Entities.User("viewer", "auth", "reset") { Id = Guid.NewGuid() };
+        var series = new Series { Id = Guid.NewGuid() };
+        var first = new Episode { Id = Guid.NewGuid(), SeriesId = series.Id };
+        var second = new Episode { Id = Guid.NewGuid(), SeriesId = series.Id };
+        var items = new Dictionary<Guid, BaseItem> { [series.Id] = series, [first.Id] = first, [second.Id] = second };
+        var media = new Dictionary<Guid, UserItemData>
+        {
+            [series.Id] = new() { Key = "series", Likes = true, IsFavorite = false },
+            [first.Id] = new() { Key = "first", PlayCount = 1 },
+            [second.Id] = new() { Key = "second" }
+        };
+        var hidden = Guid.Empty;
+        var native = new JellyfinMetadata(
+            Fake<ILibraryManager>((method, args) => method.Name switch
+            {
+                "GetItemById" => args[0] is Guid id && id != hidden ? items[id] : null,
+                "GetItemList" => new BaseItem[] { first, second },
+                _ => throw new NotSupportedException(method.Name)
+            }),
+            Fake<IUserManager>(method => method.Name == "GetUsers" ? new[] { user } : throw new NotSupportedException(method.Name)),
+            Fake<IUserDataManager>((method, args) => method.Name == "GetUserData" && args[1] is BaseItem item
+                ? media[item.Id] : throw new NotSupportedException(method.Name)));
+        string[] fields = ["jellyfin.favoritedBy", "jellyfin.watchlistedBy", "jellyfin.anyEpisodeSeenBy",
+            "jellyfin.allEpisodesSeenBy", "jellyfin.watchers"];
+        var facts = native.Read(series, fields, default);
+        Assert.Equal("user", MetadataCatalog.Find("jellyfin.watchlistedBy")!.ElementType);
+        Assert.Equal("user", MetadataCatalog.Find("jellyfin.anyEpisodeSeenBy")!.ElementType);
+        Assert.Equal(user.Id, facts["jellyfin.watchlistedBy"][0].GetGuid());
+        var membership = new Condition("jellyfin.watchlistedBy", "contains", V(user.Id.ToString("N")));
+        Assert.True(RuleEngine.TestCondition(membership, facts, DateTimeOffset.UtcNow));
+        Assert.Null(RuleEngine.TestCondition(membership with { Operator = "not-contains", Value = V("invalid") }, facts, DateTimeOffset.UtcNow));
+        Assert.Equal(user.Id, facts["jellyfin.watchers"][0].GetGuid());
+        Assert.Equal(0, facts["jellyfin.favoritedBy"].GetArrayLength());
+        Assert.Equal(0, facts["jellyfin.anyEpisodeSeenBy"].GetArrayLength());
+
+        media[first.Id].Played = true;
+        facts = native.Read(series, fields, default);
+        Assert.Equal(user.Id, facts["jellyfin.anyEpisodeSeenBy"][0].GetGuid());
+        Assert.Equal(0, facts["jellyfin.allEpisodesSeenBy"].GetArrayLength());
+
+        hidden = second.Id;
+        Assert.False(native.Read(series, fields, default).ContainsKey("jellyfin.anyEpisodeSeenBy"));
+    }
     [Fact]public void RemovedSiblingContainersCannotBecomeEmptySuccessfulWatchEvidence(){
         var links=Fake<MediaBrowser.Controller.Persistence.ILinkedChildrenService>(m=>m.Name=="GetManualLinkedParentIds"?new List<Guid>{Guid.NewGuid()}:throw new InvalidOperationException("Children must not be queried"));
         var library=Fake<ILibraryManager>(m=>m.Name=="GetItemById"?null:throw new InvalidOperationException("No broad queries"));
@@ -105,8 +151,9 @@ public sealed class MetadataTests
         Assert.Throws<InvalidOperationException>(()=>RuleEngine.Validate(new(0,false,Guid.Empty,Guid.Empty,24,[rule with{Circuit=null,Conditions=[c with{ReferenceField="radarr.sizeOnDisk"}]}])));
         Assert.Throws<InvalidOperationException>(()=>CircuitRules.Validate(graph with{Nodes=graph.Nodes.Select(n=>n.Id=="test"?n with{Inputs=["native","native"]}:n).ToArray()}));
     }
-    public class Proxy:DispatchProxy {public Func<MethodInfo,object?> Call=null!;protected override object? Invoke(MethodInfo? method,object?[]? args)=>Call(method!);}
-    private static T Fake<T>(Func<MethodInfo,object?> call)where T:class{var value=DispatchProxy.Create<T,Proxy>();((Proxy)(object)value).Call=call;return value;}
+    public class Proxy:DispatchProxy {public Func<MethodInfo,object?[],object?> Call=null!;protected override object? Invoke(MethodInfo? method,object?[]? args)=>Call(method!,args??[]);}
+    private static T Fake<T>(Func<MethodInfo,object?> call)where T:class => Fake<T>((method, _) => call(method));
+    private static T Fake<T>(Func<MethodInfo,object?[],object?> call)where T:class{var value=DispatchProxy.Create<T,Proxy>();((Proxy)(object)value).Call=call;return value;}
     [Fact]public void NativeEpisodeMetadataRejectsRemovedParentsBeforeAnyBroadeningQuery(){
         var series=new Series{Id=Guid.NewGuid()};var exists=false;var queries=0;
         var library=Fake<ILibraryManager>(m=>m.Name switch{"GetItemById"=>exists?series:null,"GetItemList"=>Items(),_=>throw new NotSupportedException()});

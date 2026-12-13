@@ -465,7 +465,7 @@ public sealed class RuleController(RuleStore store, RuleRunner runner, IUserMana
         if (configuration.Enabled && (!body.ConfirmAutomation ||
             !queue.Available && !(runtime is not null && configuration.Rules.Any(rule => rule.Enabled && rule.Circuit?.Nodes.Any(CircuitRules.Presentation) == true)) ||
             !NativeAccess.Administrator(users, configuration.ActorId))) return BadRequest(new { reason = "Explicit confirmation, an authorized automation identity and Deletion Requests are required" });
-        var updated = store.Write(s => { NativeAccess.Require(users, User); if (s.Configuration.Revision != body.Configuration.Revision || s.Configuration.Revision != saved.Revision) throw new InvalidOperationException("Revision changed");
+        var updated = store.Write(s => { NativeAccess.Require(users, User); if (s.Configuration.Revision != body.Configuration.Revision || s.Configuration.Revision != saved.Revision) throw new global::DeletionQueue.Core.QueueException("RevisionChanged");
             if(s.Configuration.Rules.Any(old=>body.Configuration.Filters?.Any(f=>f.Id==old.Id)==true) || (s.Configuration.Filters??[]).Any(old=>body.Configuration.Rules.Any(r=>r.Id==old.Id)))throw new InvalidOperationException("Card type cannot change");
              s.Configuration = configuration with { Revision = checked(s.Configuration.Revision + 1) };
              return s.Configuration; });

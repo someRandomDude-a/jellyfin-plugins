@@ -4,6 +4,8 @@ namespace AccountHub.Core.Data;
 
 public sealed class OnboardingInvite
 {
+    // A deferred invitation has no usable token or effective expiry until its first reveal.
+    public const long UnstartedExpiry = 253402300799999;
     public Guid Id { get; set; }
     public Guid CreatedBy { get; set; }
     public Guid? ApprovedBy { get; set; }
@@ -11,6 +13,7 @@ public sealed class OnboardingInvite
     public string Status { get; set; } = "pending_approval";
     public long CreatedAt { get; set; }
     public long ExpiresAt { get; set; }
+    public int? UnstartedLifetimeMinutes { get; set; }
     public long? ArchivedAt { get; set; }
     public int MaxUses { get; set; }
     // Includes incomplete/uncertain reservations. Never release these automatically.

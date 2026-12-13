@@ -73,7 +73,8 @@
         const { source, type, eventId, notificationId, action, snapshot, anchor, client, respond } = event.detail || {};
         const guid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
         if (source !== 'account-hub' || !guid.test(eventId)) return;
-        const reveal = type === 'account.invite.link' && action === 'reveal' && snapshot === eventId && guid.test(notificationId);
+        const reveal = type === 'account.invite.link' && action === 'reveal' &&
+            typeof snapshot === 'string' && snapshot.toLowerCase() === eventId.toLowerCase() && guid.test(notificationId);
         const decision = type === 'account.invite.requested' && ['approve','deny'].includes(action) && /^[0-9a-f]{64}$/i.test(snapshot);
         if (!reveal && !decision) return;
         respond((async () => {
@@ -90,7 +91,8 @@
                     }).catch(error => { decisionScript = undefined; throw error; });
                     await decisionScript;
                 }
-                if (client.accessToken() !== session || hash !== location.hash || !anchor.opener.isConnected) return false;
+                if (client.accessToken() !== session || hash !== location.hash ||
+                    ![anchor.opener, anchor.fallback].some(control => control?.isConnected)) return false;
                 return reveal
                     ? await window.AccountHubInvites.notificationLink(base, { deliveryId: eventId, notificationId, anchor, client })
                     : await window.AccountHubInvites.notificationDecision(base, { action, inviteId: eventId, snapshot, anchor, client });

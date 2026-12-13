@@ -66,7 +66,25 @@
         }
     }));
     const snapshot=()=>JSON.stringify({handlers:config?.handlers,entryPoints:config?.entryPoints});
-    let savedSnapshot='';
+    let savedSnapshot = '', newerConfiguration, retainedDraft;
+    function applySavedConfiguration(saved) {
+        if (config.revision === saved.revision) return true;
+        const baseline = JSON.parse(savedSnapshot);
+        const draft = { handlers: config.handlers, entryPoints: config.entryPoints };
+        const { result, conflicts } = ui().mergeDraft(baseline, draft, saved, { handlers: 'Handlers', entryPoints: 'Manual entry points' });
+        if (conflicts.length) {
+            newerConfiguration = saved;
+            status.textContent = `Saved changes also affect: ${conflicts.join(', ')}. Your draft is still open. Export it before reloading saved settings to reconcile the changes.`;
+            return false;
+        }
+        config = { ...saved, ...result };
+        savedSnapshot = JSON.stringify({ handlers: saved.handlers, entryPoints: saved.entryPoints });
+        newerConfiguration = null;
+        dirty = snapshot() !== savedSnapshot;
+        if (!handler()) selected = config.handlers[0]?.id || '';
+        render(); edits.reset();
+        return true;
+    }
     function activeConfiguration({ handlers, entryPoints }) {
         return JSON.stringify({
             handlers: handlers.filter(handler => handler.enabled).map(({ name, description, graph, ...handler }) =>
@@ -78,7 +96,7 @@
     const canvasViews=new Map();
     let redrawSignals=()=>{},previewReport=null,reportView;
     const live=window.RemovalCanvas.livePreview(payload=>request('POST','/preview',payload,epoch),preview=>{trace=preview.report?.trace||[];previewYaml=preview.yaml||'';previewReport=preview.report;paintSignals();const note=body.querySelector('[data-preview-state]');if(note)note.textContent='Live preview · read-only'+(previewReport?.evaluatedAt?' · '+previewReport.evaluatedAt:'');},()=>{trace=[];previewYaml='';previewReport=null;body.querySelector('.dq-signal-inspector')?.remove();paintSignals();const note=body.querySelector('[data-preview-state]');if(note)note.textContent=previewTarget?'Updating live preview…':'Select request evidence for live testing.';},()=>{const note=body.querySelector('[data-preview-state]');if(note)note.textContent='Preview unavailable. Review the graph/evidence, or refresh explicitly. No automatic retry.';},()=>current(epoch)&&visible()&&!busy);
-    function schedulePreview(force=false){if(manual()||!graph()||!current(epoch)||!visible()||busy||!previewTarget&&!force){live.clear();return;}const errors=issues(graph(),true);if(errors.length){live.clear();const note=body.querySelector('[data-preview-state]');if(note)note.textContent='Complete the graph to preview: '+errors[0];return;}const payload={graph:graph(),proposalId:previewTarget||null};live.schedule(payload,force,JSON.stringify({handler:selected,target:previewTarget,graph:window.RemovalCanvas.previewGraph(graph())}));}
+    function schedulePreview(force=false){if(manual()||!graph()||!current(epoch)||!visible()||busy||!previewTarget&&!force){live.clear();return;}const errors=issues(graph(),true);if(errors.length){live.clear();const note=body.querySelector('[data-preview-state]');if(note)note.textContent='Complete the graph to preview: '+errors[0].message;return;}const payload={graph:graph(),proposalId:previewTarget||null};live.schedule(payload,force,JSON.stringify({handler:selected,target:previewTarget,graph:window.RemovalCanvas.previewGraph(graph())}));}
     const signalState=value=>!value||value.unavailableReason||['Boolean','Number','Date','Text'].some(kind=>value.kind===kind&&value[kind.toLowerCase()]==null)||['userBooleans','userNumbers','userDates'].some(key=>Object.values(value[key]||{}).some(v=>v==null))?'unavailable':value.kind==='Boolean'?String(value.boolean):'available';
     function paintSignals() {
         const canvas = body.querySelector('.dq-workflow-viewport'), legend = body.querySelector('.dq-test-legend');
@@ -122,7 +140,7 @@
         for (const choice of options) { const o = make('option', choice.label ?? choice); o.value = choice.value ?? choice; input.append(o); }
         input.value = value ?? ''; input.addEventListener('change', () => action(input.value)); wrap.append(title, input); parent.append(wrap); return input;
     }
-    const names = { Start: 'Entry signal', Boolean: 'Fixed switch', Users: 'User list', Fact: 'Metadata', And: 'AND', Or: 'OR', Xor: 'XOR', Not: 'Invert (NOT)', Condition: 'Compare', Consent: 'Ask for consent', Notification: 'Send notification', Decoder: 'Notification counter', Delay: 'Delay', Remove: 'Action', Action: 'Action', Cancel: 'Cancel request', Wait: 'Wait', Unsupported: 'Unsupported import' };
+    const names = { Start: 'Entry signal', Boolean: 'Fixed switch', Users: 'User list', Fact: 'Metadata', And: 'AND', Or: 'OR', Xor: 'XOR', Not: 'Invert (NOT)', Condition: 'Compare', Consent: 'Ask for consent', Notification: 'Send notification', Decoder: 'Notification counter', Delay: 'Delay', Remove: 'Action', Action: 'Action', Cancel: 'Cancel request', Wait: 'Hold request', Unsupported: 'Unsupported import' };
     const actionNames = { RemoveMedia: 'Remove media', AddToCollection: 'Add to collection', RemoveFromCollection: 'Remove from collection', UpdateArtwork: 'Update artwork', RestoreArtwork: 'Restore artwork', ApplyArtwork: 'Apply legacy artwork' };
     const collectionAction = mode => ['AddToCollection', 'RemoveFromCollection'].includes(mode);
     names.Literal = 'Value';
@@ -130,7 +148,14 @@
     const label = n => !n ? '' : window.RemovalCanvas.logicName(n) ? window.RemovalCanvas.gateLabel(n.kind) :
         n.field === approvalFact ? 'Administrator approved' :
         n.kind === 'Boolean' && ['Administrator approval not required', 'Fixed signal'].includes(n.name) ? names.Boolean :
-        n.name || names[n.kind] || n.id;
+        (n.kind === 'Wait' && n.name === 'Wait' ? names.Wait : n.name) || names[n.kind] || n.id;
+    const durationUnits = [['Days', 86400], ['Hours', 3600], ['Minutes', 60], ['Seconds', 1]];
+    const durationParts = seconds => durationUnits.map(([name, scale], i) => {
+        const whole = Math.floor((seconds || 0) / scale);
+        return [name, i ? whole % (durationUnits[i - 1][1] / scale) : whole, scale];
+    });
+    const durationLabel = seconds => durationParts(seconds).filter(([, count]) => count)
+        .map(([name, count]) => `${count} ${count === 1 ? name.slice(0, -1).toLowerCase() : name.toLowerCase()}`).join(' ') || 'No delay';
     function blockTitle(host, n) {
         if (window.RemovalCanvas.logicName(n)) host.append(window.RemovalCanvas.gateShape(n.kind), make('span', label(n)));
         else if (n.field === approvalFact) host.append(make('span', label(n)));
@@ -169,17 +194,33 @@
         picker.setAttribute('aria-haspopup', 'dialog');
     }
     function issues(g, executable) {
-        const result = [], nodes = new Map(g.nodes.map(n => [n.id, n]));
-        for (const wire of g.wires) { const a = nodes.get(wire.from), b = nodes.get(wire.to); if (!a || !b || !ports(a, true)[wire.output] || ports(a, true)[wire.output] !== ports(b, false)[wire.input]) result.push('Invalid connection: ' + wire.from + '.' + wire.output + ' → ' + wire.to + '.' + wire.input); }
-        if (executable) for (const n of g.nodes) {
-            if (n.kind === 'Unsupported') result.push((n.name || n.id) + ': replace the unsupported imported block.');
-            if (n.kind === 'Action' && collectionAction(n.actionKind) && !n.collectionId && !n.presetId) result.push(label(n) + ': choose a collection.');
-            if (n.actionKind === 'UpdateArtwork' && !n.presetId) result.push(label(n) + ': choose an artwork preset.');
-            for (const p of Object.keys(ports(n, false))) if (!p.startsWith('value-') && !g.wires.some(w => w.to === n.id && w.input === p)) result.push(label(n) + ': connect ' + p + '.');
-            if (['And','Xor'].includes(n.kind) && g.wires.filter(w => w.to === n.id && w.input === 'in').length < 2) result.push(label(n) + ': connect at least two inputs.');
-            if (n.kind === 'Notification' && (n.noticeKind || 'Consent') === 'Consent' && !g.nodes.some(x => x.id === n.consentBlockId && x.kind === 'Consent')) result.push((n.name || 'Notification') + ': select its shared consent block.');
+        const result = new Map(), nodes = new Map(g.nodes.map(n => [n.id, n]));
+        const add = (node, message) => result.set(`${node?.id}:${message}`, { nodeId: node?.id, message });
+        for (const wire of g.wires) {
+            const a = nodes.get(wire.from), b = nodes.get(wire.to);
+            if (!a || !b || !ports(a, true)[wire.output] || ports(a, true)[wire.output] !== ports(b, false)[wire.input])
+                add(b ?? a, 'Invalid connection: ' + wire.from + '.' + wire.output + ' → ' + wire.to + '.' + wire.input);
         }
-        return [...new Set(result)];
+        if (executable) for (const n of g.nodes) {
+            const name = label(n);
+            if (n.kind === 'Unsupported') add(n, name + ': replace the unsupported imported block.');
+            const problem = actionIssue(n);
+            if (problem) add(n, name + ': ' + problem);
+            for (const p of Object.keys(ports(n, false))) if (!p.startsWith('value-') && !g.wires.some(w => w.to === n.id && w.input === p)) add(n, name + ': connect ' + portName(p) + '.');
+            if (['And','Xor'].includes(n.kind) && g.wires.filter(w => w.to === n.id && w.input === 'in').length < 2) add(n, name + ': connect at least two inputs.');
+            if (n.kind === 'Notification' && (n.noticeKind || 'Consent') === 'Consent' && !g.nodes.some(x => x.id === n.consentBlockId && x.kind === 'Consent')) add(n, name + ': select its shared consent block.');
+        }
+        return [...result.values()];
+    }
+    function actionIssue(node) {
+        if (collectionAction(node.actionKind) && !node.collectionId &&
+            !catalog.collectionPresets?.some(preset => preset.id === node.presetId)) return 'Choose a collection.';
+        if (node.actionKind !== 'UpdateArtwork') return '';
+        const preset = catalog.artworkPresets?.find(preset => preset.id === node.presetId);
+        if (!preset) return node.presetId ? 'This artwork preset is unavailable. Choose a saved preset.' : 'Choose an artwork preset.';
+        if (preset.inputs?.some(input => !node.artworkInputs?.some(port => port.name === input.name && port.type === input.type)))
+            return 'Refresh the inputs to match the current artwork preset.';
+        return '';
     }
     function literalForType(n,type){if(n.kind!=='Literal'||!['Boolean','Number','Text','Date'].includes(type))return null;return n.factType===type?n:{...n,factType:type,value:false,number:0,text:'',date:new Date().toISOString()};}
     function connectionSource(a,b,input){const type=ports(b,false)[input];if(!type)return null;if(a.kind!=='Literal')return a;const other=graph().wires.filter(w=>w.from===a.id&&!(w.to===b.id&&w.input===input));return other.every(w=>ports(graph().nodes.find(n=>n.id===w.to),false)[w.input]===type)?literalForType(a,type):null;}
@@ -230,6 +271,7 @@
             for (const [key, label, fallback] of [['manualPriority', 'Manual request priority', 100], ['automaticPriority', 'Automatic rule priority', 0]]) {
                 const priority = field(priorities, label, h[key] ?? fallback, v => { h[key] = v; paintOverview(); }, 'number');
                 priority.min = -1000000; priority.max = 1000000; priority.step = 1; priority.required = true;
+                priority.dataset.priority = key;
             }
             const priorityHelp = make('details', undefined, 'suiteExplanation');
             priorityHelp.append(make('summary', 'Shared request priorities'));
@@ -242,12 +284,13 @@
             button(management, 'Duplicate handler', () => { if (config.handlers.length === 50) { status.textContent = 'Handler limit: 50.'; return; } const copy = structuredClone(h); copy.id = newId(); copy.name = h.name.slice(0, 95) + ' copy'; copy.enabled = false; Object.assign(copy, newHandlerPriorities()); config.handlers.push(copy); selected = copy.id; sourcePort = null; boxed.clear(); changed(); render(); });
             button(management, 'Delete handler', async () => {
                 const stamp = epoch;
-                if (!await ui()?.confirm('Delete this handler and remove its manual entry points when you save? Review any rules that use it.') || !current(stamp) || handler() !== h) return;
+                if (!await ui()?.confirm('Delete this handler and remove its manual entry points when you save? Review any rules that use it.',
+                    { confirmLabel: 'Delete handler', destructive: true }) || !current(stamp) || handler() !== h) return;
                 config.handlers = config.handlers.filter(x => x.id !== h.id); config.entryPoints = config.entryPoints.filter(e => e.handlerId !== h.id);
                 selected = config.handlers[0]?.id || ''; sourcePort = null; changed(); render();
             }).dataset.tone = 'danger';
             body.append(manage);
-            const problems = issues(h.graph, h.enabled), errors = make('div', undefined, 'dq-editor-errors'); errors.setAttribute('role', 'status'); if (problems.length) { errors.append(make('strong', 'Resolve before saving / running this graph')); const list = make('ul'); for (const issue of problems) list.append(make('li', issue)); errors.append(list); } body.append(errors);
+            const problems = issues(h.graph, h.enabled), errors = make('div', undefined, 'dq-editor-errors'); errors.setAttribute('role', 'status'); if (problems.length) { errors.append(make('strong', 'Resolve before saving / running this graph')); const list = make('ul'); for (const issue of problems) list.append(make('li', issue.message)); errors.append(list); } body.append(errors);
             renderPreview(body);
             const layout = make('div', undefined, 'dq-editor-layout'), main = make('div'); layout.append(main); body.append(layout);
             renderCanvas(main, h.graph);
@@ -269,9 +312,9 @@
         const used = contributionPriorities(), manualPriority = nextPriority(used, 100);
         return { manualPriority, automaticPriority: nextPriority([...used, manualPriority]) };
     }
-    function validPriorities(values) {
-        return values.every(value => Number.isInteger(value) && value >= -1000000 && value <= 1000000) &&
-            new Set(values).size === values.length;
+    function invalidPriority(values) {
+        return values.findIndex((value, index) => !Number.isInteger(value) ||
+            value < -1000000 || value > 1000000 || values.indexOf(value) !== index);
     }
     function assignDraftPriorities(items, keys, used) {
         const slots = items.flatMap(item => keys.map(key => ({ item, key, priority: item[key] })));
@@ -282,14 +325,54 @@
         }
     }
     function saveWorkflows() {
+        if (newerConfiguration && !applySavedConfiguration(newerConfiguration)) return;
+        const entryIndex = invalidPriority(config.entryPoints.map(entry => entry.priority));
+        if (entryIndex !== -1) {
+            editEntry(config.entryPoints[entryIndex].id);
+            body.querySelector('[data-priority="entry"]')?.focus();
+            status.textContent = 'Manual Requests: give every entry point a unique whole-number priority.';
+            return;
+        }
+        const handlerIndex = invalidPriority(contributionPriorities());
+        if (handlerIndex !== -1) {
+            editHandler(config.handlers[Math.floor(handlerIndex / 2)].id);
+            const key = handlerIndex % 2 === 0 ? 'manualPriority' : 'automaticPriority';
+            const field = body.querySelector(`[data-priority="${key}"]`);
+            if (field) { field.closest('details').open = true; field.focus(); }
+            status.textContent = 'Handlers: give every manual and automatic contribution a unique whole-number priority.';
+            return;
+        }
+        for (const draft of config.handlers.filter(handler => handler.enabled)) {
+            const problem = issues(draft.graph, true)[0];
+            if (!problem) continue;
+            if (manual() || selected !== draft.id) editHandler(draft.id);
+            const card = [...body.querySelectorAll('[data-node-id]')].find(card => card.dataset.nodeId === problem.nodeId);
+            (card ?? body.querySelector('.dq-workflow-viewport'))?.focus();
+            status.textContent = `${draft.name}: ${problem.message}`;
+            return;
+        }
+        const invalidInput = [...body.querySelectorAll('input,select,textarea')].find(field => !field.validity.valid);
+        if (invalidInput) {
+            const details = invalidInput.closest('details');
+            if (details) details.open = true;
+            invalidInput.reportValidity();
+            status.textContent = 'Check the highlighted field.';
+            return;
+        }
         return run(async stamp => {
-            if (!validPriorities(config.entryPoints.map(e => e.priority))) { status.textContent = 'Manual Requests: give every entry point a unique whole-number priority.'; return; }
-            if (!validPriorities(contributionPriorities())) { status.textContent = 'Handlers: give every manual and automatic contribution a unique whole-number priority.'; return; }
             const changesActiveBehavior = savedSnapshot && activeConfiguration(config) !== activeConfiguration(JSON.parse(savedSnapshot));
             if (changesActiveBehavior && !await ui()?.confirm('Apply changes to active handlers or routes? Existing requests will be checked under the updated settings.')) return;
             if (!current(stamp)) return;
             status.textContent = 'Saving…';
-            const result = await request('PUT', '', { commandId: newId(), configuration: config, confirmChanges: true }, stamp);
+            let result;
+            try {
+                result = await request('PUT', '', { commandId: newId(), configuration: config, confirmChanges: true }, stamp);
+            } catch (error) {
+                if (await ui()?.responseCode(error) !== 'RevisionChanged') throw error;
+                catalog = await request('GET', '', undefined, stamp);
+                if (applySavedConfiguration(catalog.configuration)) status.textContent = 'Loaded newer settings and kept your draft. Review it before saving again.';
+                return;
+            }
             config = result.configuration; dirty = false; status.textContent = 'Saved.';
             render(); savedSnapshot=snapshot(); edits.reset(); publishHandlers();
         });
@@ -299,7 +382,9 @@
         const save = button(savebar, 'Save handlers and entry points', saveWorkflows, true);
         save.classList.add('dq-primary-save');save.setAttribute('aria-keyshortcuts','Control+S Meta+S');
         save.disabled = !config;
-        button(savebar, config ? 'Reload saved' : 'Retry loading handlers', async () => { if (!dirty || await ui()?.confirm('Discard unsaved handlers and entry points?')) load(); });
+        button(savebar, config ? 'Reload saved' : 'Retry loading handlers', async () => {
+            if (!dirty || await ui()?.confirm('Discard unsaved handlers and entry points?', { confirmLabel: 'Discard changes', destructive: true })) load();
+        });
     }
     const extraInputs=new Set();
     function eject(g,wire){if(graph()!==g||!current(epoch))return;g.wires=g.wires.filter(w=>w!==wire);changed();render();}
@@ -412,22 +497,41 @@
         });
         const layout=make('div',undefined,'dq-canvas-layout'),viewport = make('div', undefined, 'dq-workflow-viewport'), stage = make('div', undefined, 'dq-workflow-stage'); viewport.tabIndex=0;viewport.setAttribute('role','region');viewport.setAttribute('aria-label','Handler canvas');viewport.append(stage); layout.append(viewport);parent.append(layout);
         const library=window.RemovalCanvas.blockLibrary(layout),feedback=make('span',undefined,'dq-sr-only');feedback.setAttribute('role','status');parent.append(feedback);canvasNotice=window.RemovalCanvas.canvasNotice(parent,viewport,feedback);
+        const placeBlock = window.RemovalCanvas.blockPlacement(viewport, stage, () => view.zoom, canvasNotice);
+        const addPaletteBlock = (container, text, create) => {
+            const control = button(container, text, () => select());
+            const select = placeBlock(control, text, (x, y) => {
+                if (busy || !current(epoch) || !viewport.isConnected || graph() !== g) return;
+                if (g.nodes.length >= 128) { canvasNotice('Canvas limit: 128 blocks.'); return; }
+                edits.transaction(() => {
+                    const n = create(Math.max(0, Math.min(10000, x)), Math.max(0, Math.min(10000, y)));
+                    g.nodes.push(n); boxed.clear(); selectedNode = n.id; changed(); render();
+                });
+                body.querySelector(`[data-node-id="${CSS.escape(selectedNode)}"]`)?.focus({ preventScroll: true });
+            });
+            return control;
+        };
         library.details.open=view.libraryOpen??true;library.details.ontoggle=()=>{view.libraryOpen=library.details.open;draw();};
         const icons={Start:'▶',Boolean:'↔',Users:'♙',Fact:'▤',Condition:'≟',Consent:'✓',Notification:'◉',Decoder:'#',Delay:'◷',Remove:'−',Cancel:'×',Wait:'Ⅱ',Literal:'123'};
         for(const t of blockTemplates()){
             const gate = window.RemovalCanvas.logicName(t);
-            const b=button(library.items,gate ? window.RemovalCanvas.gateLabel(t.kind) : names[t.kind],()=>{if(g.nodes.length>=128){canvasNotice('Circuit limit: 128 blocks.');return;}const n=newNode(t.kind,'Boolean',Math.max(0,(120-view.panX)/view.zoom),Math.max(0,(80-view.panY)/view.zoom));g.nodes.push(n);boxed.clear();selectedNode=n.id;changed();render();});
+            const b=addPaletteBlock(library.items,gate ? window.RemovalCanvas.gateLabel(t.kind) : names[t.kind],(x,y)=>newNode(t.kind,'Boolean',x,y));
             if (gate) b.prepend(window.RemovalCanvas.gateShape(t.kind));
             else b.dataset.icon=icons[t.kind]||'◇';
         }
-        button(library.items, 'Update artwork', () => {
-            if (g.nodes.length >= 128) { canvasNotice('Circuit limit: 128 blocks.'); return; }
-            const n = newNode('Action', 'Boolean', Math.max(0, (120 - view.panX) / view.zoom), Math.max(0, (80 - view.panY) / view.zoom));
-            n.actionKind = 'UpdateArtwork'; n.name = 'Update artwork';
-            g.nodes.push(n); boxed.clear(); selectedNode = n.id; changed(); render();
-        }).dataset.icon = '◇';
+        addPaletteBlock(library.items, 'Update artwork', (x,y) =>
+            ({ ...newNode('Action', 'Boolean', x, y), actionKind: 'UpdateArtwork', name: 'Update artwork' })).dataset.icon = '◇';
+        const more = make('details', undefined, 'dq-palette-more'), extra = make('div');
+        more.append(make('summary', 'Metadata blocks'), extra); library.items.append(more);
+        for (const fact of catalog.facts) {
+            const source = metadataProvider(fact.id);
+            const provider = window.RemovalCanvas.providerNames[source];
+            const control = addPaletteBlock(extra, `${provider} · ${fact.label}`, (x,y) =>
+                ({ ...newNode('Fact', 'Boolean', x, y), field: fact.id, factType: fact.type, name: fact.label }));
+            control.dataset.icon = '▤'; window.RemovalCanvas.markProvider(control, source);
+        }
         const transform=()=>{viewport.scrollTop=viewport.scrollLeft=0;stage.style.transform=`translate(${view.panX}px,${view.panY}px) scale(${view.zoom})`;};transform();
-        const openAdd=event=>{const r=stage.getBoundingClientRect();addMenu(event,g,Math.max(0,(event.clientX-r.left)/view.zoom),Math.max(0,(event.clientY-r.top)/view.zoom));};viewport.oncontextmenu=event=>{if(!event.target.closest('[data-node-id],path'))openAdd(event);};button(library.items,'Add…',()=>{const r=viewport.getBoundingClientRect();openAdd({preventDefault(){},clientX:r.left+40,clientY:r.top+40});});viewport.onkeydown=event=>{if(event.key==='ContextMenu'||event.shiftKey&&event.key==='F10'){event.preventDefault();const r=viewport.getBoundingClientRect();openAdd({preventDefault(){},clientX:r.left+40,clientY:r.top+40});}};
+        const openAdd=event=>{const r=stage.getBoundingClientRect();addMenu(event,g,Math.max(0,(event.clientX-r.left)/view.zoom),Math.max(0,(event.clientY-r.top)/view.zoom));};viewport.oncontextmenu=event=>{if(!event.target.closest('[data-node-id],path'))openAdd(event);};viewport.onkeydown=event=>{if(event.key==='ContextMenu'||event.shiftKey&&event.key==='F10'){event.preventDefault();library.details.open=true;library.items.querySelector('button')?.focus();}};
         viewport.title='Undo: Ctrl/Cmd+Z · Redo: Ctrl/Cmd+Shift+Z or Ctrl+Y';
         const zoomBy=(factor,x=viewport.clientWidth/2,y=viewport.clientHeight/2)=>{const old=view.zoom;view.zoom=Math.max(.25,Math.min(2,old*factor));view.panX=Math.max(-10000,Math.min(10000,x-(x-view.panX)*view.zoom/old));view.panY=Math.max(-10000,Math.min(10000,y-(y-view.panY)*view.zoom/old));transform();};
         button(tools,'−',()=>zoomBy(.9)).setAttribute('aria-label','Zoom out');
@@ -480,14 +584,15 @@
                     if (distance < 28) result.push({ n, input: port.dataset.input, distance });
                 }
                 const r = element.getBoundingClientRect();
-                if (inputs.length && event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom)
-                    result.push({ n, input: inputs[0].dataset.input, distance: 28 });
+                const unique = new Set(inputs.map(port => port.dataset.input).filter(input => input !== newArtworkInput));
+                if (unique.size === 1 && event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom)
+                    result.push({ n, input: [...unique][0], distance: 28 });
             }
             return result.sort((a, b) => a.distance - b.distance);
         }
         function wireMenu(event,source,original){const type=ports(source.node,true)[source.port],r=stage.getBoundingClientRect(),actions=[];if(original)actions.push(['Disconnect',()=>{g.wires=g.wires.filter(w=>w!==original);changed();render();}]);for(const template of blockTemplates()){const n=newNode(template.kind,type,Math.max(0,(event.clientX-r.x)/view.zoom),Math.max(0,(event.clientY-r.y)/view.zoom)),input=Object.keys(ports(n,false)).find(p=>ports(n,false)[p]===type);if(!input)continue;const destination=original&&g.nodes.find(n=>n.id===original.to),out=destination&&Object.keys(ports(n,true)).find(p=>ports(n,true)[p]===ports(destination,false)[original.input]);actions.push([(original?'Insert ':'Add ')+names[n.kind]+(original&&!out?' · disconnect downstream':''),()=>{if(g.nodes.length>=128)return;const oldWires=[...g.wires];g.nodes.push(n);g.wires=g.wires.filter(w=>w!==original);if(!connect(source.node.id,source.port,n.id,input)){g.nodes=g.nodes.filter(x=>x!==n);g.wires=oldWires;return;}if(out)connect(n.id,out,original.to,original.input);changed();render();}]);}menuAt(event,actions);}
         function wireAction(event,w,menuOnly=false){if(!current(epoch)||!visible())return;event.stopPropagation?.();const a=g.nodes.find(n=>n.id===w.from),b=g.nodes.find(n=>n.id===w.to);if(!a||!b)return;if((trace.length||defaultFor(a))&&!menuOnly)window.RemovalCanvas.inspectSignal(parent,label(a)+' → '+label(b),{previewOnly:true,evaluatedAt:previewReport?.evaluatedAt,from:label(a),output:w.output,to:label(b),input:w.input,default:defaultFor(a)||undefined,value:trace.find(t=>t.nodeId===a.id)?.outputs[w.output]??{unavailableReason:'No output'}},()=>edits.transaction(()=>eject(g,w)));else wireMenu(event,{node:a,port:w.output},w);}
-        viewport.onwheel=event=>{if(event.target.closest('input,select,textarea,.dq-user-choices'))return;event.preventDefault();const r=viewport.getBoundingClientRect();zoomBy(Math.exp(-Math.max(-120,Math.min(120,event.deltaY*(event.deltaMode===1?12:1)))*.0015),event.clientX-r.left,event.clientY-r.top);};
+        viewport.onwheel=event=>{if(!event.ctrlKey||event.target.closest('input,select,textarea,.dq-user-choices'))return;event.preventDefault();const r=viewport.getBoundingClientRect();zoomBy(Math.exp(-Math.max(-120,Math.min(120,event.deltaY*(event.deltaMode===1?12:1)))*.0015),event.clientX-r.left,event.clientY-r.top);};
         viewport.onpointermove=event=>{if(!wiring)return;wiring.moved ||= Math.hypot(event.clientX-wiring.x,event.clientY-wiring.y)>4;const hit=wiring.target?outputCandidate(event,wiring):candidates(event)[0];for(const [id,element]of nodeElements){element.dataset.wireHover=String(id===hit?.n.id);if(['And','Or'].includes(g.nodes.find(n=>n.id===id).kind))element.style.minHeight=id===hit?.n.id?(100+g.wires.filter(w=>w.to===id).length*30)+'px':'';}svg.querySelector('[data-drag-preview]')?.remove();const path=document.createElementNS(svg.namespaceURI,'path'),r=stage.getBoundingClientRect(),x=(wiring.x-r.x)/view.zoom,y=(wiring.y-r.y)/view.zoom,tx=(event.clientX-r.x)/view.zoom,ty=(event.clientY-r.y)/view.zoom,bend=wiring.target?-60:60;path.dataset.dragPreview='true';path.setAttribute('d',`M${x} ${y} C${x+bend} ${y},${tx-bend} ${ty},${tx} ${ty}`);path.style.stroke=typeColor(wiring.type);svg.append(path);};
         viewport.onpointerup=event=>{
             if(!wiring)return;
@@ -534,6 +639,7 @@
         }
         for (const n of g.nodes) { const card = make('section', undefined, 'dq-workflow-node'), header = make('header'); card.dataset.selected = String(selectedNode === n.id);card.tabIndex=0;card.onfocus=()=>selectedNode=n.id;card.oncontextmenu=e=>menuAt(e,[['Edit block',()=>{selectedNode=n.id;render();}],['Delete block',()=>removeBlock(g,n)]]);card.style.setProperty('--dq-data-color',typeColor(Object.values(ports(n,true))[0]));blockTitle(header,n);card.append(header); const p = positions.get(n.id); card.style.left = p.x + 'px'; card.style.top = p.y + 'px';
             const help=defaultFor(n);if(help){card.title=help;card.setAttribute('aria-description',help);}
+            if (n.kind === 'Fact') window.RemovalCanvas.markProvider(card, metadataProvider(n.field));
             if (window.RemovalCanvas.logicName(n)) card.classList.add('dq-workflow-gate');
             sockets(card,g,n,startWire);
             if (n.kind === 'Boolean') {
@@ -546,7 +652,22 @@
                 const options=make('div',undefined,'dq-node-options');
                 renderInspector(options,g,n);
                 card.append(make('p',blockSummary(n),'dq-block-summary'),options);
+                const problem = actionIssue(n);
+                if (problem) {
+                    const note = make('p', problem, 'dq-block-error');
+                    note.id = 'dq-block-error-' + n.id;
+                    card.dataset.blockError = 'true'; card.setAttribute('aria-describedby', note.id);
+                    card.append(note);
+                }
             }
+            card.addEventListener('click', event => {
+                if (!sourcePort || event.target.closest('input,select,textarea,a,[contenteditable=true]') ||
+                    event.target.closest('button:not(.dq-editable-title)')) return;
+                const valid = Object.keys(ports(n, false)).filter(port => accepts(sourcePort.node, sourcePort.port, n, port));
+                if (valid.length !== 1) return;
+                event.stopImmediatePropagation();
+                edits.transaction(() => connect(sourcePort.node.id, sourcePort.port, n.id, valid[0]));
+            }, true);
             selectCard(card,n,draw);
             window.RemovalCanvas.blockDrag(card,{
                 select(){if(!boxed.has(n.id)){boxed.clear();paintBox();}card.focus({preventScroll:true});},
@@ -565,7 +686,11 @@
     function blockSummary(n){
         if (n.field === approvalFact) return graph().wires.some(w => w.from === n.id) ? 'Approval required' : 'Approval not required · unwired';
         if (n.actionKind === 'UpdateArtwork') return (catalog.artworkPresets || []).find(preset => preset.id === n.presetId)?.name || 'Choose an artwork preset';
-        return n.kind==='Fact'?(catalog.facts.find(f=>f.id===n.field)?.label||n.field||'Choose metadata'):n.kind==='Condition'?(n.operator||'equals')+' · '+(n.compareWithInput?'wired reference':n.text??n.number??n.date??String(!!n.value)):n.kind==='Literal'?String(n.text??n.number??n.date??!!n.value):n.kind==='Delay'?(n.delaySeconds||0)+' seconds':n.kind==='Remove'?'Remove media':n.kind==='Action'?actionNames[n.actionKind]:names[n.kind];
+        return n.kind==='Fact'?(catalog.facts.find(f=>f.id===n.field)?.label||n.field||'Choose metadata'):n.kind==='Condition'?(n.operator||'equals')+' · '+(n.compareWithInput?'wired reference':n.text??n.number??n.date??String(!!n.value)):n.kind==='Literal'?String(n.text??n.number??n.date??!!n.value):n.kind==='Delay'?durationLabel(n.delaySeconds):n.kind==='Remove'?'Remove media':n.kind==='Action'?actionNames[n.actionKind]:names[n.kind];
+    }
+    function metadataProvider(field) {
+        const prefix = field?.split('.')[0];
+        return Object.hasOwn(window.RemovalCanvas.providerNames, prefix) ? prefix : 'jellyfin';
     }
     function selectCard(card, n, redraw = () => {}) {
         card.dataset.nodeId = n.id;
@@ -648,7 +773,23 @@
             if (!n.compareWithInput && n.operator !== 'is-unknown') { if (['Boolean', 'UserBooleans'].includes(n.inputType)) check(parent, 'Expected true', n.value, v => n.value = v); else if (n.inputType === 'Text') field(parent, 'Expected text', n.text, v => n.text = v); else if (['Date', 'UserDates'].includes(n.inputType) && !['older-days', 'newer-days'].includes(n.operator)) field(parent, 'Expected date (ISO 8601)', n.date, v => n.date = v || null); else if (n.inputType !== 'Users') field(parent, 'Number / age in days', n.number || 0, v => n.number = v, 'number'); }
         }
         if (n.kind === 'Decoder') { select(parent, 'Mode', ['Pulse', 'Step'], n.mode || 'Pulse', v => { n.mode = v; changed(); }); const count=field(parent, 'Exact notification count', n.number || 0, v => n.number = v, 'number', 'Pulse latches once; Step is true each time this exact count is observed.');count.min='0';count.max='2147483647';count.step='1'; }
-        if (n.kind === 'Delay') {const delay=field(parent, 'Delay (seconds)', n.delaySeconds || 0, v => n.delaySeconds = v, 'number', 'Starts when any input is true; resets only when all inputs are false.');delay.min='0';delay.max='31536000';delay.step='1';}
+        if (n.kind === 'Delay') {
+            const duration = make('fieldset', undefined, 'dq-duration-fields'), inputs = [];
+            duration.append(make('legend', 'Duration'));
+            for (const [name, value, scale] of durationParts(n.delaySeconds)) {
+                const input = field(duration, name, value, () => {
+                    for (const [part] of inputs) part.setCustomValidity('');
+                    if (inputs.some(([part]) => !part.validity.valid)) return;
+                    const seconds = inputs.reduce((sum, [part, unit]) => sum + part.valueAsNumber * unit, 0);
+                    if (seconds > 31536000) { input.setCustomValidity('The maximum delay is 365 days.'); return; }
+                    n.delaySeconds = seconds;
+                }, 'number');
+                input.min = '0'; input.max = String(({ Days: 365, Hours: 23, Minutes: 59, Seconds: 59 })[name]);
+                input.step = '1'; input.required = true; inputs.push([input, scale]);
+            }
+            parent.append(duration, make('small', 'Starts when the input is true. Resets when it becomes false.'));
+        }
+        if (n.kind === 'Wait') parent.append(make('small', 'Holds this branch without removing or cancelling anything. For a timed action, use Delay before the action.'));
         if (n.kind === 'Consent' || n.kind === 'Notification') field(parent, 'Notification text', n.text, v => n.text = v);
         if (n.kind === 'Notification') { select(parent, 'Notification kind', ['Consent', 'Information'], n.noticeKind || 'Consent', v => { n.noticeKind = v; changed(); render(); }); if ((n.noticeKind || 'Consent') === 'Consent') select(parent, 'Shared consent block', [{ label: 'Select consent block', value: '' }, ...g.nodes.filter(x => x.kind === 'Consent').map(x => ({ label: x.name || x.id, value: x.id }))], n.consentBlockId || '', v => { n.consentBlockId = v || null; changed(); }); }
         if (n.kind === 'Consent') parent.append(make('p', 'Requested means everyone was asked, not everyone allowed. All notices for this block and recipient share Allow / Keep answers.', 'dq-muted'));
@@ -720,6 +861,7 @@
         });
         const priority = field(grid, 'Priority', entry.priority, v => { entry.priority = v; paintOverview(); }, 'number');
         priority.min = -1000000; priority.max = 1000000; priority.step = 1; priority.required = true;
+        priority.dataset.priority = 'entry';
         grid.append(matchOptions); renderMatchOptions();
         select(grid, 'Handler', config.handlers.map(h => ({ label: h.name, value: h.id })), entry.handlerId, v => { entry.handlerId = v; changed(); paintOverview(); });
         select(grid, 'Request permission', [{ label: 'Denied', value: '0' }, { label: 'Own requests', value: '1' }, { label: 'Any accessible media', value: '2' }], String(({ Denied: 0, OwnRequests: 1, AnyAccessibleItem: 2 })[entry.authority] ?? entry.authority ?? 1), v => { entry.authority = Number(v); changed(); paintOverview(); });
@@ -898,15 +1040,44 @@ ${catalog.comparisons.map(c=>`- ${c.type}: ${c.operators.join(', ')}`).join('\n'
             ['presentation', 'Artwork and collection actions', presentationActions]
         ]);
     }
-    function load() { return run(async stamp => { const result = await request('GET', '', undefined, stamp); edits.clear();layoutInitialized.clear();canvasViews.clear();extraInputs.clear();catalog = result; config = result.configuration; selected = config.handlers.find(h => h.id === (requestedHandler || selected))?.id || config.handlers[0]?.id || ''; requestedHandler = undefined; selectedNode = ''; dirty = false; trace = []; previewYaml = ''; sourcePort = null; status.textContent = ''; render();savedSnapshot=snapshot();edits.reset();publishHandlers(); }); }
+    function load() {
+        return run(async stamp => {
+            catalog = await request('GET', '', undefined, stamp);
+            const saved = catalog.configuration;
+            retainedDraft ??= ui()?.editorDraft?.('handlers', token);
+            edits.clear(); layoutInitialized.clear(); canvasViews.clear(); extraInputs.clear();
+            config = retainedDraft?.config || saved;
+            savedSnapshot = retainedDraft?.baseline || snapshot();
+            selected = config.handlers.find(h => h.id === (requestedHandler || retainedDraft?.selected || selected))?.id || config.handlers[0]?.id || '';
+            requestedHandler = undefined; selectedNode = ''; trace = []; previewYaml = ''; sourcePort = null;
+            dirty = !!retainedDraft; newerConfiguration = null; keepDraft(null);
+            status.textContent = dirty ? 'Unsaved draft restored.' : '';
+            applySavedConfiguration(saved);
+            render(); edits.reset();
+            page.dispatchEvent(new CustomEvent('dq-handlers-saved', { detail: { handlers: saved.handlers, entryPoints: saved.entryPoints } }));
+        });
+    }
+    function keepDraft(value) {
+        retainedDraft = value;
+        ui()?.editorDraft?.('handlers', token, value);
+    }
     function hide() {
+        if (!active) return;
+        if (token !== ApiClient.accessToken()) keepDraft(null);
+        else if (config) keepDraft(dirty ? { config, baseline: savedSnapshot, selected } : null);
         active = false; epoch++;live.clear();redrawSignals=()=>{};reportView=undefined;canvasNotice=()=>{};boxed.clear();extraInputs.clear();previewTarget='';edits.clear();layoutInitialized.clear();canvasViews.clear();savedSnapshot='';config = catalog = null; dirty = false; trace = []; previewYaml = ''; sourcePort = null;
+        newerConfiguration = null;
         overview?.dispose(); overview = null;
         body.replaceChildren(); controls.disabled = true;
     }
-    function show() { if (active) return; active = true; token = ApiClient.accessToken(); epoch++; controls.disabled = false; render(); if (visible()) load(); }
-    for (const name of ['pagehide', 'viewhide', 'viewdestroy']) page.addEventListener(name, hide); for (const name of ['pageshow', 'viewshow']) page.addEventListener(name, show); window.addEventListener('pagehide', hide); window.addEventListener('hashchange', hide);
-    window.addEventListener('beforeunload', event => { if (dirty && active) { event.preventDefault(); event.returnValue = ''; } });
+    function show() { if (active) return; active = true; if (token !== ApiClient.accessToken()) retainedDraft = null; token = ApiClient.accessToken(); epoch++; controls.disabled = false; render(); if (visible()) load(); }
+    page.addEventListener('viewhide', hide);
+    const lifecycle = new AbortController();
+    page.addEventListener('viewdestroy', () => { hide(); lifecycle.abort(); retainedDraft = null; });
+    page.addEventListener('viewshow', show);
+    window.addEventListener('pagehide', hide, { signal: lifecycle.signal });
+    window.addEventListener('storage', () => { if (token !== ApiClient.accessToken()) { hide(); keepDraft(null); } }, { signal: lifecycle.signal });
+    window.addEventListener('beforeunload', event => { if (dirty && active) { event.preventDefault(); event.returnValue = ''; } }, { signal: lifecycle.signal });
     page.addEventListener('dq-section', event => {
         const host = event.detail.section === 'manual' ? manualHost : event.detail.section === 'handlers' ? handlersHost : null;
         if (!host) { live.clear(); return; }

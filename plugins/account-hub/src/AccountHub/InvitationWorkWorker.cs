@@ -76,8 +76,9 @@ public sealed class InvitationWorkWorker(HubStore store, ProfileInvitationServic
                 catch (HubException) { template = "Saved access template"; }
             }
             var created = DateTimeOffset.FromUnixTimeMilliseconds(invite.CreatedAt);
-            var expires = DateTimeOffset.FromUnixTimeMilliseconds(invite.ExpiresAt);
-            var details = $"Created by: {creator}\nCreated: {created:u}\nExpires: {expires:u}\nMaximum uses: {invite.MaxUses}\nPermission template: {template}";
+            var expiry = invite.UnstartedLifetimeMinutes is { } lifetime
+                ? $"{lifetime} min after opening the link" : $"{DateTimeOffset.FromUnixTimeMilliseconds(invite.ExpiresAt):u}";
+            var details = $"Requested by: {creator}\nSignups: {invite.MaxUses}\nExpires: {expiry}\nAccess template: {template}";
             var entry = new NotificationEvent(1, id, "account-hub", InvitationNotificationCommands.NotificationType, "info",
                 "Invitation request", "Awaiting approval", [], true, created,
                 Link: $"web/index.html#/configurationpage?name=AccountHub&invite={id:D}",

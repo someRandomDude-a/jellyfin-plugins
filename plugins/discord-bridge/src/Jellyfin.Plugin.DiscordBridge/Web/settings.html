@@ -5,7 +5,7 @@
     <form class="bridgeSettings">
       <fieldset class="bridgeSection"><legend>Connection</legend><div class="bridgeFieldGrid">
          <div class="inputContainer" data-help="In Discord, enable Developer Mode, then right-click the server or channel and select Copy ID."><label class="inputLabel" for="bridgeGuild">Discord server ID</label><input is="emby-input" id="bridgeGuild" class="bridgeGuild" inputmode="numeric" required/></div>
-        <div class="inputContainer" data-help="Turn on Developer Mode in Discord and choose Copy Channel ID. Separate IDs with commas. The bot can post only in these channels."><label class="inputLabel" for="bridgeChannels">Approved channel IDs</label><input is="emby-input" id="bridgeChannels" class="bridgeChannels"/></div>
+         <div class="inputContainer" data-help="Turn on Developer Mode in Discord and choose Copy Channel ID. Separate IDs with commas. The bot can post only in these channels."><label class="inputLabel" for="bridgeChannels">Approved channel IDs</label><input is="emby-input" id="bridgeChannels" class="bridgeChannels" maxlength="1200"/></div>
          <div class="inputContainer bridgeWide" data-help="Create or reset the token on the Bot page in Discord's Developer Portal. Leave this field blank to keep the saved token."><label class="inputLabel" for="bridgeToken">Bot token</label><input is="emby-input" id="bridgeToken" class="bridgeToken" type="password" autocomplete="new-password"/></div>
       </div><div class="checkboxContainer bridgeTokenActions" hidden><label><input type="checkbox" is="emby-checkbox" class="bridgeClear"/><span>Remove saved bot token</span></label></div>
       <input id="bridgeProof" class="bridgeProof" type="hidden" value=""/>
@@ -15,7 +15,8 @@
         <div class="checkboxContainer"><label><input type="checkbox" is="emby-checkbox" class="bridgeEnabled"/><span>Enable bot</span></label></div>
         <p class="bridgeBotState" role="status"></p>
         <div class="bridgeActions"><button type="button" is="emby-button" class="emby-button button-flat bridgeTestConnection"><span class="emby-button-foreground">Test connection</span></button><p data-help-for=".bridgeTestConnection">Checks saved bot settings without sending messages.</p></div>
-        <p class="bridgeConnectionResult" role="status"></p>
+         <p class="bridgeConnectionResult" role="status"></p>
+         <p class="bridgeDeliveryLink" hidden><a href="#/configurationpage?name=Notifications">Manage Discord routes and signed webhooks in Notifications</a></p>
         <div class="checkboxContainer" data-help="Let people link or unlink their accounts, check the link, request recovery and create signup invitations if allowed. Requires Account Hub. Discord roles don't grant Jellyfin access."><label><input type="checkbox" is="emby-checkbox" class="bridgeSelfService" disabled/><span>Enable account commands</span></label><p class="fieldDescription bridgeIdentityReason">Checking Account Hub…</p></div>
         <div class="checkboxContainer" data-help="Let people send watch-party invitations from Discord. Requires Account Hub and Private SyncPlay. Jellyfin still checks access to the video."><label><input type="checkbox" is="emby-checkbox" class="bridgeWatchParty" disabled/><span>Enable watch-party commands</span></label><p class="fieldDescription bridgePartyReason">Checking Private SyncPlay…</p></div>
       </fieldset>
@@ -27,9 +28,11 @@
         <div class="bridgePermissionRows"></div>
         <div class="bridgeActions"><button is="emby-button" class="emby-button raised bridgePermissionReset" type="button"><span class="emby-button-foreground">Use inherited permissions</span></button><button is="emby-button" class="emby-button raised bridgePermissionDiscard" type="button"><span class="emby-button-foreground">Discard permission edits</span></button></div>
        </fieldset></details>
-       <details class="suiteCard"><summary>Invitation settings</summary>
-        <div class="inputContainer" data-help="Public HTTPS address for watch-party links. Include any path after the hostname, such as /jellyfin. Leave blank to use Account Hub's address."><label class="inputLabel" for="bridgePublicUrl">Public watch-party URL</label><input is="emby-input" id="bridgePublicUrl" class="bridgeUrl" type="url" placeholder="Use Account Hub address"/></div>
-       <fieldset class="bridgeSection" data-bridge-feature="identity"><legend>Signup invitations · /invite</legend><p data-help-for="#bridgeInviteDefaultUses">Use these values when the command leaves them blank. Account Hub may enforce lower limits.</p><div class="bridgeFieldGrid">
+        <details class="suiteCard"><summary>Invitation settings</summary>
+         <div class="inputContainer" data-help="Public HTTPS address for watch-party links. Include any path after the hostname, such as /jellyfin. Leave blank to use Account Hub's address."><label class="inputLabel" for="bridgePublicUrl">Public watch-party URL</label><input is="emby-input" id="bridgePublicUrl" class="bridgeUrl" type="url" placeholder="Use Account Hub address"/></div>
+        <fieldset class="bridgeSection" data-bridge-feature="identity"><legend>Signup invitations · /invite</legend>
+        <p><a href="#/configurationpage?name=AccountHub&amp;section=invitation-settings">Edit invitation profiles and access templates in Account Hub</a></p>
+        <p data-help-for="#bridgeInviteDefaultUses">Use these values when the command leaves them blank. Account Hub may enforce lower limits.</p><div class="bridgeFieldGrid">
       <div class="inputContainer"><label class="inputLabel" for="bridgeInviteDefaultUses">Default uses</label><input is="emby-input" id="bridgeInviteDefaultUses" class="bridgeInviteDefaultUses" type="number" min="1" max="100" required/></div>
       <div class="inputContainer"><label class="inputLabel" for="bridgeInviteMaxUses">Maximum uses</label><input is="emby-input" id="bridgeInviteMaxUses" class="bridgeInviteMaxUses" type="number" min="1" max="100" required/></div>
       <div class="inputContainer"><label class="inputLabel" for="bridgeInviteDefaultExpiry">Default expiry (minutes)</label><input is="emby-input" id="bridgeInviteDefaultExpiry" class="bridgeInviteDefaultExpiry" type="number" min="15" max="43200" required/></div>
@@ -40,15 +43,15 @@
        <div class="inputContainer"><label class="inputLabel" for="bridgePartyExpiry">Party expiry (minutes)</label><input is="emby-input" id="bridgePartyExpiry" class="bridgePartyExpiry" type="number" min="1" max="1440" required/></div></div></fieldset></details>
        <details class="suiteCard"><summary>Library announcements</summary><fieldset class="bridgeSection" aria-label="Library announcements">
        <p class="bridgeLibraryStatus fieldDescription" role="status"></p>
-      <div class="checkboxContainer"><label><input type="checkbox" is="emby-checkbox" class="bridgeLibraryEnabled"/><span>Announce future library additions on Discord</span></label></div>
+       <div class="checkboxContainer"><label><input type="checkbox" is="emby-checkbox" class="bridgeLibraryEnabled"/><span>Announce new library additions</span></label></div>
       <div class="checkboxContainer"><label><input type="checkbox" is="emby-checkbox" class="bridgeLibraryEpisodes"/><span>New episodes</span></label></div>
       <div class="checkboxContainer"><label><input type="checkbox" is="emby-checkbox" class="bridgeLibraryMovies"/><span>New movies</span></label></div>
         <div class="selectContainer" data-help="Choose the libraries whose new movies or episodes may be posted."><label class="selectLabel" for="bridgeLibraryFolders">Libraries to announce</label><select is="emby-select" id="bridgeLibraryFolders" class="bridgeLibraryFolders" multiple size="5"></select></div>
-        <div class="inputContainer" data-help="Enter IDs from Approved channels, separated by commas."><label class="inputLabel" for="bridgeLibraryChannels">Announcement channels</label><input is="emby-input" id="bridgeLibraryChannels" class="bridgeLibraryChannels"/></div>
+         <fieldset class="bridgeChannelSelection"><legend>Announcement channels</legend><div class="bridgeLibraryChannels"></div><p class="bridgeLibraryChannelStatus" role="status"></p></fieldset>
        <div class="checkboxContainer"><label><input type="checkbox" is="emby-checkbox" class="bridgeLibraryDisclosure"/><span>Share titles and episode details with all channel members</span></label></div>
         <div class="checkboxContainer" data-help="Uploads the movie poster or episode image to Discord. Give the bot Attach Files permission. If Jellyfin has no usable artwork, the announcement still posts."><label><input type="checkbox" is="emby-checkbox" class="bridgeLibraryArtwork"/><span>Share artwork with all channel members</span></label></div>
         <details class="suiteCard bridgeEmbedEditor">
-          <summary>Announcement embed</summary>
+          <summary>Customize announcement embed</summary>
           <div class="textareaContainer">
             <label class="textareaLabel" for="bridgeEmbed">Embed JSON</label>
             <textarea is="emby-textarea" id="bridgeEmbed" class="bridgeEmbed" data-json rows="10" maxlength="8192" spellcheck="false" placeholder="Leave blank to use the default embed."></textarea>
@@ -90,15 +93,24 @@
     </section>
    </div></div>
    <style>
-     /* Layout only: installed Jellyfin controls and theme supply presentation. */
-     .discordBridgePage .bridgeSection { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
+      /* Installed Jellyfin controls and theme supply presentation. */
+      .discordBridgePage .bridgeSection { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
+      .discordBridgePage .bridgeSection a {
+        color: inherit;
+        color: color-mix(in srgb, var(--jf-palette-primary-main, currentColor), currentColor 70%);
+        text-decoration: underline;
+      }
      .discordBridgePage .bridgeSection + .bridgeSection { margin-block-start: 2rem; }
      .discordBridgePage .bridgeSection legend { font-size: 1.2em; font-weight: 600; margin-block-end: .5rem; }
      .discordBridgePage .bridgeFieldGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 1.5rem; }
      .discordBridgePage .bridgeWide { grid-column: 1 / -1; }
      .discordBridgePage .bridgeFieldGrid > * { min-width: 0; }
      .discordBridgePage input:not([type=checkbox]), .discordBridgePage select { width: 100%; box-sizing: border-box; }
-     .discordBridgePage select[multiple] { min-height: 8rem; padding: .65em; }
+      .discordBridgePage select[multiple] { min-height: 8rem; padding: .65em; }
+      .discordBridgePage .bridgeChannelSelection { min-inline-size: 0; margin-block: .75rem; }
+      .discordBridgePage .bridgeChannelSelection legend { font-size: inherit; margin-block-end: 0; }
+      .discordBridgePage .bridgeLibraryChannels { display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
+      .discordBridgePage .bridgeLibraryChannels label { display: flex; align-items: center; min-block-size: 2.75rem; gap: .5rem; }
      .discordBridgePage .bridgeActions { display: flex; flex-wrap: wrap; gap: .5rem; margin-block-start: 1.5rem; }
       .discordBridgePage .bridgeStatus { line-height: 1.6; }
       .discordBridgePage .bridgeConnectionResult { min-block-size: 1.5em; }
@@ -121,6 +133,29 @@
      save.disabled = true;
       let embedExample, embedUndo, settingsLoaded = false, previewController;
      const embedInput = get('Embed'), embedStatus = get('EmbedStatus'), preview = get('EmbedPreview'), editor = get('EmbedEditor');
+     const announcementChannels = new Set();
+     const approvedChannels = () => [...new Set(get('Channels').value.split(',').map(value => value.trim()).filter(Boolean))];
+     function showAnnouncementChannels() {
+       const container = get('LibraryChannels'), allowed = approvedChannels().slice(0, 50), selections = new Set(allowed);
+       container.replaceChildren();
+       for (const id of new Set([...allowed, ...announcementChannels])) {
+         const label = document.createElement('label'), input = document.createElement('input');
+         input.type = 'checkbox'; input.value = id; input.checked = announcementChannels.has(id);
+         label.append(input, document.createTextNode(selections.has(id) ? id : id + ' (no longer approved)'));
+         input.onchange = () => {
+           if (input.checked) announcementChannels.add(id);
+           else announcementChannels.delete(id);
+           if (!selections.has(id)) {
+             showAnnouncementChannels();
+             (container.querySelector('input') || get('Channels')).focus();
+           }
+           else get('LibraryChannelStatus').textContent = '';
+         };
+         container.append(label);
+       }
+       get('LibraryChannelStatus').textContent = !container.children.length ? 'Add an approved channel in Connection.' : '';
+     }
+     get('Channels').addEventListener('change', showAnnouncementChannels);
      function clearPreview() {
        previewController?.abort();
        previewController = null;
@@ -299,7 +334,10 @@
       get('SelfService').checked = data.settings.enableSelfServiceCommands; get('WatchParty').checked = data.settings.enableWatchPartyCommands;
       for(const [field,key,fallback] of [['InviteDefaultUses','inviteDefaultUses',1],['InviteMaxUses','inviteMaxUses',10],['InviteDefaultExpiry','inviteDefaultExpiryMinutes',60],['InviteMaxExpiry','inviteMaxExpiryMinutes',1440],['PartyUses','watchPartyUses',1],['PartyExpiry','watchPartyExpiryMinutes',30]])get(field).value=data.settings[key]??fallback;
       get('PartyGuests').checked=!!data.settings.watchPartyGuests;
-       get('LibraryEnabled').checked = !!data.settings.libraryAnnouncementsEnabled; get('LibraryEpisodes').checked = data.settings.libraryEpisodes !== false; get('LibraryMovies').checked = data.settings.libraryMovies !== false; get('LibraryDisclosure').checked = !!data.settings.libraryDisclosureAcknowledged; get('LibraryChannels').value = (data.settings.libraryChannelIds || []).join(', ');
+        get('LibraryEnabled').checked = !!data.settings.libraryAnnouncementsEnabled; get('LibraryEpisodes').checked = data.settings.libraryEpisodes !== false; get('LibraryMovies').checked = data.settings.libraryMovies !== false; get('LibraryDisclosure').checked = !!data.settings.libraryDisclosureAcknowledged;
+        announcementChannels.clear();
+        for (const id of data.settings.libraryChannelIds || []) announcementChannels.add(id);
+        showAnnouncementChannels();
         get('LibraryArtwork').checked = !!data.settings.libraryArtworkEnabled;
         embedInput.value = data.settings.libraryEmbedTemplateV1 || '';
         embedExample = data.libraryEmbedExample;
@@ -320,7 +358,8 @@
        const table=document.createElement('table'),head=document.createElement('thead'),header=document.createElement('tr'),body=document.createElement('tbody');for(const text of ['Integration','Status','Details']){const cell=document.createElement('th');cell.scope='col';cell.textContent=text;header.append(cell);}head.append(header);table.append(head,body);health.classList.add('suiteTableWrap');health.append(table);
        const descriptions={transport:'Bot delivery.',notifications:'Library and plugin events. DMs require linked accounts.',identity:'Account linking and recovery.',watchparty:'Native watch-party invitations.'};
        for (const feature of data.features) { const row=document.createElement('tr');for(const content of [feature.name,window.SuiteAdminUI?.badge?.(feature.available?'Available':'Unavailable',feature.available?'success':'warning')||(feature.available?'Available':'Unavailable'),feature.available?descriptions[feature.id]||feature.reason:feature.reason]){const cell=document.createElement('td');cell.append(content instanceof Node?content:document.createTextNode(content||''));row.append(cell);}body.append(row);
-          for(const section of root.querySelectorAll('[data-bridge-feature="'+feature.id+'"]'))section.hidden=!feature.available;
+           for(const section of root.querySelectorAll('[data-bridge-feature="'+feature.id+'"]'))section.hidden=!feature.available;
+           if (feature.id === 'notifications') get('DeliveryLink').hidden = !feature.available;
            if (feature.id === 'identity' || feature.id === 'watchparty') { const input = get(feature.id === 'identity' ? 'SelfService' : 'WatchParty'), reason = get(feature.id === 'identity' ? 'IdentityReason' : 'PartyReason'); input.disabled = !feature.available; reason.textContent=feature.available?'':feature.fix||feature.reason; reason.hidden=feature.available; input.setAttribute('aria-describedby',reason.id ||= 'bridge-'+feature.id+'-availability'); }
       }
         const hints={disabled:'Bot is off.',starting:'Bot is starting…',connecting:'Connecting to Discord…',connected:'Connected to Discord.',token_required:'Enter a bot token and save.',command_registration_failed:'Slash commands are unavailable. Check the bot’s Discord permissions.',unavailable:'Could not connect. Check the saved bot settings.'};
@@ -336,12 +375,21 @@
         for(let section=event.target.closest('details');section;section=section.parentElement.closest('details'))section.open=true;
      },true);
       form.onsubmit = async event => {
-         event.preventDefault();
-         if (!settingsLoaded || save.disabled || !sameSession()) return;
-         const epoch = loadEpoch; save.disabled = true;get('Confirm').value='CONFIRM ACCOUNT HUB CHANGE';
+          event.preventDefault();
+          if (!settingsLoaded || save.disabled || !sameSession()) return;
+          const allowedChannelIds = approvedChannels();
+          if ([...announcementChannels].some(id => !allowedChannelIds.includes(id)) ||
+              get('LibraryEnabled').checked && !announcementChannels.size) {
+            get('LibraryChannels').closest('details').open = true;
+            get('LibraryChannelStatus').textContent = announcementChannels.size
+              ? 'Deselect channels that are no longer approved before saving.' : 'Select an approved channel for announcements.';
+            (get('LibraryChannels').querySelector('input') || get('Channels')).focus();
+            return;
+          }
+          const epoch = loadEpoch; save.disabled = true;get('Confirm').value='CONFIRM ACCOUNT HUB CHANGE';
         try { const limits={};for(const [field,key]of [['InviteDefaultUses','inviteDefaultUses'],['InviteMaxUses','inviteMaxUses'],['InviteDefaultExpiry','inviteDefaultExpiryMinutes'],['InviteMaxExpiry','inviteMaxExpiryMinutes'],['PartyUses','watchPartyUses'],['PartyExpiry','watchPartyExpiryMinutes']])limits[key]=Number(get(field).value);
          const token = get('Token').value || null, clearToken = get('Clear').checked;
-         const data = await request('PUT', { revision, settings: { enabled: get('Enabled').checked, enableSelfServiceCommands: get('SelfService').checked, enableWatchPartyCommands: get('WatchParty').checked, ...limits, watchPartyGuests:get('PartyGuests').checked, permissions, publicServerUrl: get('Url').value, guildId: get('Guild').value, allowedChannelIds: get('Channels').value.split(',').map(v => v.trim()).filter(Boolean), libraryAnnouncementsEnabled: get('LibraryEnabled').checked, libraryEpisodes: get('LibraryEpisodes').checked, libraryMovies: get('LibraryMovies').checked, libraryChannelIds: get('LibraryChannels').value.split(',').map(v => v.trim()).filter(Boolean), libraryIds: [...get('LibraryFolders').selectedOptions].map(option => option.value), libraryDisclosureAcknowledged: get('LibraryDisclosure').checked, libraryArtworkEnabled: get('LibraryArtwork').checked, libraryEmbedTemplateV1: embedInput.value.trim() ? embedInput.value : null }, token, clearToken, stepUp: { code: get('Proof').value }, confirmation: get('Confirm').value });
+          const data = await request('PUT', { revision, settings: { enabled: get('Enabled').checked, enableSelfServiceCommands: get('SelfService').checked, enableWatchPartyCommands: get('WatchParty').checked, ...limits, watchPartyGuests:get('PartyGuests').checked, permissions, publicServerUrl: get('Url').value, guildId: get('Guild').value, allowedChannelIds, libraryAnnouncementsEnabled: get('LibraryEnabled').checked, libraryEpisodes: get('LibraryEpisodes').checked, libraryMovies: get('LibraryMovies').checked, libraryChannelIds: [...announcementChannels], libraryIds: [...get('LibraryFolders').selectedOptions].map(option => option.value), libraryDisclosureAcknowledged: get('LibraryDisclosure').checked, libraryArtworkEnabled: get('LibraryArtwork').checked, libraryEmbedTemplateV1: embedInput.value.trim() ? embedInput.value : null }, token, clearToken, stepUp: { code: get('Proof').value }, confirmation: get('Confirm').value });
          if (epoch !== loadEpoch || !sameSession()) return;
           status.textContent = 'Settings saved.'; savedPermissions = copy(permissions); revision = data.revision;
            clearEmbedUndo(); get('BotState').textContent = get('Enabled').checked ? 'Use Test connection to check the saved settings.' : 'Bot is off.'; get('PermissionStatus').textContent = '';

@@ -6,22 +6,45 @@ import assert from 'node:assert/strict';
 const require = createRequire(new URL('../plugins/private-syncplay/package.json', import.meta.url));
 const { JSDOM } = require('jsdom');
 const source = await readFile(new URL('../plugins/account-hub/src/AccountHub/Web/invite-personal.mjs', import.meta.url), 'utf8');
+const liveSource = await readFile(new URL('../plugins/account-hub/src/AccountHub/Web/invite-live.mjs', import.meta.url), 'utf8');
 const navigation = await readFile(new URL('../plugins/account-hub/src/AccountHub/Web/invite-navigation.js', import.meta.url), 'utf8');
 const adminScript = await readFile(new URL('../plugins/account-hub/src/AccountHub/Web/invite-admin.js', import.meta.url), 'utf8');
-function mount(w) {
+function mount(w, { hidden = false } = {}) {
     w.HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', ''); };
-    w.eval(source.replace('export function', 'function'));
+    w.HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); };
+    w.TextDecoder = TextDecoder;
+    Object.defineProperty(w.document, 'hidden', {value:hidden, writable:true});
+    const fetch = w.fetch;
+    let stream, reads = 0;
+    w.fetch = (url, options) => {
+        if (!String(url).endsWith('/live')) { reads += Number(options.method === 'GET'); return fetch(url, options); }
+        const body = new ReadableStream({start(controller) {
+            stream = controller;
+            options.signal.addEventListener('abort', () => controller.close(), {once:true});
+        }});
+        return Promise.resolve({ok:true, body});
+    };
+    w.eval(liveSource.replaceAll('export function', 'function') + '\n' +
+        source.slice(source.indexOf('\n') + 1).replace('export function', 'function'));
+    return {
+        invalidate: () => stream.enqueue(new TextEncoder().encode('data: changed\n\n')),
+        reads: () => reads
+    };
 }
 const turn = () => new Promise(resolve => setImmediate(resolve));
 async function settle(predicate) { for (let i = 0; i < 200; i++) { if (predicate()) return; await turn(); } assert.fail('UI did not settle'); }
-test('ordinary user invitation creation sends bounded intent without a selectable profile and deduplicates clicks', async () => {
-    const dom = new JSDOM('<base href="https://example.test/suite/AccountHub/"><main id="personal-invitations"><p role="status"></p></main>', { runScripts: 'outside-only', url: 'https://example.test/suite/AccountHub/invitations' });
+test('ordinary user invitation creation on HTTP sends bounded intent and keeps the link if the refresh fails', async () => {
+    const dom = new JSDOM('<base href="http://example.test/suite/AccountHub/"><main id="personal-invitations"><p role="status"></p></main>', { runScripts: 'outside-only', url: 'http://example.test/suite/AccountHub/invitations' });
     const w = dom.window, calls = [], userId = webcrypto.randomUUID(), profileId = webcrypto.randomUUID();
-    w.localStorage.setItem('jellyfin_credentials', JSON.stringify({ Servers: [{ ManualAddress: 'https://example.test/suite', AccessToken: 'native-only' }] }));
-    let release;
+    w.localStorage.setItem('jellyfin_credentials', JSON.stringify({ Servers: [{ ManualAddress: 'http://example.test/suite', AccessToken: 'native-only' }] }));
+    Object.defineProperty(w.crypto, 'randomUUID', { value: undefined });
+    let release, created = false;
     w.fetch = async (url, options) => {
         calls.push({ url: String(url), options });
-        if (options.method === 'POST') await new Promise(resolve => { release = resolve; });
+        if (options.method === 'POST') {
+            await new Promise(resolve => { release = resolve; });
+            created = true;
+        } else if (created) throw new TypeError('Connection interrupted');
         const data = String(url).endsWith('/options') ? { userId, effective: { allowed: true, administrator: false }, revision: 7, profile: { id: profileId, name: 'Assigned', minUses: 1, maxUses: 2, defaultUses: 1, minExpiryMinutes: 15, maxExpiryMinutes: 60, defaultExpiryMinutes: 30 } } : options.method === 'POST' ? { result: { status: 'active' }, oneTimeLink: '/suite/AccountHub/invite#token=' + 'x'.repeat(43) } : { items: [] };
         return { ok: true, json: async () => ({ ok: true, data }) };
     };
@@ -34,10 +57,59 @@ test('ordinary user invitation creation sends bounded intent without a selectabl
         await settle(() => release);
         const writes = calls.filter(c => c.options.method === 'POST'); assert.equal(writes.length, 1);
         const body = JSON.parse(writes[0].options.body); assert.equal(body.revision, 7); assert.equal(body.uses, 1); assert.equal(body.expiresInMinutes, 30); assert(!Object.hasOwn(body, 'profileId'));
+        assert.match(body.commandId, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
         assert.equal(writes[0].options.credentials, 'omit'); assert(writes[0].options.headers.Authorization.includes('native-only'));
-        release(); await settle(() => w.document.querySelector('[data-issued]'));
+        release(); await settle(() => /Connection interrupted/.test(w.document.querySelector('dialog [role=status]').textContent));
+        assert(w.document.querySelector('[data-issued]').value.endsWith('x'.repeat(43)));
         w.dispatchEvent(new w.Event('pagehide')); assert(!w.document.querySelector('[data-issued]'));
         assert(!JSON.stringify(Object.values(w.localStorage)).includes('x'.repeat(43)));
+    } finally { dom.window.close(); }
+});
+test('My invitations reveals an approved link on first open, offers copy selection, and clears it on close', async () => {
+    const dom = new JSDOM('<base href="http://example.test/AccountHub/"><main id="personal-invitations"></main>', {
+        runScripts: 'outside-only', url: 'http://example.test/AccountHub/invitations'
+    });
+    const w = dom.window, id = webcrypto.randomUUID();
+    w.ApiClient = { serverAddress: () => 'http://example.test', accessToken: () => 'requester' };
+    const link = '/AccountHub/invite#token=' + 'x'.repeat(43);
+    let reveals = 0;
+    w.fetch = async (url, options) => {
+        let data = { items: [{ id, status: 'active', expiresAt: reveals ? Date.now() + 60000 : null, reservedUses: 0, maxUses: 1, linkReady: reveals === 0 }] };
+        if (String(url).endsWith('/options')) data = { effective: { allowed: false } };
+        if (options.method === 'POST') {
+            assert(String(url).endsWith(`/self/invites/${id}/link/view`));
+            reveals++;
+            data = { oneTimeLink: link };
+        }
+        return { ok: true, json: async () => ({ ok: true, data }) };
+    };
+    const find = label => [...w.document.querySelectorAll('dialog button')].find(button =>
+        (button.getAttribute('aria-label') || button.textContent) === label);
+    try {
+        const live = mount(w, { hidden: true });
+        await settle(() => w.document.querySelector('.hubInviteRow') && !w.document.querySelector('dialog[aria-busy]'));
+        assert.equal(reveals, 0);
+        w.document.hidden = false;
+        w.document.dispatchEvent(new w.Event('visibilitychange'));
+        await settle(() => find('Copy link'));
+        assert.equal(reveals, 1);
+        assert.equal(find('View link'), undefined);
+        let visible = w.document.querySelector('[data-issued]');
+        find('Copy link').click();
+        assert.equal(visible.selectionEnd - visible.selectionStart, visible.value.length);
+        assert(visible.value.endsWith(link));
+        await settle(() => !w.document.querySelector('dialog[aria-busy]'));
+        assert.match(w.document.querySelector('.hubInviteMeta').textContent, /Expires/);
+        const reads = live.reads();
+        live.invalidate();
+        await settle(() => live.reads() >= reads + 2 && !w.document.querySelector('dialog[aria-busy]'));
+        assert.equal(reveals, 1);
+        assert.equal(find('Refresh'), undefined);
+        visible = w.document.querySelector('[data-issued]');
+        assert(visible.value.endsWith(link));
+        find('Close').click();
+        assert.equal(w.document.querySelector('dialog'), null);
+        assert.equal(visible.value, '');
     } finally { dom.window.close(); }
 });
 test('native session switch clears issued credentials and prevents further writes', async () => {
@@ -47,8 +119,7 @@ test('native session switch clears issued credentials and prevents further write
     w.fetch = async (url, options) => { if (options.method === 'POST') writes++; return { ok: true, json: async () => ({ ok: true, data: String(url).endsWith('/options') ? { userId: webcrypto.randomUUID(), effective: { allowed: false } } : { items: [] } }) }; };
     try {
         mount(w); await settle(() => [...w.document.querySelectorAll('h3')].some(h => h.textContent === 'Your invitations'));
-        const refresh = [...w.document.querySelectorAll('button')].find(b => b.textContent === 'Refresh');
-        w.localStorage.clear(); w.dispatchEvent(new w.Event('storage')); refresh.click(); await turn();
+        w.localStorage.clear(); w.dispatchEvent(new w.Event('storage')); await turn();
         assert.equal(writes, 0);
         assert.equal(w.document.querySelector('dialog'), null);
     } finally { dom.window.close(); }
@@ -147,21 +218,20 @@ for (const reason of ['', 'Try again next week.']) test(`denial confirms once ${
     });
 });
 
-test('approval without configured proof dispatches directly and an uncertain outcome requires a fresh list', async () => {
-    await decisionFixture(async ({w, find, writes}) => {
+test('approval without configured proof reconciles a committed write after a lost response', async () => {
+    await decisionFixture(async ({w, find, writes, live}) => {
         const approve = find('Approve'); approve.click(); approve.click();
-        await settle(() => find('Approve') && /Connection interrupted/.test(w.document.querySelector('dialog [role=status]').textContent));
+        await settle(() => /Invitation approved/.test(w.document.querySelector('dialog [role=status]').textContent));
+        const reads = live.reads();
+        live.invalidate();
+        await settle(() => live.reads() >= reads + 2 && !w.document.querySelector('dialog[aria-busy]'));
+        assert.match(w.document.querySelector('dialog [role=status]').textContent, /Invitation approved/);
         assert.equal(w.document.querySelector('input[type=password]'), null);
-        find('Approve').click();
-        await settle(() => /Refresh and check/.test(w.document.querySelector('dialog [role=status]').textContent));
+        assert.equal(find('Approve'), undefined);
+        assert.equal(find('Refresh'), undefined);
         assert.equal(writes.length, 1);
         assert(writes[0].path.endsWith('/approve'));
         assert.equal(writes[0].body.stepUp, undefined);
-        find('Refresh').click();
-        await settle(() => find('Approve'));
-        find('Approve').click();
-        await settle(() => /Invitation approved/.test(w.document.querySelector('dialog [role=status]').textContent));
-        assert.equal(writes.length, 2);
     }, true);
 });
 
@@ -169,7 +239,8 @@ test('only an outside gesture dismisses the dialog, clears the denial draft and 
     await decisionFixture(async ({w, find, writes}) => {
         find('Deny').click();
         await settle(() => find('Deny invitation'));
-        const dialog = w.document.querySelector('dialog'), draft = dialog.querySelector('textarea');
+        const opener = find('Deny');
+        const dialog = w.document.querySelector('.hubInviteSmallDialog'), draft = dialog.querySelector('textarea');
         draft.value = 'Unused reason';
         dialog.getBoundingClientRect = () => ({left:10, top:10, right:100, bottom:100});
         const dispatch = (type, x, y) => dialog.dispatchEvent(new w.MouseEvent(type, {bubbles:true,clientX:x,clientY:y,button:0}));
@@ -178,7 +249,7 @@ test('only an outside gesture dismisses the dialog, clears the denial draft and 
         dispatch('pointerdown',0,0); dispatch('click',0,0);
         assert(!dialog.isConnected);
         assert.equal(draft.value,''); assert.equal(writes.length,0);
-        assert.equal(w.document.activeElement.textContent,'Open My invitations');
+        assert.equal(w.document.activeElement,opener);
     });
 });
 
@@ -194,20 +265,22 @@ async function decisionFixture(check, failFirst = false) {
         if (path.endsWith('/options')) data = {administrator:true,revision:12};
         if (path.endsWith('/verification')) data = {required:false};
         if (path.endsWith('/pending') && !decided) data = {items:[{id,status:'pending_approval',maxUses:1}]};
+        if (path.endsWith('/invites/' + id)) data = {invitation:{id,status:decided ? 'active' : 'pending_approval'}};
         if (options.method === 'POST') {
             writes.push({path,body:JSON.parse(options.body)});
+            decided = true;
             if (failFirst && writes.length === 1) throw new w.TypeError('Disconnected');
-            decided = true; data = { oneTimeLink:null };
+            data = { oneTimeLink:null };
         }
         return {ok:true,json:async()=>({ok:true,data})};
     };
     const find = name => [...w.document.querySelectorAll('dialog button')].find(b => (b.getAttribute('aria-label') ?? b.textContent) === name && !b.disabled);
     try {
-        mount(w);
+        const live = mount(w);
         await settle(() => find('Pending approvals') && !w.document.querySelector('dialog[aria-busy]'));
         find('Pending approvals').click();
         await settle(() => find('Approve'));
-        await check({w,find,writes});
+        await check({w,find,writes,live});
     } finally { w.close(); }
 }
 

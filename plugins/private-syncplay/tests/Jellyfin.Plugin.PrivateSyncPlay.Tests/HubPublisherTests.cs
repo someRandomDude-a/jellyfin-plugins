@@ -116,20 +116,36 @@ public sealed class HubPublisherTests
             using var integration = new HubIntegration(store, outbox, new(provider), () => config, policies, NullLogger<HubIntegration>.Instance, Mock.Of<ISessionManager>());
             await integration.StartAsync(CancellationToken.None);
             var party = store.Create(Guid.NewGuid(), owner, "session-not-for-hub", GroupMode.Private, 4);
-            var invite = store.Issue(party, owner, true, 2, null, config).Token;var cookie = store.RedeemGuest(invite, null, config);
+            var (invite, issued) = store.Issue(party, owner, true, 2, null, config);
+            var cookie = store.RedeemGuest(invite, null, config);
             await integration.DispatchOnce(CancellationToken.None);
-            Assert.Equal(6, payloads.Count);Assert.Equal(6, outbox.Counts()["delivered"]);
+            Assert.Equal(4, payloads.Count);Assert.Equal(4, outbox.Counts()["delivered"]);
             var all = string.Join('\n', payloads);Assert.DoesNotContain(invite, all);Assert.DoesNotContain(cookie, all);
             Assert.DoesNotContain("session-not-for-hub", all);Assert.DoesNotContain("host-secret@example.invalid", all);
             Assert.Contains("Guest 1", all);Assert.Contains("syncplay.guest.joined", all);
+            var auditTypes = new List<string>();
+            var noticeTypes = new List<string>();
             foreach (var request in payloads)
             {
                 using var document = JsonDocument.Parse(request);
-                if (document.RootElement.GetProperty("operation").GetString() != "notifications.publish") continue;
-                foreach (var field in document.RootElement.GetProperty("payload").GetProperty("metadata").EnumerateObject())
+                var payload = document.RootElement.GetProperty("payload");
+                if (document.RootElement.GetProperty("operation").GetString() == "audit.publish")
+                {
+                    auditTypes.Add(payload.GetProperty("eventType").GetString()!);
+                    continue;
+                }
+                Assert.Equal("notifications.publish", document.RootElement.GetProperty("operation").GetString());
+                noticeTypes.Add(payload.GetProperty("type").GetString()!);
+                foreach (var field in payload.GetProperty("metadata").EnumerateObject())
                     Assert.Equal(JsonValueKind.String, field.Value.ValueKind);
             }
-            store.RedeemGuest(invite, cookie, config);await integration.DispatchOnce(CancellationToken.None);Assert.Equal(6, payloads.Count);
+            Assert.Equal(new[] { "party.guest.joined" }, noticeTypes);
+            Assert.Equal(new[] { "syncplay.guest.joined", "syncplay.invite.created", "syncplay.party.created" }, auditTypes.Order());
+            store.RedeemGuest(invite, cookie, config);await integration.DispatchOnce(CancellationToken.None);Assert.Equal(4, payloads.Count);
+            store.Revoke(party, issued.Id);
+            await integration.DispatchOnce(CancellationToken.None);
+            Assert.Contains(payloads.Skip(4), request => request.Contains("\"eventType\":\"syncplay.invite.revoked\"", StringComparison.Ordinal));
+            Assert.DoesNotContain(payloads.Skip(4), request => request.Contains("\"type\":\"party.invite.revoked\"", StringComparison.Ordinal));
             await integration.StopAsync(CancellationToken.None);
         }
         finally { if (Directory.Exists(path)) Directory.Delete(path, true); }
@@ -144,6 +160,7 @@ public sealed class HubPublisherTests
             var policies = new HubPolicyService(() => config, _ => { }, () => [new(owner, "Admin", true)], store);
             using var integration = new HubIntegration(store, outbox, new(provider), () => config, policies, NullLogger<HubIntegration>.Instance, Mock.Of<ISessionManager>());
             await integration.StartAsync(CancellationToken.None);var party = store.Create(Guid.NewGuid(), owner, "host", GroupMode.Private, 3);
+            store.NotifyDomain(party, "party.started");
             await integration.DispatchOnce(CancellationToken.None);
             Assert.Same(party, store.Require(party.Id));Assert.Equal(1, outbox.Counts()["local_fallback"]);Assert.True(outbox.Counts()["pending"] >= 1);
             await integration.StopAsync(CancellationToken.None);

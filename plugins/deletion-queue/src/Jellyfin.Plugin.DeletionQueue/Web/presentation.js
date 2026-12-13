@@ -21,7 +21,13 @@
             const response = await fetch(ApiClient.getUrl('DeletionQueue/admin/presentation' + suffix), { method, cache: 'no-store', credentials: 'omit', signal: controller.signal,
                 headers: { Authorization: 'MediaBrowser Token="' + encodeURIComponent(ApiClient.accessToken()) + '"', ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
             if (!current(generation)) throw new DOMException('View closed', 'AbortError');
-            if (!response.ok) { let data = {}; try { data = await response.json(); } catch { /* Never render upstream prose. */ } const error = { responseJSON: data, status: response.status, headers: response.headers }; throw new Error(window.DeletionRequestsUI?.failure?.(error) || window.SuiteAdminUI?.failure?.(data,response,'Settings could not be loaded. Retry loading after checking your session.') || 'Settings unavailable. Use Retry loading.'); }
+            if (!response.ok) {
+                const data = await response.json().catch(() => ({}));
+                const error = { responseJSON: data, status: response.status, headers: response.headers };
+                throw Object.assign(new Error(window.DeletionRequestsUI?.failure?.(error) || 'Settings unavailable. Try again.'), {
+                    code: get(data, 'code') ?? get(data.error, 'code'), status: response.status
+                });
+            }
             const result = response.status === 204 ? null : await response.json();
             if (!current(generation)) throw new DOMException('Session changed', 'AbortError');
             return result;
@@ -63,7 +69,7 @@
         const box = node('fieldset'); box.className = 'dq-art-template'; box.dataset.artworkLayout = portrait ? 'portrait' : 'landscape'; box.append(node('legend', title)); parent.append(box);
         const studio = window.DeletionQueueOverlayEditor.mount(box, value, portrait, variables); studios.push(studio);
         const initial = JSON.stringify(studio.read());
-        return { ...studio, read: () => {
+        return { ...studio, readDraft: studio.read, read: () => {
             const design = studio.read();
             return JSON.stringify(design) === initial ? value : design;
         } };
@@ -221,8 +227,9 @@
         button(actions, 'Add variable', trigger => variableDialog(fields, trigger, 'Add user-defined variable', (dialog, dialogActions, close) => {
             const name = field(dialog, 'Variable name', 'text', '');
             name.required = true; name.maxLength = 32; name.pattern = '[A-Za-z][A-Za-z0-9_\\-]{0,31}';
+            name.placeholder = 'remaining_days';
             const type = typePicker(dialog, 'Data type', canvasType);
-            dialog.append(node('p', 'Use the name from your canvas wire, or choose a fixed type to add a preset input.'));
+            dialog.append(node('p', 'Enter a name such as remaining_days, without braces. The artwork editor adds the braces when inserting it.'));
             const error = node('p'); error.className = 'dq-page-status'; error.setAttribute('role', 'status'); dialog.append(error);
             button(dialogActions, 'Insert variable', () => {
                 if (!name.reportValidity()) return;
@@ -241,7 +248,7 @@
         const reference = node('details'); reference.className = 'dq-rule-options';
         const defaults = node('ul'); defaults.className = 'dq-art-variable-list';
         reference.append(node('summary', 'Default variables'), defaults);
-        const timingHelp = window.SuiteAdminUI?.help?.('Dates and countdowns show “pending” unless the request has a verified removal date.', 'Dates and countdowns');
+        const timingHelp = window.SuiteAdminUI?.help?.('Dates and countdowns show the earliest verified removal time, or “pending” if it is unknown. To show a specific Delay block instead, connect its Remaining seconds output to a Number variable on Update artwork. The artwork task refreshes that value while the delay is active.', 'Dates and countdowns');
         if (timingHelp) reference.querySelector('summary').append(timingHelp);
         function insert(parent, name) {
             const control = button(parent, 'Insert', () => { feedback.textContent = activeStudio().insertVariable(name); });
@@ -306,7 +313,45 @@
         showLayout(activeLayout);
         templates.addEventListener('dq-artwork-change', refreshInputs);
         refreshInputs();
-        return () => ({ portrait: portrait.read(), landscape: landscape.read(), inputs: inputs().filter(input => input.type !== canvasType) });
+        function validate() {
+            const seen = new Map();
+            for (const [key, studio] of [['portrait', portrait], ['landscape', landscape]]) {
+                const design = studio.readDraft();
+                const textLayers = design.layers.length ? design.layers.filter(layer => layer.kind === 'text') : [{ text: design.text }];
+                for (const layer of textLayers) {
+                    const { text } = layer;
+                    let message;
+                    if (/[{}]/.test(text.replace(/\{[A-Za-z][A-Za-z0-9_-]{0,31}\}/g, ''))) {
+                        message = 'Use variable names like {remaining_days}. Check for extra or unmatched braces.';
+                    } else if (text.split('\n').length > 4) {
+                        message = 'Use at most four lines of text per layer.';
+                    } else {
+                        for (const name of variableNames(text)) {
+                            if (defaultVariables.has(name)) continue;
+                            const lower = name.toLowerCase(), previous = seen.get(lower);
+                            if (previous && previous !== name) {
+                                message = `Use the same capitalization for {${previous}} and {${name}}.`;
+                                break;
+                            }
+                            seen.set(lower, name);
+                            if (seen.size > 12) {
+                                message = 'Use up to 12 different user-defined variables across both layouts.';
+                                break;
+                            }
+                        }
+                    }
+                    if (message) {
+                        showLayout(key);
+                        studio.focusText(layer.id);
+                        return message;
+                    }
+                }
+            }
+        }
+        return {
+            read: () => ({ portrait: portrait.read(), landscape: landscape.read(), inputs: inputs().filter(input => input.type !== canvasType) }),
+            validate
+        };
     }
     function presetGuide() {
         const layout = { text: '{title} · {score}', position: 'bottom', bandHeight: .16,
@@ -332,16 +377,22 @@ ${JSON.stringify({ version: 1, format: 'deletion-requests-presets', ...sample },
 \`\`\`
 `;
     }
+    let retainPresets;
     function presetEditors(form) {
+        const drafts = window.DeletionRequestsUI?.editorDraft?.('artwork', token) ?? new Map();
+        const keep = () => window.DeletionRequestsUI?.editorDraft?.('artwork', token, drafts.size ? drafts : null);
         const groups = [
-            { key: 'artworkPresets', label: 'artwork', title: 'Artwork presets', empty: 'No artwork presets yet.', drafts: new Map() }
+            { key: 'artworkPresets', label: 'artwork', title: 'Artwork presets', empty: 'No artwork presets yet.', drafts }
         ];
         const library = node('div'); library.className = 'dq-art-selection-grid';
         const panel = node('section'); panel.className = 'dq-preset-editor'; panel.hidden = true; panel.setAttribute('aria-labelledby', 'dqPresetTitle');
         form.append(library, panel);
         const saved = group => get(settings, group.key) ?? [];
         const documentFor = presets => ({ version: 1, format: 'deletion-requests-presets', ...presets });
-        const exportSet = group => [...new Map([...saved(group).map(preset => [get(preset, 'id'), preset]), ...group.drafts]).values()];
+        const exportSet = group => [...new Map([
+            ...saved(group).map(preset => [get(preset, 'id'), preset]),
+            ...[...group.drafts].map(([id, draft]) => [id, draft.preset])
+        ]).values()];
         function exchange(parent, group, preset) {
             const generation = epoch;
             const valid = () => current(generation) && visible() && !pendingAction;
@@ -369,7 +420,7 @@ ${JSON.stringify({ version: 1, format: 'deletion-requests-presets', ...sample },
                     for (const [group, presets] of incoming) for (const preset of presets) {
                         const id = newId();
                         const { Id, ...value } = preset;
-                        group.drafts.set(id, { ...value, id });
+                         group.drafts.set(id, { preset: { ...value, id }, previous: null });
                     }
                     showLibrary(group);
                     status.textContent = 'Presets imported as drafts. Open each preset to review and save.';
@@ -382,17 +433,14 @@ ${JSON.stringify({ version: 1, format: 'deletion-requests-presets', ...sample },
             const fields = ['position', 'bandHeight', 'fontSize', 'foreground', 'background', 'opacity'];
             return { text: '{title}', ...Object.fromEntries(fields.map(key => [key, get(defaults, key)])) };
         }
-        async function save(key, presets) {
-            const old = settings;
-            const payload = Object.fromEntries(['revision', 'collectionEnabled', 'collectionId', 'collectionName', 'overlaysEnabled', 'portrait', 'landscape']
-                .map(name => [name, get(old, name)]));
-            settings = await api('', 'PUT', { confirmChanges: true, settings: { ...payload, [key]: presets } });
+        function publishPresets() {
             page.dispatchEvent(new CustomEvent('dq-presentation-presets-saved', { detail: {
                 artworkPresets: (get(settings, 'artworkPresets') ?? []).map(preset => ({ id: get(preset, 'id'), name: get(preset, 'name'), inputs: get(preset, 'inputs') })),
                 collectionPresets: get(settings, 'collectionPresets') ?? []
             } }));
         }
         function showLibrary(focusGroup, focusId) {
+            retainPresets = keep;
             disposeStudios();
             panel.hidden = true; panel.replaceChildren();
             library.hidden = false; library.replaceChildren();
@@ -408,7 +456,7 @@ ${JSON.stringify({ version: 1, format: 'deletion-requests-presets', ...sample },
                 const create = button(header, `New ${group.label} preset`, () => open(group));
                 if (focusGroup === group) focus = create;
                 const items = new Map(saved(group).map(preset => [get(preset, 'id'), preset]));
-                for (const [id, draft] of group.drafts) items.set(id, draft);
+                for (const [id, draft] of group.drafts) items.set(id, draft.preset);
                 if (items.size) {
                     const list = node('ul'); list.className = 'dq-preset-list'; card.append(list);
                     for (const [id, item] of items) {
@@ -435,11 +483,13 @@ ${JSON.stringify({ version: 1, format: 'deletion-requests-presets', ...sample },
             focus?.focus({ preventScroll: true });
         }
         function open(group, id = newId()) {
-            const { key, label, drafts } = group, artwork = label === 'artwork';
-            const previous = saved(group).find(preset => get(preset, 'id') === id);
-            const preset = drafts.get(id) ?? previous ?? { id, name: '', ...(artwork ? {
+            const { label, drafts } = group;
+            const latestSaved = saved(group).find(preset => get(preset, 'id') === id) ?? null;
+            const draft = drafts.get(id);
+            let previous = draft ? draft.previous : latestSaved;
+            const preset = draft?.preset ?? previous ?? { id, name: '',
                 portrait: newTemplate('portrait'), landscape: newTemplate('landscape'), inputs: []
-            } : {}) };
+            };
             status.textContent = '';
             const heading = node('h3', `${previous || drafts.has(id) ? 'Edit' : 'New'} ${label} preset`);
             heading.id = 'dqPresetTitle'; heading.tabIndex = -1;
@@ -457,47 +507,103 @@ ${JSON.stringify({ version: 1, format: 'deletion-requests-presets', ...sample },
                 status.textContent = 'Could not open this preset. Reload the page and try again.';
                 return;
             }
-            const capture = () => ({ id, name: name.value.trim(), ...readFields() });
+            const capture = () => ({ id, name: name.value.trim(), ...readFields.read() });
             exchange(panel, group, capture);
             const initial = JSON.stringify(capture());
             const draftChanged = () => JSON.stringify(capture()) !== initial;
+            function remember() {
+                if (draftChanged() || drafts.has(id)) drafts.set(id, { preset: capture(), previous });
+            }
+            retainPresets = () => { remember(); keep(); };
             button(actions, 'Back to presets', () => {
-                if (draftChanged()) drafts.set(id, capture());
+                remember();
                 showLibrary(group, id);
             });
-            async function commit(generation, message, items, success, focusId) {
-                if (message && !await window.DeletionRequestsUI?.confirm(message)) return;
+            const conflict = node('div'); conflict.hidden = true; panel.append(conflict);
+            conflict.tabIndex = -1;
+            let unresolved = false, needsRefresh = false;
+            function reviewConflict(latest) {
+                unresolved = true;
+                conflict.hidden = false;
+                conflict.replaceChildren(node('h4', 'Saved version changed'), node('p', latest
+                    ? `Current saved preset: ${get(latest, 'name')}. Open it to review the latest design.`
+                    : 'This preset was deleted while you were editing it.'));
+                button(conflict, latest ? 'Open saved version' : 'Back to presets', () => {
+                    drafts.delete(id); showLibrary(group, id); if (latest) open(group, id);
+                });
+                button(conflict, latest ? 'Keep my draft' : 'Keep as a new preset', () => {
+                    if (!latest) {
+                        const copy = newId();
+                        drafts.delete(id); drafts.set(copy, { preset: { ...capture(), id: copy }, previous: null });
+                        showLibrary(group, copy); open(group, copy);
+                        return;
+                    }
+                    previous = latest; remember(); unresolved = false; conflict.hidden = true;
+                    feedback.textContent = 'Draft kept. Saving will replace the current preset.';
+                });
+                feedback.textContent = 'Refreshed saved presets. Your draft is still open.';
+                conflict.focus();
+            }
+            if (draft && JSON.stringify(previous) !== JSON.stringify(latestSaved)) reviewConflict(latestSaved);
+            async function refreshPreset() {
+                settings = get(await api('?includeCatalog=false'), 'settings');
+                needsRefresh = false;
+                publishPresets();
+                const latest = saved(group).find(item => get(item, 'id') === id) ?? null;
+                if (JSON.stringify(latest) !== JSON.stringify(previous)) reviewConflict(latest);
+                else feedback.textContent = 'The saved preset is unchanged. Review your draft before saving again.';
+            }
+            async function commit(generation, message, next, success, focusId) {
+                if (unresolved) { feedback.textContent = 'Review the saved changes below before saving again.'; return; }
+                if (needsRefresh) { await refreshPreset(); return; }
+                if (message && !await window.DeletionRequestsUI?.confirm(message, next
+                    ? { confirmLabel: 'Save preset' }
+                    : { confirmLabel: 'Delete preset', destructive: true })) return;
                 if (!current(generation)) return;
                 fields.inert = true;
                 feedback.textContent = 'Saving…';
                 try {
-                    await save(key, items);
+                    settings = await api('/artwork-presets/' + encodeURIComponent(id), 'PUT', {
+                        confirmChanges: true, previous: previous ?? null, preset: next
+                    });
+                    publishPresets();
                     drafts.delete(id);
                     showLibrary(group, focusId);
                     status.textContent = success;
+                } catch (error) {
+                    if (error.name === 'AbortError' || error.status && error.status < 500 && error.status !== 408 &&
+                        error.code !== 'RevisionChanged') throw error;
+                    needsRefresh = true;
+                    try { await refreshPreset(); }
+                    catch (refreshError) {
+                        if (refreshError.name === 'AbortError') throw refreshError;
+                        feedback.textContent = 'Could not confirm the save. The saved version must be checked before saving again.';
+                    }
                 } finally { fields.inert = false; }
             }
             action(actions, 'Save preset', generation => {
                 name.value = name.value.trim();
                 if (!name.reportValidity()) return;
-                const next = capture(), items = saved(group);
+                const next = capture();
+                const validation = readFields.validate();
+                if (validation) { feedback.textContent = validation; return; }
                 const priorInputs = get(previous, 'inputs') ?? [];
                 const inputsChanged = priorInputs.length !== next.inputs.length || priorInputs.some(input =>
                     !next.inputs.some(nextInput => nextInput.name === get(input, 'name') && nextInput.type === get(input, 'type')));
                 const message = previous && inputsChanged
                     ? 'Save these new inputs? Refresh the inputs on any handler or rule blocks that use this preset before their artwork can update.'
                     : null;
-                return commit(generation, message,
-                    previous ? items.map(item => get(item, 'id') === id ? next : item) : [...items, next], 'Preset saved.', id);
+                return commit(generation, message, next, 'Preset saved.', id);
             }, feedback).classList.add('button-submit');
             action(actions, 'Discard changes', async generation => {
-                if ((drafts.has(id) || draftChanged()) && !await window.DeletionRequestsUI?.confirm('Discard the unsaved changes to this preset?')) return;
+                if ((drafts.has(id) || draftChanged()) && !await window.DeletionRequestsUI?.confirm('Discard the unsaved changes to this preset?',
+                    { confirmLabel: 'Discard changes', destructive: true })) return;
                 if (!current(generation)) return;
                 drafts.delete(id); showLibrary(group, id);
             }, feedback);
             if (previous) action(actions, 'Delete preset', generation => commit(generation,
                 'Delete this preset? Blocks that use it will become unavailable.',
-                saved(group).filter(item => get(item, 'id') !== id), 'Preset deleted.'), feedback).dataset.tone = 'danger';
+                null, 'Preset deleted.'), feedback).dataset.tone = 'danger';
             library.hidden = true; panel.hidden = false;
             (previous || drafts.has(id) ? heading : name).focus({ preventScroll: true });
         }
@@ -535,7 +641,11 @@ ${JSON.stringify({ version: 1, format: 'deletion-requests-presets', ...sample },
         const labels = { idle: '', syncing: 'Syncing…', ready: showSuccess ? 'Sync complete.' : '' };
         return labels[status] ?? status ?? '';
     }
-    function hide() { active = false; epoch++; pendingAction = null; controllers.forEach(c => c.abort()); disposeStudios(); host.replaceChildren(); settings = null; }
+    function hide() {
+        if (active && token === ApiClient.accessToken()) retainPresets?.();
+        retainPresets = null; active = false; epoch++; pendingAction = null;
+        controllers.forEach(c => c.abort()); disposeStudios(); host.replaceChildren(); settings = null;
+    }
     for (const event of ['viewhide','viewdestroy','pagehide']) page.addEventListener(event, hide);
     const failed = (e, feedback) => { if (e.name !== 'AbortError') feedback.textContent = e.message; };
     function ensureLoaded() {

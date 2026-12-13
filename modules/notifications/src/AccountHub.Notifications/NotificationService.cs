@@ -1,11 +1,12 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using AccountHub.Api;
 using Microsoft.Data.Sqlite;
 
 namespace AccountHub.Notifications;
 
-public sealed class NotificationService(NotificationStore store, INotificationHost host, NotificationOptions options)
+public sealed partial class NotificationService(NotificationStore store, INotificationHost host, NotificationOptions options)
 {
     public async Task<string> InboxReceiptAsync(string json, CancellationToken ct)
     {
@@ -82,15 +83,45 @@ public sealed class NotificationService(NotificationStore store, INotificationHo
         // personal message text, media names, audience IDs or action credentials.
         return definition is null?"A plugin reported an update. Open Jellyfin to review.":definition.Name+" — "+definition.Trigger+". Open Jellyfin to review.";
     }
-    public static NotificationEvent Present(NotificationEvent entry, IEnumerable<NotificationCatalogEntry> catalogs) => Definition(entry, catalogs) is { } definition ? entry with {
-        Layout = definition.Layout,
-        Body = string.IsNullOrWhiteSpace(definition.Layout.MessageTemplate) ? entry.Body : definition.Layout.MessageTemplate.Replace("{media}", entry.Title, StringComparison.Ordinal).Replace("{days}", entry.Metadata?.GetValueOrDefault("days") ?? "", StringComparison.Ordinal)
-    } : entry;
-    public async Task<NotificationEvent> PresentAsync(Guid user, NotificationEvent entry, NotificationCatalogEntry[] catalogs, CancellationToken ct)
+    [GeneratedRegex(@"^(.+?) · Season ([0-9]+), episode ([0-9]+)\s*\n(.+)$", RegexOptions.NonBacktracking)]
+    private static partial Regex EpisodeSummary();
+
+    public static NotificationEvent Present(NotificationEvent entry, IEnumerable<NotificationCatalogEntry> catalogs)
+    {
+        var definition = Definition(entry, catalogs);
+        var presented = entry;
+        if (entry.Source is "notifications" or "account-hub" && entry.Type is "library.movie.added" or "library.episode.added")
+        {
+            if (entry.Type == "library.movie.added" && entry.Title == "New movie available" && entry.Body is { Length: > 0 and <= 200 } && !entry.Body.Contains('\n'))
+                presented = entry with { Title = entry.Body, Body = "" };
+            else if (entry.Type == "library.episode.added" && EpisodeSummary().Match(entry.Body) is { Success: true } episode)
+            {
+                var series = episode.Groups[1].Value;
+                var code = $"S{episode.Groups[2].Value.PadLeft(2, '0')}E{episode.Groups[3].Value.PadLeft(2, '0')}";
+                var name = episode.Groups[4].Value;
+                presented = entry with
+                {
+                    Title = $"{series} · {code}",
+                    Body = name == series || name == code || name == $"{series} {code}" ? "" : name
+                };
+            }
+        }
+        if (definition is null) return presented;
+        return presented with
+        {
+            Layout = definition.Layout with { ExpireAfterViewHours = entry.Layout?.ExpireAfterViewHours },
+            Body = string.IsNullOrWhiteSpace(definition.Layout.MessageTemplate) ? presented.Body :
+                definition.Layout.MessageTemplate.Replace("{media}", presented.Title, StringComparison.Ordinal)
+                    .Replace("{days}", entry.Metadata?.GetValueOrDefault("days") ?? "", StringComparison.Ordinal)
+        };
+    }
+    public async Task<NotificationEvent> PresentAsync(Guid user, NotificationEvent entry, NotificationCatalogEntry[] catalogs, CancellationToken ct,
+        bool includeCommands = true)
     {
         var presented = Present(entry, catalogs);
         var definition = Definition(entry, catalogs);
-        if (definition?.Commands.Length > 0) {
+        if (!includeCommands) presented = presented with { Commands = [] };
+        else if (definition?.Commands.Length > 0) {
             try {
                 var commands = await host.NotificationCommandsAsync(user, entry, null, ct);
                 Validation.Require(commands.Length <= 5 && commands.All(command => command is not null && definition.Commands.Contains(command.Id) && command.Label is { Length: > 0 and <= 60 } && command.Snapshot is { Length: <= 200 }) && commands.Select(command => command.Id).Distinct().Count() == commands.Length, "Invalid projected commands");
@@ -225,7 +256,10 @@ public sealed class NotificationService(NotificationStore store, INotificationHo
         }
         var audience = (entry.AdminOnly ? await host.AdministratorsAsync(ct) : entry.Audience).Distinct().ToArray();
         Validation.Require(audience.Length <= options.MaxAudience, "Audience exceeds host limit");
-        var routes = store.Settings(false).Routes;
+        var settings = store.Settings(false);
+        if (entry.Layout?.ExpireAfterViewHours is { } hours && hours > settings.NotificationDays * 24)
+            entry = entry with { Layout = entry.Layout with { ExpireAfterViewHours = settings.NotificationDays * 24 } };
+        var routes = settings.Routes;
         var fanout = new List<(Guid, bool, Route[], string?)>();
         var publicRoutes = new HashSet<string>(StringComparer.Ordinal);
         foreach (var user in audience)

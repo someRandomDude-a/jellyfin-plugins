@@ -196,10 +196,10 @@ async function profileEditor(t, overrides = {}) {
     w.eval((await source('group-policy.mjs')).replaceAll('export function ', 'function ') + '\nwindow.templateModule={settingsDialog,editAccessTemplate};');
     const writes = [], profile = { id: 'profile', name: 'Invitees', groupId: null, approval: null, requireDiscord: false,
         minUses: 1, maxUses: 2, defaultUses: 1, minExpiryMinutes: 15, maxExpiryMinutes: 10080, defaultExpiryMinutes: 60, dailyLimit: 5, seerr: null, ...overrides.profile };
-    const read = async path => path === 'invitation-policy' ? { ownerId: 'owner', isOwner: overrides.isOwner ?? true,
-        settings: { defaultApproval: true, mandatoryApproval: false, users: overrides.users ?? [], profiles: [profile] } } :
-        overrides.read?.(path) ?? { items: [], total: 0 };
-    const write = async (path, body) => { writes.push({ path, body: JSON.parse(JSON.stringify(body)) }); };
+    const read = async path => overrides.read?.(path) ?? (path === 'invitation-policy' ? { ownerId: 'owner', isOwner: overrides.isOwner ?? true,
+        revision: 4, settings: { defaultApproval: true, mandatoryApproval: false, users: overrides.users ?? [], profiles: [profile] } } :
+        { items: [], total: 0 });
+    const write = async (path, body) => { writes.push({ path, body: JSON.parse(JSON.stringify(body)) }); return overrides.write?.(path, body); };
     await w.mountInvitationPolicy(w.document.querySelector('main'), { discordInstalled: false, reload: async () => {}, read, write,
         settingsDialog: w.templateModule.settingsDialog, editTemplate: (group, signal, saved) => w.templateModule.editAccessTemplate(group, {
             signal, read, ownerId: 'owner', seerrPermissionCatalog: overrides.catalog ?? catalog,
@@ -207,6 +207,37 @@ async function profileEditor(t, overrides = {}) {
         }, saved) });
     return { w, writes };
 }
+test('an overlapping invitation policy save loads the saved revision and only writes again after review and Save', async t => {
+    const profile = { id: 'profile', name: 'Invitees', groupId: null, approval: null, requireDiscord: false,
+        minUses: 1, maxUses: 2, defaultUses: 1, minExpiryMinutes: 15, maxExpiryMinutes: 10080, defaultExpiryMinutes: 60, dailyLimit: 5, seerr: null };
+    let revision = 4, settings = { defaultApproval: true, mandatoryApproval: false, defaultProfileId: null, users: [], profiles: [profile] };
+    const { w, writes } = await profileEditor(t, {
+        read: path => path === 'invitation-policy' ? { ownerId: 'owner', isOwner: true, revision, settings } : undefined,
+        write: (_, body) => {
+            if (body.revision !== revision) throw Object.assign(Error('Changed'), { code: 'revision_changed', status: 409 });
+        }
+    });
+    await click(w, 'Invitees');
+    input(w, 'Profile name').value = 'My draft';
+    await click(w, 'Keep profile changes');
+    revision = 5;
+    settings = { ...settings, mandatoryApproval: true, profiles: [{ ...profile, name: 'Saved elsewhere' }] };
+    await click(w, 'Save invitation settings');
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].body.revision, 4);
+    const review = w.document.querySelector('main > section:not(.hubContent)');
+    assert.match(review.textContent, /Saved elsewhere/);
+    assert.match(review.textContent, /My draft/);
+    const choice = review.querySelector('select');
+    assert.equal(w.document.activeElement, choice);
+    choice.value = 'draft';
+    await click(w, 'Apply reviewed choices');
+    assert.equal(writes.length, 1);
+    await click(w, 'Save invitation settings');
+    assert.equal(writes[1].body.revision, 5);
+    assert.equal(writes[1].body.settings.profiles[0].name, 'My draft');
+    assert.equal(writes[1].body.settings.mandatoryApproval, true);
+});
 test('template Seerr popup saves quotas and invitation permission without accepting a shared Seerr identity', async t => {
     const { w, writes } = await profileEditor(t);
     await click(w, 'Create access template'); input(w, 'Template name').value = 'Family';

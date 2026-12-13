@@ -49,7 +49,7 @@ export function mountDomainPanel(root, client, { key, signal, dependency, onMuta
     let disposed = false, epoch = 0, page = 0, caps, settings, policy, pending, busy = false, closeDialog;
     const message = node('p'), main = node('section'), editor = node('section'), review = node('section'), result = node('section');
     message.setAttribute('role', 'status'); message.setAttribute('aria-live', 'polite'); editor.setAttribute('aria-label', 'Policy editor'); review.setAttribute('aria-label', 'Change preview'); result.setAttribute('aria-label', 'Command result');
-    root.replaceChildren(node('h2', sync ? 'Private SyncPlay' : 'Deletion Queue'), node('p', 'The domain plugin remains authoritative. Administrators are read-only and excluded from bulk changes. Hard safety switches still apply to everyone. No media deletion or party action is available here.'), message, main, editor, review, result);
+    root.replaceChildren(node('h2', sync ? 'Private SyncPlay' : 'Deletion Requests'), node('p', 'The domain plugin remains authoritative. Administrators are read-only and excluded from bulk changes. Hard safety switches still apply to everyone. No media deletion or party action is available here.'), message, main, editor, review, result);
     function cleanup() {
         if (disposed) return; disposed = true; epoch++; life.abort(); closeDialog?.(null); selected.clear(); pending = null;
         for (const input of root.querySelectorAll('input')) input.value = '';
@@ -179,7 +179,7 @@ export function mountDomainPanel(root, client, { key, signal, dependency, onMuta
             const metadata = sync ? { values: caps.enums[name], min: caps.limits[name]?.[0], max: caps.limits[name]?.[1] } : caps.fields[name];
             fields[name] = field(name, values[name], metadata);
             if (!sync && name === 'automaticDeletion' && !values[name] && (!settings.seerr?.keyConfigured || !settings.seerr?.baseUrl)) {
-                fields[name].input.disabled = true; fields[name].root.append(node('p', 'Configure and verify Seerr in the native Deletion Queue workspace before enabling automatic deletion. Other policy controls remain available.'));
+                fields[name].input.disabled = true; fields[name].root.append(node('p', 'Configure and verify Seerr in Deletion Requests before enabling automatic deletion.'));
             }
         }
         formFields(editor, fields);
@@ -193,10 +193,10 @@ export function mountDomainPanel(root, client, { key, signal, dependency, onMuta
                 const view = epoch;
                 const response = await fetch(client.getUrl('DeletionQueue/admin/seerr/test'), { method: 'POST', signal: life.signal, credentials: 'omit', cache: 'no-store', headers: { Authorization: 'MediaBrowser Token="' + client.accessToken() + '"', 'Content-Type': 'application/json' }, body: '{}' });
                 const body = await response.json(); if (disposed || view !== epoch) return;
-                if (!response.ok) throw Error('Saved connection could not be tested. Check administrator access and Deletion Queue availability.');
+                if (!response.ok) throw Error('Saved connection could not be tested. Check administrator access and Deletion Requests availability.');
                 message.textContent = body.message || 'Connection test completed. Draft values were not sent.';
             });
-            test.title = 'Tests Deletion Queue’s saved connection. Save draft URL/key changes first; a test never sends unsaved credentials.'; group.append(test);
+            test.title = 'Tests the saved Deletion Requests connection. Save changes to the URL or key first.'; group.append(test);
             seerr = () => {
                 if (clear.value() && apiKey.value()) throw Error('Do not supply a replacement key while clearing.');
                 const changedUrl = baseUrl.value() !== (settings.seerr?.baseUrl || '');

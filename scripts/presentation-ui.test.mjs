@@ -27,7 +27,19 @@ async function fixture(presets = {}, http = false) {
     }
     w.fetch = async (url, options) => {
         calls.push({ url, ...options });
-        if (options.method === 'PUT') settings = { ...settings, ...JSON.parse(options.body).settings, revision: settings.revision + 1 };
+        if (options.method === 'PUT') {
+            const payload = JSON.parse(options.body);
+            const id = /\/artwork-presets\/([^/]+)$/.exec(url)?.[1];
+            if (id) {
+                const artworkPresets = [...(settings.artworkPresets ?? [])];
+                const index = artworkPresets.findIndex(preset => preset.id === id);
+                assert.deepEqual(artworkPresets[index] ?? null, payload.previous);
+                if (index < 0) artworkPresets.push(payload.preset);
+                else if (payload.preset) artworkPresets[index] = payload.preset;
+                else artworkPresets.splice(index, 1);
+                settings = { ...settings, artworkPresets, revision: settings.revision + 1 };
+            } else settings = { ...settings, ...payload.settings, revision: settings.revision + 1 };
+        }
         return { ok: true, status: url.endsWith('/sync') ? 204 : 200, json: async () => url.endsWith('/import') ? JSON.parse(JSON.parse(options.body).document) : options.method === 'PUT' ? settings :
             { settings, collections: [{ id: collectionId, name: 'Fixture collection' }], artwork: {}, status: 'ready' } };
     };
@@ -46,12 +58,12 @@ test('new artwork presets save directly and derive typed inputs from layers', as
     change(f.w.document.querySelector('select[aria-label="Data type for {score}"]'), 'Number');
     f.confirm(false); await f.click('Save preset');
     const saved = f.calls.find(c => c.method === 'PUT'), payload = JSON.parse(saved.body);
-    assert.match(saved.url, /\/admin\/presentation$/);
-    assert.equal(payload.settings.revision, 7); assert.equal(payload.confirmChanges, true);
-    assert.deepEqual(payload.settings.artworkPresets[0].portrait, { ...template, text: '{title}' });
-    assert(payload.settings.artworkPresets[0].landscape.layers.some(layer => layer.text === '{handler} · {score}'));
-    assert.deepEqual(payload.settings.artworkPresets[0].inputs, [{name:'score',type:'Number'}]);
-    assert.equal(payload.settings.overlaysEnabled, false);
+    assert.equal(saved.url, 'DeletionQueue/admin/presentation/artwork-presets/' + payload.preset.id);
+    assert.equal(payload.previous, null); assert.equal(payload.confirmChanges, true);
+    assert.deepEqual(payload.preset.portrait, { ...template, text: '{title}' });
+    assert(payload.preset.landscape.layers.some(layer => layer.text === '{handler} · {score}'));
+    assert.deepEqual(payload.preset.inputs, [{name:'score',type:'Number'}]);
+    assert.deepEqual(Object.keys(payload).sort(), ['confirmChanges', 'preset', 'previous']);
     const maintenance = f.w.document.querySelector('[data-presentation-editor] > details');
     assert.equal(maintenance.open, false);
     maintenance.open = true;
@@ -60,15 +72,15 @@ test('new artwork presets save directly and derive typed inputs from layers', as
     f.w.document.querySelector('#deletionQueueAdmin').dispatchEvent(new f.w.Event('viewhide'));
     assert.equal(f.w.document.querySelector('[data-presentation-editor]').childElementCount, 0);
 });
-test('deleting a saved preset requires confirmation and preserves the loaded revision', async t => {
+test('deleting a saved preset requires confirmation and submits the exact saved preset', async t => {
     const f = await fixture({ artworkPresets: [{ id: 'saved', name: 'Artwork preset', portrait: template, landscape: template, inputs: [] }] }); t.after(f.close);
     await f.click('Edit artwork preset: Artwork preset');
     f.confirm(false); await f.click('Delete preset'); assert.equal(f.calls.filter(c => c.method === 'PUT').length, 0);
     f.confirm(true); await f.click('Delete preset');
     const saved = JSON.parse(f.calls.find(c => c.method === 'PUT').body);
-    assert.equal(saved.settings.revision, 7); assert.equal(saved.confirmChanges, true); assert.equal(saved.settings.collectionEnabled, false);
-    assert.deepEqual(saved.settings.artworkPresets, []);
-    assert(!Object.hasOwn(saved.settings, 'collectionPresets'));
+    assert.equal(saved.confirmChanges, true);
+    assert.deepEqual(saved.previous, { id: 'saved', name: 'Artwork preset', portrait: template, landscape: template, inputs: [] });
+    assert.equal(saved.preset, null);
 });
 test('mixed legacy import is rejected atomically and artwork-only import creates fresh drafts', async t => {
     const artwork = { id: 'old-artwork', name: 'Imported artwork', portrait: template, landscape: template, inputs: [] };
@@ -85,10 +97,10 @@ test('mixed legacy import is rejected atomically and artwork-only import creates
     await f.click('Edit artwork preset: Imported artwork');
     await f.click('Save preset');
     const payload = JSON.parse(f.calls.find(call => call.method === 'PUT').body);
-    assert.equal(payload.settings.artworkPresets[0].id, artwork.id);
-    assert.notEqual(payload.settings.artworkPresets[1].id, artwork.id);
-    assert.equal(payload.settings.artworkPresets[1].name, artwork.name);
-    assert(!('collectionPresets' in payload.settings));
+    assert.equal(payload.previous, null);
+    assert.notEqual(payload.preset.id, artwork.id);
+    assert.equal(payload.preset.name, artwork.name);
+    assert(f.w.document.querySelector('[aria-label="Edit artwork preset: Saved artwork"]'));
     assert(!f.w.document.querySelector('[aria-label="Edit collection preset: Imported collection"]'));
 });
 test('saved presets open with their values over plain HTTP and saving one leaves other drafts local', async t => {
@@ -111,17 +123,16 @@ test('saved presets open with their values over plain HTTP and saving one leaves
     await f.click('Edit artwork preset: Unsubmitted artwork');
     name().value = 'Second artwork';
     await f.click('Save preset');
-    const [saved] = f.calls.filter(c => c.method === 'PUT').map(call => JSON.parse(call.body).settings);
-    assert.deepEqual(saved.artworkPresets[0], artwork);
-    assert.equal(saved.artworkPresets[1].name, 'Second artwork');
-    assert(!Object.hasOwn(saved, 'collectionPresets'));
+    const [saved] = f.calls.filter(c => c.method === 'PUT').map(call => JSON.parse(call.body));
+    assert.equal(saved.previous, null);
+    assert.equal(saved.preset.name, 'Second artwork');
     assert.equal(doc.activeElement.getAttribute('aria-label'), 'Edit artwork preset: Second artwork');
     await f.click('Edit artwork preset: Draft artwork');
     assert.equal(name().value, 'Draft artwork');
     await f.click('Save preset');
-    const artworkSave = JSON.parse(f.calls.filter(c => c.method === 'PUT').at(-1).body).settings;
-    assert.equal(artworkSave.revision, 8);
-    assert.deepEqual(artworkSave.artworkPresets[0], { ...artwork, name: 'Draft artwork' });
+    const artworkSave = JSON.parse(f.calls.filter(c => c.method === 'PUT').at(-1).body);
+    assert.deepEqual(artworkSave.previous, artwork);
+    assert.deepEqual(artworkSave.preset, { ...artwork, name: 'Draft artwork' });
 });
 test('adding a variable inserts a token and its canvas data type applies across layouts', async t => {
     const f = await fixture(); t.after(f.close);
@@ -166,7 +177,7 @@ test('adding a variable inserts a token and its canvas data type applies across 
     assert.equal(landscape.value, '{release-date}');
     assert(!f.calls.some(call => call.method === 'PUT'));
     await f.click('Save preset');
-    const saved = JSON.parse(f.calls.find(call => call.method === 'PUT').body).settings.artworkPresets[0];
+    const saved = JSON.parse(f.calls.find(call => call.method === 'PUT').body).preset;
     assert.deepEqual(saved.inputs, [{ name: 'release-date', type: 'Boolean' }]);
     assert(saved.portrait.layers.some(layer => layer.text === '{title}{release-date}'));
     assert(saved.landscape.layers.some(layer => layer.text === '{release-date}'));
@@ -177,6 +188,40 @@ test('presentation editor aborts late loading when the view closes', async t => 
     f.w.fetch = async (_, options) => { signal = options.signal; await new Promise(resolve => { release = resolve; }); return { ok: true, json: async () => ({}) }; };
     page.dispatchEvent(new f.w.Event('viewshow')); page.dispatchEvent(new f.w.Event('viewhide')); assert.equal(signal.aborted, true); release(); await turn();
     assert.equal(f.w.document.querySelector('[data-presentation-editor]').childElementCount, 0);
+});
+test('invalid layer text focuses its layout without saving the artwork draft', async t => {
+    const f = await fixture(); t.after(f.close);
+    const doc = f.w.document;
+    await f.click('New artwork preset');
+    doc.querySelector('input[required]').value = 'Artwork draft';
+    const layer = doc.querySelector('[data-layout="landscape"] textarea');
+    layer.value = '{remaining days}';
+    layer.dispatchEvent(new f.w.Event('change', { bubbles: true }));
+    await f.click('Save preset');
+    assert.equal(doc.activeElement, layer);
+    assert.equal(doc.querySelector('[role="tab"][aria-selected="true"]').textContent, 'Landscape');
+    assert.match(doc.querySelector('section[aria-labelledby="dqPresetTitle"]').textContent, /unmatched braces/);
+    assert.equal(f.calls.filter(call => call.method === 'PUT').length, 0);
+    assert.equal(layer.value, '{remaining days}');
+});
+test('a lost artwork save response refreshes the saved version without replaying the write', async t => {
+    const f = await fixture(); t.after(f.close);
+    const normal = f.w.fetch, doc = f.w.document;
+    f.w.fetch = async (url, options) => {
+        const response = await normal(url, options);
+        if (options.method === 'PUT') throw new TypeError('Connection interrupted');
+        return response;
+    };
+    await f.click('New artwork preset');
+    doc.querySelector('input[required]').value = 'Artwork saved before disconnect';
+    await f.click('Save preset');
+    assert.equal(doc.querySelector('input[required]').value, 'Artwork saved before disconnect');
+    assert.equal(doc.activeElement.querySelector('h4')?.textContent, 'Saved version changed');
+    assert.equal(f.calls.filter(call => call.method === 'GET').length, 2);
+    await f.click('Save preset');
+    assert.equal(f.calls.filter(call => call.method === 'PUT').length, 1);
+    await f.click('Open saved version');
+    assert.equal(doc.querySelector('input[required]').value, 'Artwork saved before disconnect');
 });
 test('presentation editor ignores an older view response after reopening', async t => {
     const f = await fixture(); t.after(f.close); const page = f.w.document.querySelector('#deletionQueueAdmin'), normal = f.w.fetch;

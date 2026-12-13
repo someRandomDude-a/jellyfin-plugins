@@ -33,6 +33,14 @@ public sealed class InvitationPolicyService(HubStore store, CommandGate commands
     public Task<InvitationPolicy?> ReadAsync(CancellationToken ct = default)
         => store.ReadAsync((db, token) => ReadAsync(db, token), ct);
 
+    public Task<(InvitationPolicy? Settings, long Revision)> ReadSnapshotAsync(CancellationToken ct) =>
+        store.ReadAsync(async (db, token) =>
+        {
+            var settings = await ReadAsync(db, token);
+            var revision = await db.State.Select(state => state.Revision).SingleAsync(token);
+            return (settings, revision);
+        }, ct);
+
     internal async Task<InvitationPolicy?> ReadAsync(AccountHubDbContext db, CancellationToken ct)
     {
         var row = await db.Secrets.FindAsync([Key], ct);

@@ -8,12 +8,11 @@ const {openBrowserRelay}=require('./browser-relay.cjs');
     const upstream=new URL(process.env.THEME_TEST_BASE_URL);
     assert(['127.0.0.1','localhost'].includes(upstream.hostname));
     const relay=await openBrowserRelay(upstream),browser=await chromium.launch({headless:true});
-    let phase='login';const errors=[],secrets=new Set(['Disposable-Only-Suite-9714!','Disposable-Diagnostics-Only-6328!']);
-    const sanitize=text=>{let safe=String(text||'');for(const secret of secrets)if(secret)safe=safe.split(secret).join('[withheld]');return safe.replace(/https?:\/\/[^\s)]+/g,value=>{try{const url=new URL(value);return url.origin+url.pathname;}catch{return '[local script]';}});};
-    const saveErrors=async()=>{if(process.env.ADMIN_SCREENSHOTS)await writeFile(process.env.ADMIN_SCREENSHOTS+'/diagnostics-page-errors.json',JSON.stringify(errors.map(error=>({...error,message:sanitize(error.message),stack:sanitize(error.stack)})),null,2));};
+    let phase='login';const pageErrors=new Map();
+    const countError=stage=>pageErrors.set(stage,(pageErrors.get(stage)??0)+1);
     try{
         const context=await browser.newContext(),page=await context.newPage();
-        page.on('pageerror',error=>errors.push({phase,name:error.name,message:error.message,stack:error.stack}));
+        page.on('pageerror',()=>countError(phase));
         const start=process.env.DIAGNOSTICS_START_PAGE||'Notifications',base=relay.baseUrl;
         await page.goto(base+'/web/index.html#/configurationpage?name='+start);
         await page.locator('#txtManualName').fill('suite-admin');
@@ -46,7 +45,6 @@ const {openBrowserRelay}=require('./browser-relay.cjs');
         phase='navigate-from-plugin-settings';
         await openFromSettings();
         await panel().waitFor();
-        secrets.add(await page.evaluate(()=>ApiClient.accessToken()));
         const api=(path,method='GET',body)=>page.evaluate(async({path,method,body})=>{
             const response=await fetch(ApiClient.getUrl('SuiteDiagnostics/api/v1/'+path),{method,credentials:'omit',cache:'no-store',headers:{Authorization:'MediaBrowser Token="'+ApiClient.accessToken()+'"',...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
             const value=await response.json();if(!response.ok||value.ok!==true)throw Error('Disposable diagnostics request rejected');return value.data;
@@ -111,18 +109,20 @@ const {openBrowserRelay}=require('./browser-relay.cjs');
         assert(await page.evaluate(async()=>{const r=await fetch(ApiClient.getUrl('web/ConfigurationPages'),{credentials:'omit',headers:{Authorization:'MediaBrowser Token="'+ApiClient.accessToken()+'"'}});return r.ok&&!(await r.json()).some(page=>(page.Name??page.name)==='SuiteDiagnostics');}));
         phase='ordinary-user-denial';
         const ordinary=await browser.newContext(),member=await ordinary.newPage();
-        member.on('pageerror',error=>errors.push({phase:'ordinary-user',name:error.name,message:error.message,stack:error.stack}));
+        member.on('pageerror',()=>countError('ordinary-user'));
         await member.goto(base+'/web/index.html#/home');
         await member.locator('#txtManualName').fill('diagnostics-ui-member');await member.locator('#txtManualPassword').fill('Disposable-Diagnostics-Only-6328!');await member.locator('#txtManualPassword').press('Enter');
         await member.waitForFunction(()=>!!window.ApiClient?.accessToken?.());
-        secrets.add(await member.evaluate(()=>ApiClient.accessToken()));
         const denied=await member.evaluate(async()=>{const response=await fetch(ApiClient.getUrl('SuiteDiagnostics/api/v1/errors'),{credentials:'omit',headers:{Authorization:'MediaBrowser Token="'+ApiClient.accessToken()+'"'}});const body=await response.text();return{status:response.status,disclosed:/exceptionType|stackTrace|frames|"items"/.test(body)};});
         assert([401,403].includes(denied.status));assert.equal(denied.disclosed,false);
         await ordinary.close();
-        await saveErrors();assert.equal(errors.length,0,'Do not suppress native page errors; see diagnostics-page-errors.json');
+        assert.equal(pageErrors.size,0,'Native page errors occurred');
         const result={pluginTabs:before.plugins.length,standalonePageAbsent:true,scopedLookup:true,selectedClear:true,revisionedLevels:true,ordinaryUserDenied:true,discordDraftCleared,pageErrors:0};
         if(process.env.ADMIN_SCREENSHOTS)await writeFile(process.env.ADMIN_SCREENSHOTS+'/diagnostics-results.json',JSON.stringify(result,null,2));
         console.log('PASS diagnostics workflow: '+JSON.stringify(result));
-    }catch(error){await saveErrors();console.error('Diagnostics acceptance failed at '+phase+' ('+error.name+')');if(phase!=='login')console.error(sanitize(error.message));throw error;}
+    }catch{
+        if(process.env.ADMIN_SCREENSHOTS)await writeFile(process.env.ADMIN_SCREENSHOTS+'/diagnostics-failure.json',JSON.stringify({phase,pageErrors:Object.fromEntries(pageErrors)},null,2));
+        console.error('Diagnostics acceptance failed at '+phase+'.');process.exitCode=1;
+    }
     finally{await browser.close();await relay.close();}
 })().catch(()=>{process.exitCode=1;});

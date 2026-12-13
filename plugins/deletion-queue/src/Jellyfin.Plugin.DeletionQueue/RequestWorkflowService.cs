@@ -50,6 +50,10 @@ public sealed class RequestWorkflowService(LiveIdentity identity, TargetResolver
             facts["consent.satisfied"] = WorkflowValue.Bool(viewers.All(v => eligibleViewers.Contains(v.UserId) && proposal.Consents.TryGetValue(v.UserId, out var answer) && answer.Answer == Answer.Yes && answer.Snapshot == QueueRules.Snapshot(state, proposal.Target, v.UserId)));
         }
         var activeGraph = graph ?? Handler(state, proposal)?.Graph;
+        if (playback is not null && activeGraph is not null)
+            foreach (var (field, value) in playback.ReadUserLists(proposal.Target.JellyfinItemId,
+                activeGraph.Nodes.Where(n => n.Kind == WorkflowNodeKind.Fact && n.FactType == WorkflowValueKind.Users).Select(n => n.Field)))
+                facts[field] = value;
         var eligible = activeGraph?.Nodes.Where(n => n.Kind == WorkflowNodeKind.Users).SelectMany(n => n.Users).Distinct()
             .Where(u => identity.Account(u).Enabled && targets.Accessible(u, proposal.Target)).ToHashSet() ?? [];
         var context = new WorkflowContext(proposal.Id, proposal.Target.Fingerprint, now)

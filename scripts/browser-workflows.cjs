@@ -11,7 +11,7 @@ const { openBrowserRelay } = require('./browser-relay.cjs');
     const relay = await openBrowserRelay(upstream);
     const browser = await chromium.launch({ headless: true });
     const { testResults } = await import('./test-results.mjs');
-    const results = testResults(), checks = [];
+    const results = testResults({ includeFailureDetails: false }), checks = [];
     try {
         const context = await browser.newContext();
         const login = await context.newPage();
@@ -27,7 +27,7 @@ const { openBrowserRelay } = require('./browser-relay.cjs');
         // independently by the installed permission matrix and domain tests.
         for (const name of ['queue-consent', 'queue-approval']) await results.run(name, async () => {
             const page = await context.newPage(), errors = [], writes = [];
-            page.on('pageerror', error => errors.push(error.message));
+            page.on('pageerror', () => errors.push('Native page error'));
             const id = '22222222-2222-2222-2222-222222222222';
             const item = '11111111111111111111111111111111';
             let pending = true;
@@ -45,8 +45,8 @@ const { openBrowserRelay } = require('./browser-relay.cjs');
                         else assert.equal(body.approved, true);
                         pending = false;
                         return route.fulfill({ json: { status: 'updated' } });
-                        } catch (error) {
-                            errors.push(error.message);
+                         } catch {
+                             errors.push('Unexpected command');
                             return route.fulfill({ status: 400, json: { error: 'Invalid synthetic command' } });
                         }
                     }
@@ -90,7 +90,52 @@ const { openBrowserRelay } = require('./browser-relay.cjs');
                 checks.push(name);
             } finally { await page.close(); }
         });
+        await results.run('rule-draft-navigation', async () => {
+            const page = await context.newPage(), writes = [];
+            const draft = 'Unsaved browser navigation rule';
+            const home = '#/home', admin = '#/configurationpage?name=DeletionQueueAdmin';
+            const draftTitle = page.locator('.ar-rule legend span').filter({ hasText: draft });
+            const verifyDraft = async phase => {
+                try { await draftTitle.waitFor({ timeout: 10000 }); }
+                 catch { console.error(`${phase}: draft not visible`); throw Error('Draft not visible'); }
+            };
+            const openRules = async () => {
+                const tabs = page.locator('[data-suite-plugin="deletion-queue"]');
+                await tabs.getByRole('tab', { name: 'Automatic rules', exact: true }).click();
+                await page.locator('#arAddRule').waitFor();
+            };
+            page.on('request', request => {
+                if (/\/DeletionQueue\/admin\/rules(?:[/?]|$)/.test(request.url()) && request.method() === 'PUT')
+                    writes.push(request.method());
+            });
+            try {
+                await page.goto(relay.baseUrl + '/web/index.html' + home);
+                await page.waitForFunction(() => !!window.ApiClient?.accessToken?.());
+                await page.evaluate(hash => { location.hash = hash; }, admin);
+                await openRules();
+                await page.locator('#arAddRule').click();
+                await page.locator('#arNewTitle').fill(draft);
+                await page.locator('#arNewCreate').click();
+                await verifyDraft('After creating the draft');
+
+                await page.goBack();
+                await page.waitForURL(url => url.hash === home);
+                await page.goForward();
+                await page.waitForURL(url => url.hash === admin);
+                await openRules();
+                await verifyDraft('After Forward');
+
+                await page.evaluate(hash => { location.hash = hash; }, home);
+                await page.waitForURL(url => url.hash === home);
+                await page.goBack();
+                await page.waitForURL(url => url.hash === admin);
+                await openRules();
+                await verifyDraft('After Back');
+                assert.deepEqual(writes, [], 'Native navigation must not submit or replay a rule draft');
+                checks.push('rule-draft-navigation');
+            } finally { await page.close(); }
+        });
         results.finish();
         console.log(JSON.stringify({ checks, scopedCommands: true, syntheticEffectsOnly: true }));
     } finally { await browser.close(); await relay.close(); }
-})().catch(error => { console.error(error.message); process.exitCode = 1; });
+})().catch(() => { console.error('Browser workflow acceptance failed.'); process.exitCode = 1; });

@@ -83,7 +83,7 @@ function resultSummary(result) {
     return 'Saved.';
 }
 function changeDescription(path, payload) {
-    const operation = path.split('/').at(-1), labels = { 'user.enable': 'Enable account', 'user.disable': 'Disable account', 'user.sessions.revoke': 'Revoke account sessions', 'user.discord.unlink': 'Unlink Discord', 'policy.apply': 'Apply reviewed access', 'policy.rollback': 'Restore saved access', 'group.save': 'Save access template', 'group.copy-user': 'Copy access to template', 'group.delete': 'Delete unused template', assign: 'Save group assignment', apply: 'Apply reviewed group access', reset: 'Reset reviewed group access', rollback: 'Restore saved group access', 'settings.public-url': 'Change public URL', 'settings.library': 'Change library notifications' };
+    const operation = path.split('/').at(-1), labels = { 'user.enable': 'Enable account', 'user.disable': 'Disable account', 'user.sessions.revoke': 'Revoke account sessions', 'user.discord.unlink': 'Unlink Discord', 'policy.apply': 'Apply reviewed access', 'policy.rollback': 'Restore saved access', 'group.save': 'Save access template', 'group.copy-user': 'Create template', 'group.delete': 'Delete unused template', assign: 'Save group assignment', apply: 'Apply reviewed group access', reset: 'Reset reviewed group access', rollback: 'Restore saved group access', 'settings.public-url': 'Change public URL', 'settings.library': 'Change library notifications' };
     const label = labels[operation] || (path.startsWith('invites') ? 'Update invitation' : path === 'invite-defaults' ? 'Change invitation permissions' : 'Confirm account settings');
     const count = payload?.payload?.userIds?.length || payload?.payload?.targets?.length;
     return label + (count ? ' for ' + count + ' account(s)' : '');
@@ -117,13 +117,15 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
     const sessionToken = client.accessToken();
     let active = new AbortController(), state, dependencies = [], selectedTab = 'People', cleanup, generation = 0, skip = 0;
     const status = root.querySelector('.hubMessage'), content = root.querySelector('.hubContent'), tabs = root.querySelector('.hubTabs');
-    const names = ['People', 'Access templates', 'Invitations', 'Invitation settings', 'Security', 'Audit', 'Settings', 'Diagnostics'];
+    const names = ['People', 'Access templates', 'Invitations', 'Security', 'Audit', 'Settings', 'Diagnostics'];
     function invitationDestination() {
         const [path, query] = location.hash.split('?');
         if (path !== '#/configurationpage') return null;
         const values = new URLSearchParams(query);
         const id = values.get('invite');
-        return values.get('name') === 'AccountHub' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id ?? '') ? id.toLowerCase() : null;
+        if (values.get('name') !== 'AccountHub') return null;
+        if (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id ?? '')) return { invitationId: id.toLowerCase() };
+        return values.get('section') === 'invitation-settings' ? { showSettings: true } : null;
     }
     let inviteScript;
     async function request(path, method = 'GET', payload, proof = false, lifetime) {
@@ -155,6 +157,8 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
             if ((response.status === 401 || response.status === 403) && body.twoFactorRequired === true) { content.replaceChildren(); throw Error('Complete Jellyfin Security 2FA, then return.'); }
             if (!response.ok || body.ok !== true) {
                 const error = Error(window.SuiteAdminUI?.failure?.(body,response,requestError(body.error?.code)) || requestError(body.error?.code));
+                error.code = body.error?.code;
+                error.status = response.status;
                 error.commandRejected = response.status < 500 && ['revision_changed', 'template_update_active', 'template_update_capacity', 'invalid_request', 'administrator_protected', 'rejected'].includes(body.error?.code);
                 throw error;
             }
@@ -222,7 +226,7 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
     };
     const button = (text, fn) => { const value = make('button', text); value.onclick = action(fn);value.dataset.tone=/^(Disable|Revoke|Unlink|Delete|Remove)/.test(text)?'danger':/^(Save|Apply|Enable|Create)/.test(text)?'success':'neutral'; return value; };
     async function command(operation, payload) { const result = await request('commands/' + operation, 'POST', { revision: state.revision, commandId: uuid(), payload }, true); state = await request('workspace'); status.textContent = resultSummary(result); return result; }
-    async function show(name = selectedTab, focus) {
+    async function show(name = selectedTab, focus, showInvitationSettings = false) {
         const scroll = name === selectedTab && !focus ? window.SuiteAdminUI?.preserveScroll?.(content) : null;
         cleanup?.(); cleanup = undefined; active.abort(); active = new AbortController(); generation++; selectedTab = name; content.replaceChildren(); status.classList.remove('hubError'); status.textContent = 'Loading…';
         const view = generation;
@@ -236,14 +240,14 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
             return;
         }
         try {
-            const needsDependencies = ['Invitations', 'Invitation settings', 'Security'].includes(name);
+            const needsDependencies = ['Invitations', 'Security'].includes(name);
             const [workspace, health] = await Promise.all([request('workspace'),
                 needsDependencies ? request('dependencies').catch(() => null) : null]);
             if (view !== generation) return;
             state = workspace; dependencies = health?.items || []; status.textContent = '';
             if (name === 'People') await people(); else if (name === 'Access templates') await groups();
-            else if (name === 'Invitations') await invitations('dashboard', focus);
-            else if (name === 'Invitation settings') await invitations('defaults'); else if (name === 'Security') securitySettings();
+            else if (name === 'Invitations') await invitations(focus, showInvitationSettings);
+            else if (name === 'Security') securitySettings();
             else if (name === 'Audit') audit(); else if (name === 'Settings') await settings();
         } catch (error) { if (view === generation && error.name !== 'AbortError') status.textContent = error.message; }
         finally { if (view === generation) scroll?.(); }
@@ -344,18 +348,28 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
                   const choice=field(user.username,selected.has(user.id));choice.input.setAttribute('aria-label',user.username);choice.root.querySelector('.checkboxLabel').textContent='';choices.push(choice.input);choice.input.onchange=()=>{if(choice.input.checked){if(selected.size>=100){choice.input.checked=false;status.textContent='Select at most 100 users.';return;}selected.set(user.id,user);}else selected.delete(user.id);update();};
                   choice.input.disabled = protectedUser;
                  const actions = make('div'); actions.className = 'hubActions';
-                 const more = make('details'), secondary = make('div'); secondary.className = 'hubActions';
-                 more.append(make('summary', 'More actions'), secondary);
-                 actions.append(button('Edit access', () => editPolicy(user)), more);
-                 secondary.append(button(user.disabled ? 'Enable' : 'Disable', async () => { await command(user.disabled ? 'user.enable' : 'user.disable', { userId: user.id }); await load(); }), button('Revoke sessions', async () => { await command('user.sessions.revoke', { userId: user.id }); }));
-                actions.firstElementChild.classList.add('hubPrimaryAction');
-                if (user.administrator) actions.children[0].disabled = true;
-                 if (user.id !== state.invitationOwnerId) secondary.append(button('Copy access to template', () => copyAccessTemplate(user)));
-                 if(user.discordLinked)secondary.append(button('Unlink Discord',async()=>{await command('user.discord.unlink',{userId:user.id});await load();}));
-                const links = make('div');links.className='hubLinkedAccounts';
-                links.append(statusBadge(user.discordLinked?'Discord · Linked':'Discord · Not linked',user.discordLinked?'success':'neutral'));
+                  const edit = button('Edit access', () => editPolicy(user));
+                  edit.classList.add('hubPrimaryAction'); edit.disabled = user.administrator;
+                  const primary = make('div'); primary.className = 'hubPeopleActions';
+                  const secondary = make('div'); secondary.className = 'hubPeopleActions';
+                  primary.append(edit);
+                  if (user.id !== state.invitationOwnerId) primary.append(button('Create template', () => copyAccessTemplate(user)));
+                  secondary.append(button(user.disabled ? 'Enable' : 'Disable', async () => { await command(user.disabled ? 'user.enable' : 'user.disable', { userId: user.id }); await load(); }), button('Revoke sessions', async () => { await command('user.sessions.revoke', { userId: user.id }); }));
+                  if(user.discordLinked)secondary.append(button('Unlink Discord',async()=>{await command('user.discord.unlink',{userId:user.id});await load();}));
+                  actions.append(primary, secondary);
+                 const links = make('div');links.className='hubLinkedAccounts';
+                  const linkState = (name, linked, linkedLabel) => {
+                      const state = linked == null ? 'Unavailable' : linked ? linkedLabel : 'Not linked';
+                     const chip = make('span', name + ' '), glyph = make('span', linked == null ? '–' : linked ? '✓' : '×');
+                     chip.className = 'hubLinkState'; chip.title = `${name}: ${state}`;
+                     chip.setAttribute('aria-label', chip.title); chip.setAttribute('role', 'img');
+                     glyph.dataset.linked = linked == null ? 'unknown' : String(linked);
+                     glyph.setAttribute('aria-hidden', 'true'); chip.append(glyph);
+                     return chip;
+                 };
+                  links.append(linkState('Discord', user.discordLinked === true, 'Verified link'));
                  const seerr = seerrById.get(user.id);
-                links.append(statusBadge(!seerr?'Seerr · Unavailable':seerr.seerrId?'Seerr · Saved link':'Seerr · Not linked',!seerr?'warning':'neutral'));
+                  links.append(linkState('Seerr', seerr ? Boolean(seerr.seerrId) : null, 'Saved link'));
                 if (seerr?.jobs?.length) links.append(statusBadge(seerr.jobs.length + ' Seerr jobs pending review','warning'));
                 const details=make('details');details.append(make('summary','Account IDs'),make('p','Jellyfin: '+user.id));
                 if(user.discordLinked)details.append(make('p','Discord: '+[user.discordUsername,user.discordId].filter(Boolean).join(' ')));
@@ -506,35 +520,17 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
         if (view !== generation || active.signal.aborted) return;
         cleanup = module.mountGroupPolicy(content, { request, signal: active.signal, readLibraries, policySections, makeRatingEditor, ownerId: state.invitationOwnerId });
     }
-    async function invitations(view, focus) {
+    async function invitations(focus, showSettings) {
         const signal = active.signal, discordInstalled = dependencies.some(item => item.id === 'discord' && item.available);
         const read = (path, lifetime = signal) => request(path, 'GET', undefined, false, lifetime);
         const write = async (path, payload, risk, lifetime = signal) => {
             if (signal.aborted || lifetime.aborted) throw new DOMException('View closed', 'AbortError');
-            const current = await read('workspace', lifetime);
+            const revision = payload.revision ?? (await read('workspace', lifetime)).revision;
             if (signal.aborted || lifetime.aborted) throw new DOMException('View closed', 'AbortError');
-            return request(path, 'POST', { ...payload, commandId: uuid(), revision: current.revision }, true, lifetime);
+            return request(path, 'POST', { ...payload, commandId: uuid(), revision }, true, lifetime);
         };
-        let policy, templates;
-        if (view === 'defaults') {
-            const [module, templates, current] = await Promise.all([loadModule(client.getUrl('AccountHub/invite-assets/invite-policy.mjs')),
-                loadModule(client.getUrl('AccountHub/assets/group-policy.mjs')), read('invitation-policy')]);
-            if (signal.aborted) return;
-            policy = current;
-            const policyRoot = make('section'); content.append(policyRoot);
-            const editTemplate = (group, lifetime, saved) => templates.editAccessTemplate(group, {
-                signal: lifetime, readLibraries, policySections, makeRatingEditor, ownerId: policy.ownerId,
-                seerrPermissionCatalog: policy.seerrPermissionCatalog, read,
-                save: (payload, templateSignal) => write('group-policy/commands/group.save', { payload }, undefined, templateSignal)
-            }, saved);
-            const dispose = await module.mountInvitationPolicy(policyRoot, { signal, policy, discordInstalled, read, write,
-                settingsDialog: templates.settingsDialog, editTemplate, reload: () => show() });
-            if (signal.aborted) { dispose(); return; }
-            cleanup = dispose;
-            if (policy.configured) return;
-        } else {
-            [policy, templates] = await Promise.all([read('invitation-policy'), read('group-policy/catalog').catch(() => null)]);
-        }
+        const [policy, templates] = await Promise.all([read('invitation-policy'), read('group-policy/catalog').catch(() => null)]);
+        if (signal.aborted) return;
         if (!window.AccountHubInvites) {
             inviteScript ||= new Promise((resolve, reject) => {
                 const script = make('script'); script.src = client.getUrl('AccountHub/invite-assets/invite-admin.js');
@@ -545,14 +541,48 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
             await inviteScript;
         }
         if (signal.aborted) return;
-        const container = make('section'); content.append(container);
-        const panel = await window.AccountHubInvites.mount(container, {
-            view, signal, policy, discordAvailable: discordInstalled && state.discord?.ok === true && state.discord?.data?.connected === true,
-            read, write, focus, templates: templates?.items
-        });
+        const config = { signal, policy, sessionToken: () => client.accessToken() === sessionToken ? sessionToken : null,
+            discordAvailable: discordInstalled && state.discord?.ok === true && state.discord?.data?.connected === true, read, write };
+        const container = make('section'), settings = make('details'), policyRoot = make('section');
+        settings.append(make('summary', 'Invitation settings'), policyRoot);
+        content.append(container, settings);
+        const panel = await window.AccountHubInvites.mount(container, { ...config, focus, templates: templates?.items });
         if (signal.aborted) { panel.dispose(); return; }
-        const disposePolicy = cleanup;
-        cleanup = () => { disposePolicy?.(); panel.dispose(); };
+        let disposePolicy, disposeLegacy, loadingSettings = false;
+        cleanup = () => { disposeLegacy?.(); disposePolicy?.(); panel.dispose(); };
+        async function openSettings() {
+            if (signal.aborted || loadingSettings || disposePolicy) return;
+            loadingSettings = true;
+            policyRoot.replaceChildren(make('p', 'Loading invitation settings…'));
+            try {
+                const [module, templateEditor, settingsPolicy] = await Promise.all([loadModule(client.getUrl('AccountHub/invite-assets/invite-policy.mjs')),
+                    loadModule(client.getUrl('AccountHub/assets/group-policy.mjs')), read('invitation-policy')]);
+                if (signal.aborted) return;
+                const editTemplate = (group, lifetime, saved) => templateEditor.editAccessTemplate(group, {
+                    signal: lifetime, readLibraries, policySections, makeRatingEditor, ownerId: policy.ownerId,
+                    seerrPermissionCatalog: policy.seerrPermissionCatalog, read,
+                    save: (payload, templateSignal) => write('group-policy/commands/group.save', { payload }, undefined, templateSignal)
+                }, saved);
+                policyRoot.replaceChildren();
+                const profileRoot = make('section'); policyRoot.append(profileRoot);
+                const dispose = await module.mountInvitationPolicy(profileRoot, { signal, policy: settingsPolicy, discordInstalled, read, write,
+                    settingsDialog: templateEditor.settingsDialog, editTemplate, reload: () => show('Invitations', null, true) });
+                if (signal.aborted) { dispose(); return; }
+                disposePolicy = dispose;
+                if (!settingsPolicy.configured) {
+                    const legacy = make('section'); policyRoot.append(legacy);
+                    const legacyPanel = await window.AccountHubInvites.mount(legacy, { ...config, view: 'defaults' });
+                    if (signal.aborted) legacyPanel.dispose();
+                    else disposeLegacy = legacyPanel.dispose;
+                }
+            } catch (error) {
+                if (signal.aborted) return;
+                disposePolicy?.(); disposePolicy = undefined;
+                policyRoot.replaceChildren(make('p', 'Invitation settings could not load.'), button('Retry', openSettings));
+            } finally { loadingSettings = false; }
+        }
+        settings.addEventListener('toggle', () => { if (settings.open) void openSettings(); }, { signal });
+        if (showSettings) { settings.open = true; void openSettings(); }
     }
     function audit() {
         const filter=field('Event code (optional)',''),rows=make('div'),toolbar=make('div'),integrity=make('p');let auditSkip=0,querying=false;
@@ -662,10 +692,10 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
     let visible = true, mounted = false, routedHash;
     const hidden = () => { visible = false; mounted = false; active.abort(); generation++; cleanup?.(); cleanup = undefined; content.replaceChildren(); status.textContent = ''; };
     const route = (refresh = false, reopen = false) => {
-        const id = invitationDestination(), hash = location.hash;
-        if (id && (routedHash !== hash || reopen)) {
-            routedHash = hash; mounted = true; void show('Invitations', id);
-        } else if (!id) {
+        const destination = invitationDestination(), hash = location.hash;
+        if (destination && (routedHash !== hash || reopen)) {
+            routedHash = hash; mounted = true; void show('Invitations', destination.invitationId, destination.showSettings);
+        } else if (!destination) {
             routedHash = null;
             if (refresh && !mounted) { mounted = true; void show(); }
         }

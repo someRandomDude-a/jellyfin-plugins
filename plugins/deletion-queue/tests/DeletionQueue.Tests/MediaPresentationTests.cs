@@ -61,8 +61,10 @@ public sealed class MediaPresentationTests : IDisposable
             "GetUserDto" => new UserDto { Policy = new UserPolicy { IsDisabled = ownerDisabled } },
             _ => throw new NotSupportedException(method.Name)
         });
+        var targets = new TargetResolver(library, users, runtime, null!, null!);
+        var identity = new LiveIdentity(users);
         service = new(runtime, library, manager, persistence, paths, new ArtworkRenderer(), TimeProvider.System,
-            new TargetResolver(library, users, runtime, null!, null!), new LiveIdentity(users));
+            targets, identity, workflows: new(identity, targets, TimeProvider.System));
     }
     private Task Add(IEnumerable<Guid> ids)
     {

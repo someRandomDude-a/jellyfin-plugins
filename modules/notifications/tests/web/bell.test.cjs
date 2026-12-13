@@ -74,7 +74,7 @@ function harness({ href = 'https://example.test/jellyfin/web/index.html#/home', 
         window.isSecureContext=true;window.PushManager={};window.Notification={permission,requestPermission:async()=>{pushEvents.push({kind:'permission'});if(permissionGate)await permissionGate;window.Notification.permission=permissionResult;return permissionResult;}};window.navigator={serviceWorker:{addEventListener:(name,handler)=>listeners['worker:'+name]=handler,getRegistration:async()=>registration,register:async(url,options)=>{pushEvents.push({kind:'register',url,options});return registration;}}};
     }
     const context = vm.createContext({ window, document, location:page, innerWidth: 1024, innerHeight: 768,
-        URL,Uint8Array,TextEncoder,atob,AbortController,
+        URL,URLSearchParams,Uint8Array,TextEncoder,atob,AbortController,
         // Keep real SHA-256 bytes, but resolve on the microtask queue: this
         // synthetic timer harness cannot drain Node's WebCrypto worker pool.
         // Otherwise five event-loop turns can finish before a cleanup digest,

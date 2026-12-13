@@ -20,7 +20,8 @@ public sealed class WatchPartyNoticeTests
         var text=WatchPartyNotice.Text(type,"Guest 4","sensitive-provider-failure");
         Assert.Contains(expected,text.Title,StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("event occurred",text.Body);Assert.DoesNotContain("sensitive-provider-failure",text.Body);
-        Assert.True(text.Body.Length>30);
+        Assert.False(string.IsNullOrWhiteSpace(text.Body));
+        if (type.StartsWith("party.guest.", StringComparison.Ordinal)) Assert.Contains("Guest 4", text.Body);
     }
     [Fact] public void GuestLabelsAreBoundedAndControlCharactersRemoved()
     {

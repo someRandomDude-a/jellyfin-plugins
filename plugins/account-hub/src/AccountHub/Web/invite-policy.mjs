@@ -4,16 +4,17 @@ export async function mountInvitationPolicy(root, api) {
     const alive = () => !closed && !api.signal?.aborted;
     const el = (tag, text) => { const n = document.createElement(tag); if (text) n.textContent = text; return n; };
     const status = el('p'); status.setAttribute('role', 'status'); root.append(el('h2', 'Invitation settings'), status);
-    const panel = el('div'); root.append(panel);
+    const panel = el('div'), review = el('section'); root.append(review, panel);
     const initial = api.policy || await api.read('invitation-policy');
     if (!alive()) return () => {};
     let templates = initial.ownerId ? (await api.read('group-policy/catalog')).items : [];
     if (!alive()) return () => {};
-    let settings = structuredClone(initial.settings);
+    let baseline = initial.settings, revision = initial.revision;
+    let settings = structuredClone(baseline);
     const userSettings = new Map(settings.users.map(u => [u.userId, u]));
     function field(parent, name, value, options) {
         const wrap = el('div'), label = el('label', name), n = el(options ? 'select' : 'input');
-        n.id = 'invitation-policy-' + crypto.randomUUID(); label.htmlFor = n.id;
+        n.id = 'invitation-policy-' + newId(); label.htmlFor = n.id;
         if (options) { for (const [text, v] of options) n.append(new Option(text, v)); n.value = value ?? ''; n.className = 'emby-select'; n.setAttribute('is', 'emby-select'); }
         else { n.type = typeof value === 'boolean' ? 'checkbox' : typeof value === 'number' ? 'number' : 'text'; if (n.type === 'checkbox') n.checked = value; else n.value = value ?? ''; n.className = n.type === 'checkbox' ? 'emby-checkbox' : 'emby-input'; }
         if (n.type === 'checkbox') {
@@ -148,7 +149,7 @@ export async function mountInvitationPolicy(root, api) {
     drawProfiles();
     button(panel, 'Add invite profile', () => {
         if (settings.profiles.length >= 100) throw Error('Maximum 100 profiles.');
-        editProfile({ id: crypto.randomUUID(), name: 'New invite profile', groupId: null, minUses: 1, maxUses: 1, defaultUses: 1,
+        editProfile({ id: newId(), name: 'New invite profile', groupId: null, minUses: 1, maxUses: 1, defaultUses: 1,
             minExpiryMinutes: 15, maxExpiryMinutes: 10080, defaultExpiryMinutes: 10080, dailyLimit: 5, approval: null, requireDiscord: false, seerr: null });
     });
     button(panel, 'Create access template', () => api.editTemplate(undefined, api.signal, refreshTemplates));
@@ -287,10 +288,118 @@ export async function mountInvitationPolicy(root, api) {
         clearTimeout(searchTimer); loading?.abort();
         searchTimer = setTimeout(() => { if (alive()) void users(0).catch(report); }, 300);
     };
-    button(panel, 'Save invitation settings', async () => {
-        const value = { ...settings, defaultAllowed: false, defaultApproval: defaultApproval.checked, mandatoryApproval: mandatory.checked,
-            defaultProfileId: defaultProfile.value || null, profiles: settings.profiles.map(p => ({ ...p, seerr: null })), users: [...userSettings.values()].filter(u => u.allowed !== null || u.profileId !== null) };
-        await api.write('invitation-policy', { settings: value });
+    const draft = () => ({ ...settings, defaultAllowed: false, defaultApproval: defaultApproval.checked, mandatoryApproval: mandatory.checked,
+        defaultProfileId: defaultProfile.value || null, profiles: settings.profiles.map(p => ({ ...p, seerr: null })),
+        users: [...userSettings.values()].filter(u => u.allowed !== null || u.profileId !== null) });
+    const fields = [
+        ['defaultApproval', 'Default approval', defaultApproval],
+        ['mandatoryApproval', 'Mandatory approval', mandatory],
+        ['defaultProfileId', 'Default invite profile', defaultProfile]
+    ];
+    function applyDraft(value) {
+        settings = value;
+        defaultApproval.checked = value.defaultApproval;
+        mandatory.checked = value.mandatoryApproval;
+        userSettings.clear();
+        for (const user of value.users) userSettings.set(user.userId, user);
+        drawProfiles();
+        refreshDefaultChoices();
+        defaultProfile.value = value.defaultProfileId || '';
+        if (loaded) drawUsers();
+    }
+    async function refreshPolicy() {
+        panel.inert = true;
+        const heading = el('h3', 'Loading saved invitation settings…'); heading.tabIndex = -1;
+        review.replaceChildren(heading); heading.focus();
+        let latest;
+        try {
+            latest = await api.read('invitation-policy');
+        } catch (error) {
+            if (!alive() || error.name === 'AbortError') return;
+            heading.textContent = 'Could not load saved invitation settings';
+            const retry = button(review, 'Retry loading settings', refreshPolicy);
+            retry.focus();
+            return;
+        }
+        if (!alive()) return;
+        const local = draft(), saved = latest.settings, conflicts = [];
+        const comparable = value => JSON.stringify(value, (key, item) => {
+            if (key === 'authorizedBy') return undefined;
+            if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+            return Object.fromEntries(Object.keys(item).sort().map(name => [name, item[name]]));
+        });
+        const equal = (a, b) => comparable(a) === comparable(b);
+        let focusTarget = save;
+        function merge(before, mine, current, label, control, set) {
+            if (equal(mine, before) || equal(mine, current)) return;
+            if (focusTarget === save) focusTarget = control;
+            if (equal(current, before)) { set(mine); return; }
+            conflicts.push({ mine, current, label, set });
+        }
+        const combined = structuredClone(saved);
+        const mergedRows = {};
+        for (const [key, label, control] of fields)
+            merge(baseline[key], local[key], saved[key], label, control, value => { combined[key] = value; });
+        for (const [key, id, area] of [['profiles', 'id', profileArea], ['users', 'userId', people]]) {
+            const before = new Map(baseline[key].map(row => [row[id], row]));
+            const current = new Map(saved[key].map(row => [row[id], row]));
+            const mine = new Map(local[key].map(row => [row[id], row]));
+            for (const keyId of new Set([...before.keys(), ...mine.keys()])) {
+                const label = key === 'profiles' ? 'Profile: ' + (mine.get(keyId)?.name ?? current.get(keyId)?.name) :
+                    'User override: ' + (visibleUsers.find(user => user.id === keyId)?.username ?? keyId);
+                merge(before.get(keyId), mine.get(keyId), current.get(keyId), label, area, value => {
+                    if (value) current.set(keyId, value); else current.delete(keyId);
+                });
+            }
+            mergedRows[key] = current;
+        }
+        const finish = () => {
+            baseline = saved; revision = latest.revision;
+            applyDraft({ ...combined, profiles: [...mergedRows.profiles.values()], users: [...mergedRows.users.values()] });
+            review.replaceChildren(); panel.inert = false;
+            status.textContent = 'Saved settings refreshed. Review your draft before saving again.';
+            if (focusTarget === people) overrides.open = true;
+            if (focusTarget === profileArea) {
+                const profile = profileArea.querySelector('button');
+                if (profile) focusTarget = profile;
+            }
+            if (focusTarget === profileArea) profileArea.tabIndex = -1;
+            focusTarget.focus();
+        };
+        if (!conflicts.length) { finish(); return; }
+        heading.textContent = 'Review overlapping invitation settings';
+        const decisions = conflicts.map(({ mine, current, label, set }) => {
+            const choice = field(review, label, '', [['Choose a version', ''], ['Use saved value', 'saved'], ['Keep my value', 'draft']]);
+            choice.required = true;
+            const details = el('details'); details.append(el('summary', 'Compare values'));
+            for (const [caption, value] of [['Saved', current], ['Your draft', mine]]) {
+                const code = el('pre'); code.tabIndex = 0; code.setAttribute('aria-label', caption);
+                const text = JSON.stringify(value, (key, item) => key === 'authorizedBy' ? undefined : item, 2) ?? 'Not set';
+                if (window.SuiteAdminUI?.renderCode) window.SuiteAdminUI.renderCode(code, text, 'json');
+                else code.textContent = text;
+                details.append(el('p', caption), code);
+            }
+            review.append(details);
+            return { choice, set, current, mine };
+        });
+        button(review, 'Apply reviewed choices', () => {
+            if (!decisions.every(({ choice }) => choice.reportValidity())) return;
+            for (const { choice, set, current, mine } of decisions) set(choice.value === 'saved' ? current : mine);
+            finish();
+        });
+        decisions[0].choice.focus();
+    }
+    const save = button(panel, 'Save invitation settings', async () => {
+        const value = draft();
+        try {
+            await api.write('invitation-policy', { settings: value, revision });
+        } catch (error) {
+            if (!alive() || error.name === 'AbortError') return;
+            if (error.code !== 'revision_changed' && (error.commandRejected || error.status >= 400 && error.status < 500 && error.status !== 408)) throw error;
+            await refreshPolicy();
+            return;
+        }
+        baseline = value; revision++;
         if (alive()) status.textContent = 'Invitation settings saved.';
     });
     button(panel, 'Check queued Seerr onboarding', async () => {
@@ -307,3 +416,5 @@ export async function mountInvitationPolicy(root, api) {
     api.signal?.addEventListener('abort', dispose, { once: true });
     return dispose;
 }
+const newId = () => crypto.randomUUID?.() ?? '10000000-1000-4000-8000-100000000000'.replace(/[018]/g,
+    digit => (Number(digit) ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> Number(digit) / 4).toString(16));

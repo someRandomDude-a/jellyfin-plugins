@@ -11,8 +11,16 @@ public static class WorkflowEvaluator
     public static WorkflowEvaluation Evaluate(WorkflowGraph graph, WorkflowRuntimeState saved, WorkflowContext context) =>
         Evaluate(graph, saved, context, null, false);
 
+    public static (WorkflowPresentationAction[] Actions, IReadOnlyDictionary<string, DateTimeOffset> ActiveDelays)
+        RefreshArtwork(WorkflowGraph graph, WorkflowRuntimeState saved, WorkflowContext context, IReadOnlySet<string> committedArtwork)
+    {
+        var preview = Evaluate(graph, saved, context with { Preview = true }, null, true, committedArtwork);
+        return (preview.PresentationActions, preview.Outcome == WorkflowOutcome.Cancel
+            ? new Dictionary<string, DateTimeOffset>() : preview.ActiveArtworkDelays);
+    }
+
     internal static WorkflowEvaluation Evaluate(WorkflowGraph graph, WorkflowRuntimeState saved, WorkflowContext context,
-        IReadOnlySet<string>? replayPulses, bool continuation)
+        IReadOnlySet<string>? replayPulses, bool continuation, IReadOnlySet<string>? committedArtwork = null)
     {
         WorkflowGraphRules.Validate(graph);
         ValidateState(saved, context);
@@ -32,6 +40,7 @@ public static class WorkflowEvaluator
         }
         var nodes = graph.Nodes.ToDictionary(n => n.Id);
         var outputs = new Dictionary<string, Dictionary<string, WorkflowValue>>();
+        var activeDelays = new Dictionary<string, DateTimeOffset>();
         var newNotices = new List<WorkflowNotificationIntent>();
         var consentScopes = new Dictionary<string, string>(StringComparer.Ordinal);
         var consentReceipts = WorkflowNotifications.ConsentReceipts(state);
@@ -44,7 +53,13 @@ public static class WorkflowEvaluator
         WorkflowValue Input(WorkflowNode node, string port)
         {
             var kind = WorkflowGraphRules.Inputs(node)[port];
-            var values = graph.Wires.Where(w => w.To == node.Id && w.Input == port).Select(w => EvaluateNode(nodes[w.From])[w.Output]).ToArray();
+            var values = graph.Wires.Where(w => w.To == node.Id && w.Input == port).Select(w =>
+            {
+                var source = nodes[w.From];
+                var value = EvaluateNode(source)[w.Output];
+                return committedArtwork is not null && port.StartsWith("value-", StringComparison.Ordinal) &&
+                    source.Kind == WorkflowNodeKind.Delay && !activeDelays.ContainsKey(source.Id) ? Unavailable(kind) : value;
+            }).ToArray();
             return Merge(kind, values);
         }
 
@@ -138,9 +153,14 @@ public static class WorkflowEvaluator
                         ["unmatchedUsers"] = WorkflowValue.UserList(results.Where(p => p.Value == false).Select(p => p.Key)) with { UnavailableReason = numberInput.UnavailableReason }
                     }; break;
                 case WorkflowNodeKind.Delay:
-                    var active = Input(node, "in").Boolean;
+                    var delayInput = Input(node, "in");
+                    var active = delayInput.Boolean;
                     if (active == false) state.DelayStarts.Remove(node.Id);
                     else if (active == true) state.DelayStarts.TryAdd(node.Id, context.Now);
+                    if (committedArtwork is not null && active == true && delayInput.UnavailableReason is null &&
+                        fingerprint == saved.ExecutionFingerprint && saved.DelayStarts.TryGetValue(node.Id, out var committedStart) &&
+                        committedStart <= context.Now)
+                        activeDelays[node.Id] = committedStart.AddSeconds(node.DelaySeconds);
                     var elapsed = state.DelayStarts.TryGetValue(node.Id, out var start) ? Math.Max(0, (context.Now - start).TotalSeconds) : 0;
                     result = new()
                     {
@@ -161,7 +181,9 @@ public static class WorkflowEvaluator
         var remove = graph.Nodes.Any(n => (n.Kind == WorkflowNodeKind.Remove || n is { Kind: WorkflowNodeKind.Action, ActionKind: WorkflowActionKind.RemoveMedia })
             && outputs[n.Id]["out"] is { Boolean: true, UnavailableReason: null });
         var presentation = cancel ? [] : graph.Nodes
-            .Where(n => n.Kind == WorkflowNodeKind.Action && n.ActionKind != WorkflowActionKind.RemoveMedia && outputs[n.Id]["out"] is { Boolean: true, UnavailableReason: null })
+            .Where(n => n.Kind == WorkflowNodeKind.Action && (committedArtwork is null
+                ? n.ActionKind != WorkflowActionKind.RemoveMedia && outputs[n.Id]["out"] is { Boolean: true, UnavailableReason: null }
+                : n.ActionKind == WorkflowActionKind.UpdateArtwork && committedArtwork.Contains(n.Id)))
              .Select(n => new WorkflowPresentationAction(n.Id, n.ActionKind!.Value, n.CollectionId)
              {
                  ArtworkValues = n.ActionKind != WorkflowActionKind.UpdateArtwork ? null :
@@ -201,6 +223,7 @@ public static class WorkflowEvaluator
          {
               EmittedPulses = emitted.Order(StringComparer.Ordinal).ToArray(),
               PresentationActions = presentation,
+              ActiveArtworkDelays = activeDelays,
             RecipientsByNode = graph.Nodes.Where(n => n.Kind is WorkflowNodeKind.Consent or WorkflowNodeKind.Notification).ToDictionary(n => n.Id,
                 n => Input(n, "users") is { UnavailableReason: null } users ? users.Users : [])
         };

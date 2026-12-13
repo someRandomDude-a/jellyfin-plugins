@@ -43,7 +43,8 @@ public sealed class HubIntegration(PartyStore store, HubOutbox outbox, AccountHu
     private void Event(HubDomainEvent value)
     {
         var config = configuration();
-        if (config.NotificationMode != NotificationMode.Disabled && (config.NotificationMode == NotificationMode.Local || !config.HubIntegrationEnabled))
+        if (!WatchPartyNotice.ConfirmedInPlace(value.Type) && config.NotificationMode != NotificationMode.Disabled &&
+            (config.NotificationMode == NotificationMode.Local || !config.HubIntegrationEnabled))
             NativeNotice(value.Type, value.Owner == Guid.Empty ? policies.Administrators() : [value.Owner], WatchPartyNotice.Text(value.Type,value.GuestLabel,value.Reason).Body);
         Publish(value);
     }
@@ -82,12 +83,11 @@ public sealed class HubIntegration(PartyStore store, HubOutbox outbox, AccountHu
             var config = configuration();if (!config.HubIntegrationEnabled) return;
             var now = DateTimeOffset.UtcNow;var id = Guid.NewGuid();
             var metadata = new { partyId = value.PartyId, guestLabel = value.GuestLabel, reason = value.Reason, policy };
-            if (config.NotificationMode is NotificationMode.Auto or NotificationMode.Hub)
+            if (!WatchPartyNotice.ConfirmedInPlace(value.Type) && config.NotificationMode is NotificationMode.Auto or NotificationMode.Hub)
             {
                 var participants = value.Type switch
                 {
                     "party.started" => value.Participants.Append(value.Owner).ToArray(),
-                    "party.invite.created" or "party.invite.revoked" => [value.Owner],
                     "party.ended" => value.Participants.Append(value.Owner).Concat(policies.Administrators()).ToArray(),
                     _ => new[] { value.Owner }.Concat(policies.Administrators()).ToArray()
                 };
