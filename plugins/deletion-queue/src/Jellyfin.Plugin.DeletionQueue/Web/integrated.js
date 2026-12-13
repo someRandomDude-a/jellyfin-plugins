@@ -196,10 +196,12 @@
             const row = node('label', undefined, wholeSeries ? 'dq-scope-choice dq-season-choice' : 'dq-scope-choice');
             const control = node('input'); control.type = 'radio'; control.name = name;
             control.addEventListener('change', () => { whole.checked = false; select(choice); });
-            const marker = node('span', undefined, 'dq-scope-marker'); marker.setAttribute('aria-hidden', 'true');
             const copy = node('span', undefined, 'dq-choice-copy');
             copy.append(node('strong', choice.label));
             if (choice.existing) copy.append(node('span', 'Request in progress', 'dq-choice-status'));
+            const marker = wholeSeries ? node('span', 'check', 'dq-season-selected material-icons') :
+                node('span', undefined, 'dq-scope-marker');
+            marker.setAttribute('aria-hidden', 'true');
             row.append(control, marker, copy);
             if (wholeSeries) row.append(seasonArtwork(choice));
             rows.append(row);
@@ -212,7 +214,9 @@
         const allSeasons = node('label', undefined, 'dq-whole-choice');
         const allCopy = node('span', undefined, 'dq-choice-copy');
         allCopy.append(node('strong', 'Whole series'), node('span', wholeSeries.existing ? 'Request in progress' : 'Include every season', 'dq-choice-status'));
-        allSeasons.append(whole, allCopy);
+        whole.setAttribute('role', 'switch');
+        const slider = node('span', undefined, 'dq-whole-slider'); slider.setAttribute('aria-hidden', 'true');
+        allSeasons.append(whole, slider, allCopy);
         whole.addEventListener('change', () => {
             const activeSeason = fields.querySelector('input:checked');
             if (activeSeason) activeSeason.checked = false;

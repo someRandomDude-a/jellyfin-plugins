@@ -45,15 +45,31 @@
 .dq-scope-choice:has(:focus-visible) { outline: 2px solid var(--theme-primary-color, currentColor); outline-offset: -3px; }
 .dq-scope-title { margin: 0 0 .65em; overflow-wrap: anywhere; }
 .dq-panel .dq-whole-choice {
-    display: flex; align-items: center; gap: .9em; margin: 0 0 1em; padding: .85em 1em;
+    position: relative; display: flex; align-items: center; gap: .9em; margin: 0 0 1em; padding: .85em 1em;
     border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: .75em; cursor: pointer;
 }
-.dq-whole-choice > input {
-    inline-size: 1.5em; block-size: 1.5em; flex: none; margin: 0; accent-color: var(--theme-primary-color, auto);
+.dq-whole-choice > input { position: absolute; inline-size: 1px; block-size: 1px; margin: 0; opacity: 0; }
+.dq-whole-slider {
+    display: flex; align-items: center; flex: none;
+    inline-size: 3.35em; block-size: 1.85em; box-sizing: border-box; padding: .2em;
+    border: 1px solid currentColor; border-radius: 2em;
+    background: color-mix(in srgb, currentColor 10%, transparent);
 }
-.dq-whole-choice:has(:checked), .dq-panel .dq-season-choice:has(:checked) {
+.dq-whole-slider::before {
+    content: ''; inline-size: 1.25em; block-size: 1.25em; border-radius: 50%; background: currentColor;
+    transition: transform .16s ease-out;
+}
+.dq-whole-choice :checked + .dq-whole-slider {
+    background: color-mix(in srgb, var(--theme-primary-color, currentColor) 28%, transparent);
+}
+.dq-whole-choice :checked + .dq-whole-slider::before { transform: translateX(1.55em); }
+.dq-whole-choice :checked + .dq-whole-slider:dir(rtl)::before { transform: translateX(-1.55em); }
+@media (prefers-reduced-motion: reduce) { .dq-whole-slider::before { transition: none; } }
+.dq-whole-choice:has(:checked), .dq-panel .dq-season-choice:has(:checked),
+.dq-whole-choice:has(:checked) + .dq-scope-choices .dq-season-choice {
     background: color-mix(in srgb, var(--theme-primary-color, currentColor) 12%, transparent);
     border-color: var(--theme-primary-color, currentColor);
+    box-shadow: inset 0 0 0 1px var(--theme-primary-color, currentColor);
 }
 .dq-whole-choice:has(:focus-visible) { outline: 2px solid var(--theme-primary-color, currentColor); outline-offset: -3px; }
 .dq-choice-copy { display: grid; gap: .15em; min-inline-size: 0; overflow-wrap: anywhere; }
@@ -63,9 +79,16 @@
     gap: .65em; padding: .35em .15em .15em;
 }
 .dq-panel .dq-season-choice {
-    display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .55em .65em;
-    align-content: start; margin: 0; padding: .45em .55em .65em;
+    display: grid; gap: .55em; align-content: start; margin: 0; padding: .45em .55em .65em;
 }
+.dq-season-selected {
+    position: absolute; z-index: 1; inset-block-start: .9rem; inset-inline-end: .95rem;
+    display: none; place-items: center; inline-size: 1.6rem; block-size: 1.6rem; border-radius: 50%;
+    font-size: 1.1rem; color: var(--jf-palette-text-primary, CanvasText);
+    background: var(--jf-palette-background-paper, Canvas);
+}
+.dq-season-choice:has(:checked) .dq-season-selected,
+.dq-whole-choice:has(:checked) + .dq-scope-choices .dq-season-selected { display: grid; }
 .dq-season-art {
     position: relative; grid-area: 1 / 1 / 2 / -1; display: grid; place-items: center;
     aspect-ratio: 16 / 10; overflow: hidden; border-radius: .4em;

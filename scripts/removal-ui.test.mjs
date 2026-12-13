@@ -218,7 +218,8 @@ test('episode context opens scope choices and submits only the explicitly confir
         const control = text => [...f.d.querySelectorAll('dialog button')].find(b => b.textContent === text);
         const seasonControls = () => [...f.d.querySelectorAll('dialog input[type=radio]')];
         const pick = number => { seasonControls()[number - 1].click(); control('Review selection').click(); };
-        const whole = f.d.querySelector('dialog input[type=checkbox]');
+        const whole = f.d.querySelector('dialog input[role=switch]');
+        assert(whole);
         assert(control('Review selection').disabled);
         const artwork = f.d.querySelector('dialog img');
         assert.equal(artwork.getAttribute('src'), `https://test.invalid/suite/Items/${first}/Images/Primary?maxWidth=320&maxHeight=240`);
