@@ -206,6 +206,13 @@ public sealed class DirectArrExecutionGateway(QueueRuntime runtime, ArrTargetRes
 
     private ManualEntryPoint? CurrentManualEntry(QueueState state, RequestContribution origin)
     {
+        if (state.RuleWorkflows is not null)
+        {
+            var caller = identity.Account(origin.UserId);
+            if (!RequestWorkflowRules.ManualAllowed(state, caller)) return null;
+            var rule = RequestWorkflowRules.ManualEntry(state, caller);
+            return rule?.Id == origin.EntryPointId ? rule : null;
+        }
         if (state.RequestWorkflows is null) return null;
         var selected = WorkflowGraphRules.SelectEntryPoint(state.RequestWorkflows, identity.Account(origin.UserId), new HashSet<string>(StringComparer.Ordinal));
         return selected is not null && selected.Authority != ProposalAuthority.Denied &&
@@ -239,7 +246,8 @@ public sealed class DirectArrExecutionGateway(QueueRuntime runtime, ArrTargetRes
         {
             if (origin.Kind == RequestContributionKind.Manual) return Task.FromResult(true);
             var config = rules.ReadForQueue(s => s.Configuration);
-            if (!config.Enabled || config.ActorId != origin.UserId || !config.Rules.Any(r => r.Enabled && r.Id == origin.RuleId && r.HandlerId == origin.HandlerId))
+            if (!config.Enabled || config.ActorId != origin.UserId || !config.Rules.Any(r => r.Enabled && r.Id == origin.RuleId &&
+                (state.RuleWorkflows is not null || r.HandlerId == origin.HandlerId)))
                 return Task.FromResult(false);
             return automaticRules.MatchesAsync(new(origin.UserId, proposal.Target.JellyfinItemId, origin.RuleId!), ct);
         }

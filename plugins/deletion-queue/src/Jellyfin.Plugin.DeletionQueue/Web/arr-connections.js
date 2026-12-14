@@ -183,7 +183,7 @@
         optIn.append(allow, document.createTextNode(source === 'radarr' ? 'Allow Radarr to remove movie files' : 'Allow Sonarr to remove series and season files'));
         const permission = make('div'); permission.className = 'dq-connection-permission';
         permission.append(optIn);
-        const effectHelp = window.SuiteAdminUI?.help?.('This permits the scheduled task to remove the exact verified files when a request passes its handler and safety checks. Leave it off to use this provider for metadata only.', 'Removal permission help');
+        const effectHelp = window.SuiteAdminUI?.help?.('This permits the scheduled task to remove the exact verified files when a request passes its rule and safety checks. Leave it off to use this provider for metadata only.', 'Removal permission help');
         if (effectHelp) permission.append(effectHelp);
         const review = make('div'); review.hidden = true;
         form.append(urlContainer,keyContainer,paths,permission,actions,status,review);section.append(heading,removal,form);

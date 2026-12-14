@@ -4,14 +4,17 @@ using AccountHub.Api;
 using DeletionQueue.Core;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.AutomaticDeletionRequests;
+using Jellyfin.Plugin.DeletionQueue;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Users;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AutomaticDeletionRequests.Tests;
 
@@ -65,6 +68,7 @@ public sealed class ConsolidatedRuntimeTests
         public string SubmissionResponse = "{}";
         public int Submissions;
         public bool LoseResponseAfterCommit;
+        public SessionInfo[] Playing = [];
         private readonly QueueState history = new();
 
         public RuleFixture(string match)
@@ -89,11 +93,13 @@ public sealed class ConsolidatedRuntimeTests
             provider = services.BuildServiceProvider();
             var users = Fake<IUserManager>((m, _) => m.Name switch {
                 "GetUserById" => Actor,
+                "GetUsers" => new[] { Actor },
                 "GetUserDto" => new UserDto { Id = Actor.Id, Policy = new UserPolicy { IsAdministrator = Administrator } },
                 _ => throw new NotSupportedException(m.Name)
             });
             var library = Fake<ILibraryManager>((m, _) => {
                 if (m.Name == "GetItemList") return new BaseItem[] { Item };
+                if (m.Name == "GetItemById") return Item;
                 if (m.Name != "GetVirtualFolders") throw new NotSupportedException(m.Name);
                 var folders = new List<VirtualFolderInfo> { new() { ItemId = Scope.ToString() } };
                 return m.ReturnType.IsArray ? folders.ToArray() : folders;
@@ -101,7 +107,12 @@ public sealed class ConsolidatedRuntimeTests
             var rule = new Rule("r", "Synthetic rule", true, match,
                 [new("year", "less", JsonSerializer.SerializeToElement(2000)), new("seerr.ownRequest", "not-equals", JsonSerializer.SerializeToElement(false))]);
             Store.Write(s => { s.Configuration = new(1, true, Actor.Id, Scope, 24, [rule]); return true; });
-            Runner = new(Store, library, users, new(provider), submissionHistory: new(() => history));
+            var sessions = Fake<ISessionManager>((m, _) => m.Name == "get_Sessions" ? Playing : throw new NotSupportedException(m.Name));
+            var data = Fake<IUserDataManager>((m, _) => m.Name == "GetUserData"
+                ? new UserItemData { Key = "fixture", Played = true, LastPlayedDate = DateTime.UtcNow.AddDays(-20) }
+                : throw new NotSupportedException(m.Name));
+            Runner = new(Store, library, users, new(provider), native: new(library, users, data, livePlayback: new(sessions)),
+                submissionHistory: new(() => history));
         }
 
         public async Task<bool> ValidateAsync()
@@ -136,6 +147,59 @@ public sealed class ConsolidatedRuntimeTests
         using var fixture = new RuleFixture("any");
         fixture.ReadMetadata = () => { fixture.Administrator = false; return Task.FromResult("{}"); };
         Assert.False(await fixture.ValidateAsync());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PresentationRecheckWithdrawsArtworkAndCollectionOnARewatch(bool proposesRemoval)
+    {
+        using var fixture = new RuleFixture("any");
+        var threshold = new Condition("jellyfin.lastPlayedAt", "older-days", JsonSerializer.SerializeToElement(14));
+        var trigger = proposesRemoval ? "always" : "old";
+        var circuit = new RuleCircuit(3,
+        [
+            new("media", "metadata", 0, 0, []) { Source = MetadataCatalog.Find(threshold.Field)!.Source },
+            new("old", "condition", 0, 0, ["media"]) { Condition = threshold },
+            new("always", "value", 0, 0, []) { ValueType = "boolean", Value = JsonSerializer.SerializeToElement(true) },
+            new("remove", "delete", 0, 0, [proposesRemoval ? "old" : ""]),
+            new("overlay", "artwork", 0, 0, [trigger]) { PresetId = "leaving", ArtworkInputs = [], ArtworkFields = [] },
+            new("collection", "add-collection", 0, 0, [trigger]) { PresetId = "leaving-collection" }
+        ]);
+        fixture.Store.Write(state =>
+        {
+            state.Configuration = state.Configuration with { Rules = [state.Configuration.Rules[0] with { Circuit = circuit }] };
+            return true;
+        });
+        var settings = new MediaPresentationSettings
+        {
+            ArtworkPresets = [new("leaving", "Leaving soon", new(), new(), [])],
+            CollectionPresets = [new("leaving-collection", "Leaving soon", Guid.NewGuid())]
+        };
+        var intent = new RulePresentationIntent("r", fixture.Item.Id, fixture.Actor.Id, fixture.Scope, 1, 0, []);
+        var actions = await fixture.Runner.RecheckPresentationAsync(intent, settings, default);
+        Assert.Equal(new[] { "leaving", "leaving-collection" }, actions!.Select(action => action.PresetId));
+
+        fixture.Playing = [new SessionInfo(null!, NullLogger.Instance)
+        {
+            UserId = fixture.Actor.Id,
+            LastPlaybackCheckIn = DateTime.UtcNow,
+            FullNowPlayingItem = fixture.Item,
+            NowPlayingItem = new BaseItemDto { Id = fixture.Item.Id }
+        }];
+        Assert.Empty((await fixture.Runner.RecheckPresentationAsync(intent, settings, default))!);
+        var rule = fixture.Store.Read(state => state.Configuration.Rules[0]);
+        var preview = JsonSerializer.SerializeToElement(await fixture.Runner.TestAsync(rule, fixture.Item.Id, fixture.Scope, default));
+        Assert.Equal(0, preview.GetProperty("presentationActions").GetArrayLength());
+        if (proposesRemoval) Assert.False(await fixture.ValidateAsync());
+        Assert.Equal(0, fixture.Submissions);
+
+        fixture.Playing = [];
+        Assert.Equal(2, (await fixture.Runner.RecheckPresentationAsync(intent, settings, default))!.Length);
+        Assert.Equal(proposesRemoval, await fixture.ValidateAsync());
+
+        fixture.Administrator = false;
+        Assert.Null(await fixture.Runner.RecheckPresentationAsync(intent, settings, default));
     }
 
     [Fact]

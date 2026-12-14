@@ -110,33 +110,39 @@ public sealed class WorkflowSettingsApiTests : IDisposable
     public void SavesRequireConfirmationRevisionAndLeaveLivePolicyUntouched()
     {
         var state = runtime.Read(); var policy = JsonSerializer.Serialize(state.Policy);
-        var config = state.RequestWorkflows!;
-        Assert.Equal("WorkflowConfirmationRequired", Assert.Throws<QueueException>(() => controller.Save(new(Guid.NewGuid(), config, false))).Code);
-        controller.Save(new(Guid.NewGuid(), config, true));
-        Assert.Equal(1, runtime.Read().RequestWorkflows!.Revision);
+        var config = state.RuleWorkflows!.WithGraphs(state.RequestWorkflows);
+        var change = new SaveRuleWorkflows(Guid.NewGuid(), config.Revision, config.Manual, [], [], [], false);
+        Assert.Equal("WorkflowConfirmationRequired", Assert.Throws<QueueException>(() => controller.SaveRules(change)).Code);
+        controller.SaveRules(change with { ConfirmChanges = true });
+        Assert.Equal(1, runtime.Read().RuleWorkflows!.Revision);
         Assert.Equal(policy, JsonSerializer.Serialize(runtime.Read().Policy));
-        var stale = WorkflowPresets.FromPolicy(state.Policy);
-        Assert.Equal("RevisionChanged", Assert.Throws<QueueException>(() => controller.Save(new(Guid.NewGuid(), stale, true))).Code);
+        Assert.Equal("RevisionChanged", Assert.Throws<QueueException>(() =>
+            controller.SaveRules(change with { CommandId = Guid.NewGuid(), ConfirmChanges = true })).Code);
     }
 
     [Fact]
     public void ContributionPrioritiesHaveManualFirstDefaultsAndPersistOnlyValidConfirmedAdministratorChanges()
     {
-        var config = runtime.Read().RequestWorkflows!;
-        Assert.Equal(100, config.Handlers[0].ManualPriority); Assert.Equal(0, config.Handlers[0].AutomaticPriority);
-        config.Handlers[0] = config.Handlers[0] with { ManualPriority = 50, AutomaticPriority = 200 };
-        Assert.Throws<QueueException>(() => controller.Save(new(Guid.NewGuid(), config, false)));
-        Assert.Equal(100, runtime.Read().RequestWorkflows!.Handlers[0].ManualPriority);
-        controller.Save(new(Guid.NewGuid(), config, true));
-        var saved = runtime.Read().RequestWorkflows!;
-        Assert.Equal(50, saved.Handlers[0].ManualPriority); Assert.Equal(200, saved.Handlers[0].AutomaticPriority);
+        var state = runtime.Read();
+        var config = state.RuleWorkflows!.WithGraphs(state.RequestWorkflows);
+        Assert.Equal(100, config.Manual[0].RequestPriority);
+        var automatic = new AutomaticRuleWorkflow("fixture", true, 200, WorkflowPresets.EmptyHandler());
+        var change = new SaveRuleWorkflows(Guid.NewGuid(), config.Revision,
+            [config.Manual[0] with { RequestPriority = 50 }], [automatic], [], [], false);
+        Assert.Throws<QueueException>(() => controller.SaveRules(change));
+        Assert.Equal(100, runtime.Read().RuleWorkflows!.Manual[0].RequestPriority);
+        controller.SaveRules(change with { ConfirmChanges = true });
+        var saved = runtime.Read().RuleWorkflows!;
+        Assert.Equal(50, saved.Manual[0].RequestPriority); Assert.Equal(200, saved.Automatic[0].Priority);
+        Assert.Null(saved.Manual[0].Graph); // A priority edit keeps the immutable published graph reference.
         var before = JsonSerializer.Serialize(saved);
-        saved.Handlers[0] = saved.Handlers[0] with { AutomaticPriority = int.MaxValue };
-        Assert.Throws<QueueException>(() => controller.Save(new(Guid.NewGuid(), saved, true)));
-        Assert.Equal(before, JsonSerializer.Serialize(runtime.Read().RequestWorkflows));
+        var invalid = change with { CommandId = Guid.NewGuid(), Revision = saved.Revision,
+            Manual = [], Automatic = [automatic with { Priority = int.MaxValue }], ConfirmChanges = true };
+        Assert.Throws<QueueException>(() => controller.SaveRules(invalid));
+        Assert.Equal(before, JsonSerializer.Serialize(runtime.Read().RuleWorkflows));
         administrator = false;
-        Assert.Throws<QueueException>(() => controller.Save(new(Guid.NewGuid(), runtime.Read().RequestWorkflows!, true)));
-        Assert.Equal(before, JsonSerializer.Serialize(runtime.Read().RequestWorkflows));
+        Assert.Throws<QueueException>(() => controller.SaveRules(invalid));
+        Assert.Equal(before, JsonSerializer.Serialize(runtime.Read().RuleWorkflows));
     }
 
     [Fact]
@@ -156,7 +162,7 @@ public sealed class WorkflowSettingsApiTests : IDisposable
     }
 
     [Fact]
-    public void HandlerSavesAndPreviewsNamedArtworkWireBeforeDesignReferencesIt()
+    public void RuleSavesAndPreviewsNamedArtworkWireBeforeDesignReferencesIt()
     {
         runtime.Write(Guid.NewGuid(), "fixture", "Seed preset", state =>
         {
@@ -168,10 +174,10 @@ public sealed class WorkflowSettingsApiTests : IDisposable
              new("art", WorkflowNodeKind.Action) { ActionKind = WorkflowActionKind.UpdateArtwork,
                  PresetId = "fixture", ArtworkInputs = [new("score", WorkflowValueKind.Number)] }],
             [new("start", "out", "art", "in"), new("score", "value", "art", "value-score")]);
-        var config = runtime.Read().RequestWorkflows!;
-        config.Handlers[0] = config.Handlers[0] with { Graph = graph };
-        Assert.IsType<OkObjectResult>(controller.Save(new(Guid.NewGuid(), config, true)));
-        var saved = runtime.Read().RequestWorkflows!.Handlers[0].Graph;
+        var config = runtime.Read().RuleWorkflows!;
+        Assert.IsType<OkObjectResult>(controller.SaveRules(new(Guid.NewGuid(), config.Revision,
+            [config.Manual[0] with { Graph = graph }], [], [], [], true)));
+        var saved = runtime.Read().RuleWorkflows!.Manual[0].Graph!;
         var preview = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(controller.Preview(new(saved, null))).Value);
         Assert.Equal("42", preview.GetProperty("report").GetProperty("presentationActions")[0].GetProperty("ArtworkValues").GetProperty("score").GetString());
     }
@@ -235,16 +241,17 @@ public sealed class WorkflowSettingsApiTests : IDisposable
     public void EveryOperationRechecksNativeRoleSessionAndMutationOrigin()
     {
         var config = runtime.Read().RequestWorkflows!;
+        var change = new SaveRuleWorkflows(Guid.NewGuid(), 0, [], [], [], [], true);
         administrator = false;
         Assert.Equal("AccessDenied", Assert.Throws<QueueException>(() => controller.Get()).Code);
-        Assert.Equal("AccessDenied", Assert.Throws<QueueException>(() => controller.Save(new(Guid.NewGuid(), config, true))).Code);
+        Assert.Equal("AccessDenied", Assert.Throws<QueueException>(() => controller.SaveRules(change)).Code);
         Assert.Equal("AccessDenied", Assert.Throws<QueueException>(() => controller.Import(new("{}"))).Code);
         Assert.Equal("AccessDenied", Assert.Throws<QueueException>(() => controller.Export(new(config.Handlers[0], false))).Code);
         Assert.Equal("AccessDenied", Assert.Throws<QueueException>(() => controller.Preview(new(config.Handlers[0].Graph, null))).Code);
         administrator = true; enabled = false;
         Assert.Equal("AccessDenied", Assert.Throws<QueueException>(() => controller.Get()).Code);
         enabled = true; controller.Request.Headers.Origin = "https://other.example.test";
-        Assert.Equal("OriginRejected", Assert.Throws<QueueException>(() => controller.Save(new(Guid.NewGuid(), config, true))).Code);
+        Assert.Equal("OriginRejected", Assert.Throws<QueueException>(() => controller.SaveRules(change)).Code);
         Assert.Equal("OriginRejected", Assert.Throws<QueueException>(() => controller.Import(new("{}"))).Code);
         Assert.Equal("OriginRejected", Assert.Throws<QueueException>(() => controller.ImportHandlers(new("{}"))).Code);
         Assert.Equal("OriginRejected", Assert.Throws<QueueException>(() => controller.ImportEntries(new("{}"))).Code);

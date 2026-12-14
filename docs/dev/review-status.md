@@ -7,6 +7,74 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 
 ## Current suite
 
+### Candidate v1.2.0: rule-owned workflows and playback
+
+- A confirmed no-match withdraws the rule's artwork and collection intent and
+  clears its waiting delay when no independent origin can continue. Restoration
+  uses the existing ownership receipts; it preserves administrator artwork edits
+  and collection members added outside Deletion Requests.
+- Playback start and stop wake request reevaluation. Existing artwork and
+  collection intents are also rechecked in batches of at most 50 with a
+  20-second budget; the existing one-minute fallback covers metadata changes
+  without an event while there are outstanding effects. This does not scan the
+  library for new candidates. Last-played conditions use Jellyfin's saved history
+  and matching active native sessions. A rewatch can therefore invalidate a match
+  before Jellyfin saves a new timestamp. An episode in another season does not
+  change the selected season's last-played value. When playback stops, a short
+  rewatch below Jellyfin's resume threshold may leave the saved date unchanged.
+- Queue state advances from `3` to `4` at startup. A synthetic authenticated
+  migration interrupted before commit left revision `3` and the original
+  review snapshot intact. Retry/restart preserved a removal claim, consent
+  and separate approval, switched the pending review to its rule's workflow
+  fingerprint, and retained 100 manual and 50 automatic references to a
+  large shared graph without copying the graph into each rule.
+- Installed Linux x64 on Jellyfin 12.4: verified v1.1.1 archives created shared
+  route settings, one enabled and one disabled automatic rule, and existing
+  artwork and collection ownership. The candidate upgraded that stopped
+  storage and retained the same settings and receipt behavior after a second
+  boot. Each boot reported one migration. Native rewatch invalidated the
+  14-day match, restored the exact original image and removed only the
+  plugin-added member. A fresh match reapplied those effects. This exercised
+  the native playback API for a movie; exact sibling-season and independent
+  manual-origin behavior were covered by focused tests. The installed fixture
+  did not send a destructive provider command or seed an in-flight removal.
+- Installed Chromium loaded the migrated permissions and delay, the automatic
+  rule test, and its inline request workflow. The clean installed API fixture
+  also verified revision-bound saves, same-origin and native role checks and
+  refusal of the former handler write URL. Physical devices, third-party skins,
+  touch and live Discord were not exercised by these checks.
+- The local Deletion Requests runner passed 988 .NET tests and 250 JavaScript
+  tests, plus packaging and offline release checks. One real Arr provider test
+  was skipped in that run. After the final UI copy changes, 119 web tests passed.
+
+### Published v1.1.1 (2026-12-14 UTC)
+
+- Published [v1.1.1](https://github.com/someRandomDude-a/jellyfin-plugins/releases/tag/v1.1.1)
+  at `84e0d1239922cf57051f191ec84b476612a4f0aa`. The
+  [protected release run](https://github.com/someRandomDude-a/jellyfin-plugins/actions/runs/49156716957)
+  tested exact-source packages on Windows and Linux, ran installed and external
+  integrations, and built 15 packages across three supported platforms. The
+  catalog publication job passed. The Linux x64, Linux ARM64, and Windows x64
+  catalogs each point to the five v1.1.1 suite packages. The five Linux x64
+  archives staged for deployment matched both the release's SHA-256 digests
+  and the Linux x64 catalog checksums. GitHub reports the release as mutable.
+- The production Linux x64 upgrade passed Jellyfin's health check. Startup
+  logs confirmed all five suite plugins loaded at `1.1.1.0`, and all five
+  retired `1.1.0.0` package directories were retained. The stopped configuration
+  archive passed verification and has a retained SHA-256 checksum. The saved
+  automatic-rule store advanced from revision `1` to `2`; scheduling stayed
+  enabled and two of the three saved rules remained enabled.
+- A published v1.1.0 Linux x64 fixture preserved a saved rule across two
+  boots on the season-target upgrade. The automatic-rule store is now revision
+  `2`. Queue storage and claims, Account Hub core revision
+  `202612090001_InvitationLinkLifetime`, and Notifications delivery revision `3`
+  are unchanged.
+- Installed Chromium verified the persistent routing overview, focus after
+  loading a handler, and stable canvas toolbars when opening the JSON editor.
+  Desktop Dark and narrow Light checks covered smooth and reduced-motion
+  navigation. A fixture requester could reopen the existing owned season
+  request; a sibling season and whole series remained blocked.
+
 ### Published v1.1.0 (2026-12-13 UTC)
 
 - The [protected release run](https://github.com/someRandomDude-a/jellyfin-plugins/actions/runs/49095079456)

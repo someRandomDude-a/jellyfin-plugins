@@ -1,8 +1,51 @@
 # Published upgrade path
 
+## Planned v1.2 rule ownership
+
+The published source anchor is v1.1.1,
+`84e0d1239922cf57051f191ec84b476612a4f0aa`. It ships Queue state revision `3`,
+SQLite journal and authenticated checkpoint format `1`, workflow configuration
+and request binding format `1`, and automatic-rule store revision `2`.
+
+The handler replacement must preserve the behavior of each published manual
+route and automatic rule, including a disabled or unavailable workflow. Each
+manual route needs its own account/property selector, effective priority,
+proposal authority and graph. Each automatic rule needs its own scope,
+metadata predicate, submission review choice, precedence and graph. Copying
+a graph into a rule must preserve delays, notification nodes and presentation
+references without changing the queue's mandatory removal safeguards.
+
+Upgrade validation needs a shared handler used by several manual routes and
+automatic rules, an unbound historical request, a request with both origins,
+and a disabled or missing handler reference. It must also exercise a waiting
+delay, snapshot-bound consent and separate administrator approval, an
+automatic submission awaiting review, a delivered notice and its history, an
+owned artwork/collection effect, and a durable removal claim. A legacy handler
+ID can remain as historical identity for notices, consent, or a claim; it must
+not remain a configurable dispatch route. If an upgraded request cannot prove
+equivalent scope and authority, keep its history and make recreation or fresh
+consent actionable. A claim remains available only to its existing
+reconciliation path.
+
+Startup applies Queue `3 → 4` once. Unchanged graphs use immutable
+references to the published graphs so shared workflows fit within the existing
+journal limits; editing a rule stores its own graph. The old configuration is
+read-only and still supplies historical bindings with no identifiable rule.
+Equivalent pending submission reviews move to review record version `2`, bind
+to the workflow's execution fingerprint, and require a refreshed snapshot.
+Other pending reviews are superseded and can be recreated by a fresh match.
+Decided reviews and removal claims keep their original proof. If the automatic
+rule inventory is unreadable, the upgrade waits for the matching data to be
+restored; existing manual requests stay available under their published settings.
+
 ## v1.1.1 season targets
 
-The verified published baseline for this change is **v1.1.0**, commit
+The current published anchor is **v1.1.1**, commit
+`84e0d1239922cf57051f191ec84b476612a4f0aa`. It ships automatic-rule store
+revision `2`, Account Hub core revision `202612090001_InvitationLinkLifetime`,
+and Notifications delivery revision `3`.
+
+The published upgrade input for this change was **v1.1.0**, commit
 `b7a0d81171abafaba2f8215e930fbce0a1964f18`. The automatic-rule store advances
 from revision `1` to `2`, retaining the shipped unversioned-to-`1` step.
 The migration preserves enabled state, revisions, library bindings, handlers,
@@ -14,7 +57,7 @@ and claim formats are unchanged.
 
 ## 1.1 from v1.0.0
 
-The current published baseline is **v1.1.0**, tag commit
+The release for this upgrade was **v1.1.0**, tag commit
 `b7a0d81171abafaba2f8215e930fbce0a1964f18`. It ships Account Hub core revision
 `202612090001_InvitationLinkLifetime` and Notifications delivery revision 3.
 The other published format revisions listed below are unchanged.

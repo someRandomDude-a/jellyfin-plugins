@@ -161,10 +161,10 @@ public static class QueueRules
     {
         if (proposal.Workflow is null) return state.Policy.RequireAdministratorApproval;
         var selection = RequestContributions.Selection(state, proposal);
-        return selection.Problem is null && state.RequestWorkflows?.Handlers.Any(handler =>
-            handler.Enabled && handler.Id == (selection.Origin?.HandlerId ?? proposal.Workflow.HandlerId) &&
-            handler.Graph.Nodes.Any(node => node.Kind == WorkflowNodeKind.Fact && node.Field == "approval.satisfied" &&
-                handler.Graph.Wires.Any(wire => wire.From == node.Id))) == true;
+        var workflow = RequestWorkflowRules.Resolve(state, selection.Origin?.HandlerId ?? proposal.Workflow.HandlerId, selection.Origin);
+        return selection.Problem is null && workflow is { Enabled: true } &&
+            workflow.Graph.Nodes.Any(node => node.Kind == WorkflowNodeKind.Fact && node.Field == "approval.satisfied" &&
+                workflow.Graph.Wires.Any(wire => wire.From == node.Id));
     }
 
     public static void Deny(QueueState state, Guid id, Account caller, long revision, string snapshot, bool accessible, DateTimeOffset now)
@@ -581,7 +581,8 @@ public static class QueueRules
                   Stage = historicalReview ? "Safety checks" : p.Terminal ? "History" : p.Workflow is not null && p.Claim is null && p.FilesDeletedAt is null ? "Handler" : p.Status is ProposalStatus.Waiting or ProposalStatus.Ready ? "Queued" :
                     p.Status is ProposalStatus.Claimed or ProposalStatus.Uncertain or ProposalStatus.FilesDeleted ? "Processing" :
                     p.Reason == "AdministratorApprovalRequired" ? "Administrator review" : p.Reason == "ConsentRequired" ? "Consent" : "Safety checks",
-                 HandlerName = p.Workflow is { } workflow ? state.RequestWorkflows?.Handlers.SingleOrDefault(h => h.Id == workflow.HandlerId)?.Name ?? "Unavailable handler" : null,
+                  HandlerName = p.Workflow is { } workflow ? RequestWorkflowRules.Resolve(state, workflow.HandlerId,
+                      RequestContributions.Selection(state, p).Origin)?.Name ?? "Unavailable workflow" : null,
                  HandlerProblem = p.Workflow?.Problem,
                  HandlerOutcome = p.Workflow?.Outcome.ToString(),
                   HandlerAuthorityIntegrated = handlerAuthorityIntegrated

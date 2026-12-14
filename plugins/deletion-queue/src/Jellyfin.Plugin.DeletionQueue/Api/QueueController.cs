@@ -85,7 +85,8 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
         QueueRules.RequireHistoricalIntake(state, target, clock.GetUtcNow());
         return Ok(new { target.Title, target.Fingerprint, Snapshot = QueueRules.Snapshot(state, target, caller.Id),
             target.Kind, target.Is4K, Selection = selection, target.RequestOnly, SeasonNumber = target.ArrTarget?.SeasonNumber,
-            HandlerName = entry is null ? null : state.RequestWorkflows?.Handlers.SingleOrDefault(handler => handler.Id == entry.HandlerId)?.Name,
+            HandlerName = entry is null ? null : state.RuleWorkflows?.Manual.SingleOrDefault(rule => rule.Id == entry.Id)?.Name ??
+                state.RequestWorkflows?.Handlers.SingleOrDefault(handler => handler.Id == entry.HandlerId)?.Name,
             ExecutionAvailable = QueueRuntime.DirectArrExecutionIntegrated && ArrRemovalRules.ExecutionEnabled(state, target) });
     }
 
@@ -181,12 +182,16 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
             var entry = RequireManualIntake(state, liveCaller, target);
             var prior = state.Proposals.Select(p => p.Id).ToHashSet();
             var proposal = QueueRules.Propose(state, liveCaller, target, true, body.Snapshot, clock.GetUtcNow(), handlerBound: entry is not null);
-            if (!prior.Contains(proposal.Id) && entry is not null) RequestWorkflowRules.Bind(state, proposal, entry.HandlerId, entry.Id, clock.GetUtcNow());
             if (entry is not null)
             {
+                var now = clock.GetUtcNow();
+                var savedOrigin = state.RuleWorkflows is null ? null : proposal.Contributions.SingleOrDefault(origin =>
+                    origin.Active && origin.Kind == RequestContributionKind.Manual && origin.UserId == liveCaller.Id && origin.EntryPointId == entry.Id);
+                var origin = new RequestContribution("manual-" + caller.Id.ToString("N"), RequestContributionKind.Manual,
+                    caller.Id, savedOrigin?.HandlerId ?? entry.HandlerId, now) { EntryPointId = entry.Id };
+                if (!prior.Contains(proposal.Id)) RequestWorkflowRules.Bind(state, proposal, entry.HandlerId, entry.Id, now, origin);
                 if (prior.Contains(proposal.Id) && proposal.Contributions.Count == 0) throw new QueueException("WorkflowOriginReviewRequired");
-                RequestContributions.Add(state, proposal, new("manual-" + caller.Id.ToString("N"), RequestContributionKind.Manual,
-                    caller.Id, entry.HandlerId, clock.GetUtcNow()) { EntryPointId = entry.Id });
+                RequestContributions.Add(state, proposal, origin);
             }
             workflows?.Evaluate(state, proposal);
             return proposal.Id;

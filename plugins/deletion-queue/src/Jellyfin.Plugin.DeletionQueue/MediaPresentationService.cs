@@ -155,37 +155,20 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
         finally { gate.Release(); }
     }
 
-    public MediaPresentationSettings SaveHandlerArtwork(string handlerId, long revision, HandlerArtworkSettings? artwork, Action authorize) =>
-        runtime.Write(Guid.NewGuid(), "administrator", "HandlerArtworkConfigured", state => {
-            authorize();
-            var current = state.Presentation.Settings;
-            if (current.Revision != revision) throw new QueueException("RevisionChanged");
-            if (!(state.RequestWorkflows ?? WorkflowPresets.FromPolicy(state.Policy)).Handlers.Any(h => h.Id == handlerId))
-                throw new QueueException("WorkflowHandlerUnavailable");
-            var profiles = new Dictionary<string, HandlerArtworkSettings>(current.HandlerArtwork ?? [], StringComparer.Ordinal);
-            if (artwork is null) profiles.Remove(handlerId);
-            else profiles[handlerId] = artwork;
-            var next = current with { Revision = checked(revision + 1), HandlerArtwork = profiles.Count == 0 ? null : profiles };
-            next.Validate();
-            state.Presentation.UpdateSettings(next);
-            if (System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(state).Length > 3 * 1024 * 1024)
-                throw new QueueException("PresentationStorageLimit");
-            return next;
-        });
-
     private RequestHandler? ActiveHandler(QueueState state, Proposal proposal)
     {
         if (proposal.Workflow is not { } binding) return null;
         var selection = RequestContributions.Selection(state, proposal);
-        return selection.Problem is not null || selection.Origin is { } origin && origin.HandlerId != binding.HandlerId
-            ? null : state.RequestWorkflows?.Handlers.SingleOrDefault(h => h.Id == binding.HandlerId && h.Enabled);
+        return selection.Problem is null && (selection.Origin is null || selection.Origin.HandlerId == binding.HandlerId) &&
+            RequestWorkflowRules.Resolve(state, binding.HandlerId, selection.Origin) is { Enabled: true } workflow
+                ? workflow : null;
     }
 
     private WorkflowNode[] PresentationActions(QueueState state, Proposal proposal, RequestHandler? handler)
     {
         if (handler is null || state.Policy.Suspended || !RequestWorkflowService.Mutable(proposal) ||
             proposal.Workflow is not { PresentationNodes: { Length: > 0 } ids } binding ||
-            binding.ConfigurationRevision != state.RequestWorkflows?.Revision ||
+            binding.ConfigurationRevision != RequestWorkflowRules.ConfigurationRevision(state) ||
             binding.Runtime.ExecutionFingerprint != WorkflowGraphRules.ExecutionFingerprint(handler.Graph) ||
             QueueRules.HistoricalMediaNeedsReview(proposal) || !VisibleToOwner(proposal)) return [];
         return handler.Graph.Nodes.Where(n => n.Kind == WorkflowNodeKind.Action && ids.Contains(n.Id)).ToArray();
@@ -211,18 +194,22 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
             activeDelays.TryGetValue(gates[0].From, out var deadline) ? deadline : null;
     }
 
-    private bool CurrentRule(RulePresentationIntent intent, Configuration? configuration)
-    {
-        if (intent.Version != 1 || configuration is not { Enabled: true } || configuration.ActorId != intent.ActorId ||
-            configuration.Revision != intent.RuleRevision ||
-            configuration.Rules.SingleOrDefault(rule => rule.Id == intent.RuleId && rule.Enabled) is not { } rule ||
-            intent.LibraryId == Guid.Empty ||
-            identity?.Account(intent.ActorId) is not { Enabled: true, Administrator: true } ||
-            targets?.Accessible(intent.ActorId, intent.ItemId) != true ||
-            !library.GetItemList(new InternalItemsQuery { ParentId = intent.LibraryId, Recursive = true, ItemIds = [intent.ItemId],
-                 IncludeItemTypes = RuleTargets.Kinds(rule.TargetScope), Limit = 2 }).Any(item => item.Id == intent.ItemId)) return false;
-        return true;
-    }
+    private static Rule? ConfiguredRule(RulePresentationIntent intent, Configuration? configuration) =>
+        intent.Version == 1 && configuration is { Enabled: true } && configuration.ActorId == intent.ActorId &&
+        configuration.Revision == intent.RuleRevision && intent.LibraryId != Guid.Empty
+            ? configuration.Rules.SingleOrDefault(rule => rule.Id == intent.RuleId && rule.Enabled) : null;
+
+    private bool CurrentRule(RulePresentationIntent intent, Configuration? configuration) =>
+        ConfiguredRule(intent, configuration) is { } rule &&
+        identity?.Account(intent.ActorId) is { Enabled: true, Administrator: true } &&
+        targets?.Accessible(intent.ActorId, intent.ItemId) == true &&
+        library.GetItemList(new InternalItemsQuery { ParentId = intent.LibraryId, Recursive = true, ItemIds = [intent.ItemId],
+            IncludeItemTypes = RuleTargets.Kinds(rule.TargetScope), Limit = 2 }).Any(item => item.Id == intent.ItemId);
+
+    private static bool RuleMatchWithdrawn(QueueState state, RulePresentationIntent intent) =>
+        state.Proposals.Any(proposal => !proposal.Terminal && proposal.Target.JellyfinItemId == intent.ItemId &&
+            proposal.Contributions.Any(origin => origin.Active && origin.RuleId == intent.RuleId && origin.UserId == intent.ActorId &&
+                origin.NoMatchRuleRevision == intent.RuleRevision && origin.NoMatchSince is not null));
 
     public bool QueueRulePresentation(string ruleId, Guid item, Guid actor, Guid libraryId, long revision, long presetRevision, RulePresentationAction[] actions)
     {
@@ -250,18 +237,49 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
             }
         }, state =>
         {
-            if (state.Policy.Suspended || state.Presentation.Settings.Revision != presetRevision ||
+            if (state.Policy.Suspended || state.Presentation.Settings.Revision != presetRevision || actions.Length > 0 && RuleMatchWithdrawn(state, intent) ||
                 !CurrentRule(intent, ruleStore?.ReadForQueue(s => s.Configuration)))
                 throw new QueueException("PresentationChanged");
         });
         return true;
     }
 
-    private RulePresentationIntent[] ActiveRuleIntents(QueueState state)
+    internal void RefreshRulePresentation(RulePresentationIntent observed, RulePresentationAction[] actions)
+    {
+        var key = $"{observed.RuleId}:{observed.ItemId:N}";
+        var updated = observed with { Actions = actions };
+        if (actions.Length != 0 && SameRuleIntent(runtime.Read(), updated)) return;
+        runtime.Write(Guid.NewGuid(), "media-presentation", "RulePresentationRechecked", state =>
+        {
+            if (!SameRuleIntent(state, observed) || state.Policy.Suspended ||
+                state.Presentation.Settings.Revision != observed.PresetRevision ||
+                !CurrentRule(observed, ruleStore?.ReadForQueue(s => s.Configuration)))
+                throw new QueueException("PresentationChanged");
+            if (actions.Length == 0) state.Presentation.RulePresentation!.Remove(key);
+            else
+            {
+                state.Presentation.RulePresentation![key] = updated;
+                if (System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(state).Length > 3 * 1024 * 1024)
+                    throw new QueueException("PresentationStorageLimit");
+            }
+            return true;
+        });
+    }
+
+    internal RulePresentationIntent[] ActiveRuleIntents(QueueState state)
     {
         if (state.Policy.Suspended || state.Presentation.RulePresentation is not { Count: > 0 } intents) return [];
         var configuration = ruleStore?.ReadForQueue(s => s.Configuration);
-        return intents.Values.Where(intent => intent.PresetRevision == state.Presentation.Settings.Revision && CurrentRule(intent, configuration)).ToArray();
+        return intents.Values.Where(intent => intent.PresetRevision == state.Presentation.Settings.Revision &&
+            !RuleMatchWithdrawn(state, intent) && CurrentRule(intent, configuration)).ToArray();
+    }
+
+    internal RulePresentationIntent[] RuleIntentsForRecheck(QueueState state)
+    {
+        if (state.Policy.Suspended || state.Presentation.RulePresentation is not { Count: > 0 } intents) return [];
+        var configuration = ruleStore?.ReadForQueue(s => s.Configuration);
+        return intents.Values.Where(intent => intent.PresetRevision == state.Presentation.Settings.Revision &&
+            ConfiguredRule(intent, configuration) is not null && !RuleMatchWithdrawn(state, intent)).ToArray();
     }
 
     private sealed record ArtworkPlan(OverlayTemplate Portrait, OverlayTemplate Landscape, DateTimeOffset? Date, bool Is4K,
@@ -273,10 +291,10 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
 
     private void CheckArtworkScope(QueueState current, QueueState observed, ArtworkPlan plan)
     {
-        var requests = current.Proposals.Where(p => !p.Terminal && p.Target.JellyfinItemId == plan.TargetId).ToArray();
+        var requests = current.Proposals.Where(p => p.Target.JellyfinItemId == plan.TargetId && VisibleInPresentation(current, p)).ToArray();
         if (current.Policy.Suspended || current.Policy.Revision != observed.Policy.Revision ||
             current.Presentation.Settings.Revision != observed.Presentation.Settings.Revision ||
-            current.RequestWorkflows?.Revision != observed.RequestWorkflows?.Revision ||
+            RequestWorkflowRules.ConfigurationRevision(current) != RequestWorkflowRules.ConfigurationRevision(observed) ||
             !SameRuleIntents(current, plan.TargetId, plan.RuleIntents) ||
             requests.Length != plan.Requests.Length || requests.Any(p => !VisibleToOwner(p) ||
                 !plan.Requests.Any(old => old.Id == p.Id && old.Revision == p.Revision && old.Workflow?.EvaluatedAt == p.Workflow?.EvaluatedAt)))
@@ -295,10 +313,15 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
         var candidates = intents.Values.Where(intent => intent.ItemId == item && intent.PresetRevision == state.Presentation.Settings.Revision).ToArray();
         if (candidates.Length == 0) return expected.Length == 0;
         var configuration = ruleStore?.ReadForQueue(s => s.Configuration);
-        var current = candidates.Where(intent => CurrentRule(intent, configuration)).ToArray();
+        var current = candidates.Where(intent => !RuleMatchWithdrawn(state, intent) && CurrentRule(intent, configuration)).ToArray();
         return current.Length == expected.Length && expected.All(intent =>
             current.Any(candidate => candidate.RuleId == intent.RuleId) && SameRuleIntent(state, intent));
     }
+
+    private static bool VisibleInPresentation(QueueState state, Proposal proposal) =>
+        !proposal.Terminal && proposal.Target.JellyfinItemId != Guid.Empty &&
+        !(proposal.Claim is null && proposal.Contributions.Any(origin => origin.Active && origin.NoMatchSince is not null) &&
+          RequestContributions.Selection(state, proposal).Origin is null);
 
     public async Task SyncAsync(CancellationToken ct, bool syncCollections = true, bool syncArtwork = true, int maximumChanges = 20, Action? authorize = null)
     {
@@ -319,7 +342,7 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
                 return;
             }
             var ruleIntents = ActiveRuleIntents(state).GroupBy(intent => intent.ItemId).ToDictionary(group => group.Key, group => group.ToArray());
-            var requests = state.Proposals.Where(p => !p.Terminal && p.Target.JellyfinItemId != Guid.Empty)
+            var requests = state.Proposals.Where(p => VisibleInPresentation(state, p))
                 .GroupBy(p => p.Target.JellyfinItemId).ToDictionary(g => g.Key, g => g.ToArray());
             var presentation = requests.Values.SelectMany(group => group).ToDictionary(p => p.Id, p => {
                 var handler = ActiveHandler(state, p);
@@ -386,7 +409,9 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
                     if (actions.Any(a => a.ActionKind == WorkflowActionKind.RestoreArtwork) ||
                         handler?.Graph.Nodes.Any(n => n.ActionKind == WorkflowActionKind.ApplyArtwork) == true &&
                         !actions.Any(a => a.ActionKind == WorkflowActionKind.ApplyArtwork)) return null;
-                    if (handler is not null && settings.HandlerArtwork?.GetValueOrDefault(handler.Id) is { } profile)
+                    var origin = RequestContributions.Selection(state, proposal).Origin;
+                    var profileId = origin is null ? handler?.Id : state.RuleWorkflows?.PublishedGroup(origin) ?? handler?.Id;
+                    if (profileId is not null && settings.HandlerArtwork?.GetValueOrDefault(profileId) is { } profile)
                         return profile;
                     return defaultArtwork;
                 }).Distinct().ToArray();
@@ -397,7 +422,7 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
                 var handlerNames = proposals.Select(p => presentation[p.Id].Handler?.Name ?? "Default").Distinct().ToArray();
                 var status = proposals.Any(p => p.Status == ProposalStatus.Uncertain) ? "Outcome uncertain" : date is null ? "Pending" : "Scheduled";
                 var plan = new ArtworkPlan(style.Portrait, style.Landscape, date, proposals.All(p => p.Target.Is4K),
-                    handlerNames.Length == 1 ? handlerNames[0] : "Multiple handlers", status, id, proposals) { RuleIntents = rulePlans };
+                    handlerNames.Length == 1 ? handlerNames[0] : "Multiple rules", status, id, proposals) { RuleIntents = rulePlans };
                 wanted[id] = plan;
                 if (proposals.Any(p => p.Target.Kind == MediaKind.Series)) {
                     var children = library.GetItemList(new InternalItemsQuery { ParentId = id, Recursive = true, IncludeItemTypes = [BaseItemKind.Season, BaseItemKind.Episode], Limit = 1001 });
@@ -504,9 +529,9 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
     private void ChangeCollectionMembership(QueueState observed, Guid? defaultCollection, Guid collection, Guid item,
         RulePresentationIntent[] ruleIntents) =>
         runtime.Write(Guid.NewGuid(), "media-presentation", "CollectionMembershipPrepared", state => {
-            var current = state.Proposals.Where(p => !p.Terminal && p.Target.JellyfinItemId == item).ToArray();
+            var current = state.Proposals.Where(p => p.Target.JellyfinItemId == item && VisibleInPresentation(state, p)).ToArray();
             if (state.Policy.Suspended || observed.Presentation.Settings.Revision != state.Presentation.Settings.Revision ||
-                observed.RequestWorkflows?.Revision != state.RequestWorkflows?.Revision || !SameRuleIntents(state, item, ruleIntents))
+                 RequestWorkflowRules.ConfigurationRevision(observed) != RequestWorkflowRules.ConfigurationRevision(state) || !SameRuleIntents(state, item, ruleIntents))
                 throw new QueueException("PresentationChanged");
             var settings = state.Presentation.Settings;
             var actions = current.SelectMany(p => PresentationActions(state, p, ActiveHandler(state, p)))

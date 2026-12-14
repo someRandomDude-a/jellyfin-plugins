@@ -96,6 +96,43 @@ public sealed class MediaPresentationTests : IDisposable
         Undo(); await service.SyncAsync(default);
         Assert.Equal(edited, movie.PrimaryImagePath); Assert.Contains(movie.Id, members); Assert.Equal("conflict", Assert.Single(runtime.Read().Presentation.Artwork).Value.Status);
     }
+    [Fact]
+    public async Task LosingAnAutomaticMatchImmediatelyRestoresOwnedPresentationWhileTheRequestWaits()
+    {
+        var unrelated = Guid.NewGuid();
+        await Add([unrelated]);
+        await service.SaveAsync(new(CollectionEnabled: true, CollectionId: collection.Id, OverlaysEnabled: true), () => {}, default);
+        runtime.Write(Guid.NewGuid(), "fixture", "AutomaticMatch", state =>
+        {
+            var request = QueueRules.Find(state, proposal);
+            var now = DateTimeOffset.UtcNow;
+            state.RuleWorkflows = state.RuleWorkflows! with { Automatic = [new("inactive", true, 0, WorkflowPresets.EmptyHandler())] };
+            var binding = RuleWorkflows.BindingId(RequestContributionKind.Automatic, "inactive");
+            var origin = new RequestContribution("automatic-inactive", RequestContributionKind.Automatic,
+                request.OwnerId, binding, now) { RuleId = "inactive" };
+            RequestWorkflowRules.Bind(state, request, binding, null, now, origin);
+            RequestContributions.Add(state, request, origin);
+            return true;
+        });
+        await service.SyncAsync(default);
+        Assert.NotEqual(original, movie.PrimaryImagePath);
+        Assert.Contains(movie.Id, members);
+
+        runtime.Write(Guid.NewGuid(), "fixture", "RuleNoLongerMatches", state =>
+        {
+            var request = QueueRules.Find(state, proposal);
+            state.ClockHealthy = true;
+            RequestContributions.ObserveRules(state, request, request.Revision, 1,
+                new Dictionary<string, (bool, int)> { ["inactive"] = (false, 30) }, DateTimeOffset.UtcNow);
+            return true;
+        });
+        await service.SyncAsync(default);
+        Assert.False(QueueRules.Find(runtime.Read(), proposal).Terminal);
+        Assert.Equal(original, movie.PrimaryImagePath);
+        Assert.Equal(bytes, File.ReadAllBytes(original));
+        Assert.DoesNotContain(movie.Id, members);
+        Assert.Contains(unrelated, members);
+    }
     [Fact] public async Task PausingRestoresOwnedPresentationWithoutChangingTheOriginal()
     {
         await service.SaveAsync(new(CollectionEnabled: true, CollectionId: collection.Id, OverlaysEnabled: true), () => {}, default);
@@ -264,7 +301,8 @@ public sealed class MediaPresentationTests : IDisposable
                      new("collection", WorkflowNodeKind.Action) { ActionKind = mode, CollectionId = collection.Id },
                      new("artwork", WorkflowNodeKind.Action) { ActionKind = mode == WorkflowActionKind.AddToCollection ? WorkflowActionKind.ApplyArtwork : WorkflowActionKind.RestoreArtwork }],
                     [new("start", "out", "collection", "in"), new("start", "out", "artwork", "in")]);
-                state.RequestWorkflows = new() { Revision = (state.RequestWorkflows?.Revision ?? 0) + 1, Handlers = [new("fixture", "Fixture handler", true, graph)] };
+                var published = state.RequestWorkflows!;
+                published.Handlers = [.. published.Handlers.Where(handler => handler.Id != "fixture"), new("fixture", "Fixture rule", true, graph)];
                 var now = DateTimeOffset.UtcNow;
                 if (request.Workflow is null) RequestWorkflowRules.Bind(state, request, "fixture", null, now);
                 QueueRulesTests.Evaluate(state, request, now, QueueRulesTests.Good with { TargetVerified = verified });
@@ -274,7 +312,14 @@ public sealed class MediaPresentationTests : IDisposable
 
         Evaluate(WorkflowActionKind.AddToCollection, verified: false);
         var artwork = new OverlayTemplate(Text: "{title} · {handler} · {status} · {date}");
-        service.SaveHandlerArtwork("fixture", 0, new(true, artwork, artwork), () => { });
+        runtime.Write(Guid.NewGuid(), "fixture", "PublishedArtwork", state =>
+        {
+            state.Presentation.UpdateSettings(state.Presentation.Settings with
+            {
+                Revision = 1, HandlerArtwork = new() { ["fixture"] = new(true, artwork, artwork) }
+            });
+            return true;
+        });
         await service.SyncAsync(default);
         Assert.DoesNotContain(movie.Id, members);
         Assert.Equal(original, movie.PrimaryImagePath);
@@ -316,9 +361,17 @@ public sealed class MediaPresentationTests : IDisposable
         {
             var request = QueueRules.Find(state, proposal);
             var now = DateTimeOffset.UtcNow;
-            state.RequestWorkflows = new() { Revision = 1, Handlers = [new("fixture", "Fixture handler", true, graph)] };
-            RequestWorkflowRules.Bind(state, request, "fixture", null, now);
-            QueueRulesTests.Evaluate(state, request, now, QueueRulesTests.Good);
+            const string ruleId = "fixture";
+            state.RuleWorkflows = state.RuleWorkflows! with
+            {
+                Manual = [new(ruleId, "Fixture rule", true, EntryPointKind.Default, 0, ProposalAuthority.AnyAccessibleItem, graph)]
+            };
+            var workflowId = RuleWorkflows.BindingId(RequestContributionKind.Manual, ruleId);
+            var origin = new RequestContribution("manual-" + request.OwnerId.ToString("N"), RequestContributionKind.Manual,
+                request.OwnerId, workflowId, now) { EntryPointId = ruleId };
+            RequestWorkflowRules.Bind(state, request, workflowId, ruleId, now, origin);
+            RequestContributions.Add(state, request, origin);
+            QueueRulesTests.Evaluate(state, request, now, QueueRulesTests.Good with { WorkflowContributionId = RequestContributions.AuthorityKey(origin) });
             RequestWorkflowRules.Evaluate(state, request, new(request.Id, request.Target.Fingerprint, now));
             return true;
         });

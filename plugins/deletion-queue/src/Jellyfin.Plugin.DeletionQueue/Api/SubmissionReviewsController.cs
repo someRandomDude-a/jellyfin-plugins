@@ -16,7 +16,7 @@ public sealed class SubmissionReviewsController(QueueRuntime runtime, LiveIdenti
         if (skip < 0 || take is < 1 or > 100) throw new QueueException("InvalidPagination");
         return Ok(runtime.Read().AutomaticSubmissionReviews.Where(r => r.Status == "pending" && targets.Accessible(caller.Id, r.Target))
             .OrderByDescending(r => r.CreatedAt).ThenBy(r => r.Id).Skip(skip).Take(take)
-            .Select(r => new { r.Id, r.Revision, r.RuleId, r.HandlerId, r.CreatedAt, title = r.Target.Title, snapshot = AutomaticSubmissionReviewRules.Snapshot(r) }));
+            .Select(r => new { r.Id, r.Revision, r.RuleId, r.CreatedAt, title = r.Target.Title, snapshot = AutomaticSubmissionReviewRules.Snapshot(r) }));
     }
 
     [HttpPost("{id:guid}")]

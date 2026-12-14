@@ -328,13 +328,12 @@ For the suite wiring and state presentation:
   is not a verified connection. Deletion Requests task links should open Jellyfin's
   task details. Search a retained error by ID in its own plugin; a different
   plugin's tab should not find it. Regular users must not see administrator diagnostics.
-- Open **Deletion Requests → Automatic rules**, **Handlers**, and **Manual Requests**.
-  All three show the same scrollable canvas. Manual entry points appear below the
-  rule cards with their name, description, priority and handler. Open a card with
-  mouse or keyboard; the matching editor opens and the card is highlighted. In
-  Manual Requests, search for synthetic accounts and check that equal priorities
-  cannot be saved. Change **Match** without leaving the edited row and use
-  **Save entry point** beside **Remove entry point**.
+- Open **Deletion Requests → Automatic rules** and **Manual rules**. Rules appear
+  in the overview. Open a card with mouse or keyboard; its editor opens and the
+  card is highlighted. In **Manual rules**, search for synthetic accounts,
+  change a rule's **Match**, and check its permission and delay. In **Automatic
+  rules**, test a selected item and open **Edit request workflow**. Check that
+  changing its delay or advanced blocks does not change a different rule.
   Check that **New card** is centred, **Arrange blocks** keeps the wires, and the
   block inspector closes when focus leaves. Open the inspector from a block
   with Enter and copy selectable JSON using the keyboard.

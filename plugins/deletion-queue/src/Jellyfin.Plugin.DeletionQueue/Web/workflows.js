@@ -2,40 +2,65 @@
     'use strict';
     const page = document.getElementById('deletionQueueAdmin'), root = page?.querySelector('[data-workflow-settings]');
     if (!root || root.dataset.bound) return; root.dataset.bound = 'true';
-    const handlersHost = root.parentElement, manualHost = page.querySelector('[data-manual-workspace]');
+    const manualHost = root.parentElement;
     let active = true, epoch = 0, token = ApiClient.accessToken(), busy = false, config, catalog, selected = '', selectedNode = '', dirty = false;
     let trace = [], previewYaml = '', previewTarget = '', sourcePort = null;
     const newId = window.RemovalCanvas.id;
     let boxed=new Set(),canvasNotice=()=>{};
     const ui = () => window.DeletionRequestsUI;
-    const visible = () => !root.closest('[data-workspace-panel]')?.hidden;
+    const visible = () => root.isConnected && root.closest('[data-workspace-panel]')?.hidden === false;
     const make = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
     const normalize = v => Array.isArray(v) ? v.map(normalize) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k[0].toLowerCase() + k.slice(1), normalize(x)])) : v;
-    const status = make('p', 'Loading handlers…'), controls = make('fieldset', undefined, 'dq-editor-controls'), body = make('div');
+    const status = make('p', 'Loading rule workflows…'), controls = make('fieldset', undefined, 'dq-editor-controls'), body = make('div');
     status.className = 'dq-page-status'; status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); controls.append(body); root.append(status, controls);
     const handler = () => config?.handlers.find(h => h.id === selected);
     const graph = () => handler()?.graph;
     let requestedEditor, selectedEntry;
     const manual = () => root.parentElement === manualHost;
+    const manualGraphId = id => 'manual:' + id;
+    const automaticGraphId = id => 'automatic:' + id;
+    function editorConfiguration(owned) {
+        if (!owned) throw new Error('Rule workflows unavailable');
+        return {
+            version: owned.version, revision: owned.revision,
+            handlers: [
+                ...owned.manual.map(rule => ({ id: manualGraphId(rule.id), enabled: rule.enabled,
+                    manualPriority: rule.requestPriority, graph: structuredClone(rule.graph) })),
+                ...owned.automatic.map(rule => ({ id: automaticGraphId(rule.ruleId), ruleId: rule.ruleId,
+                    enabled: rule.enabled, automaticPriority: rule.priority, graph: structuredClone(rule.graph) }))
+            ],
+            entryPoints: owned.manual.map(({ graph, requestPriority, ...rule }) => ({ ...rule, handlerId: manualGraphId(rule.id) }))
+        };
+    }
+    function ruleDocument({ handlers, entryPoints }) {
+        const workflows = new Map(handlers.map(workflow => [workflow.id, workflow]));
+        return {
+            manual: entryPoints.map(({ handlerId, publishedWorkflowId, ...rule }) => ({
+                ...rule, requestPriority: Number(workflows.get(handlerId).manualPriority ?? 100), graph: workflows.get(handlerId).graph
+            })),
+            automatic: handlers.filter(workflow => workflow.ruleId).map(workflow => ({
+                ruleId: workflow.ruleId, enabled: workflow.enabled, priority: Number(workflow.automaticPriority ?? 0), graph: workflow.graph
+            }))
+        };
+    }
+    function ruleChanges() {
+        const baseline = ruleDocument(JSON.parse(savedSnapshot));
+        const draft = ruleDocument(config);
+        const changed = (before, after, key) => {
+            const previous = new Map(before.map(rule => [rule[key], JSON.stringify(rule)]));
+            return after.filter(rule => previous.get(rule[key]) !== JSON.stringify(rule));
+        };
+        const removed = (before, after, key) => before.filter(rule => !after.some(current => current[key] === rule[key])).map(rule => rule[key]);
+        return { revision: config.revision, manual: changed(baseline.manual, draft.manual, 'id'),
+            automatic: changed(baseline.automatic, draft.automatic, 'ruleId'),
+            removeManual: removed(baseline.manual, draft.manual, 'id'),
+            removeAutomatic: removed(baseline.automatic, draft.automatic, 'ruleId') };
+    }
     function paintOverview() {
         page.dispatchEvent(new CustomEvent('dq-workflow-routing', { detail: config ? {
-            draft: { handlers: config.handlers, entryPoints: config.entryPoints },
-            selected: manual() ? { kind: 'entry', id: selectedEntry } : { kind: 'handler', id: selected }
+            draft: { entryPoints: config.entryPoints },
+            selected: manual() ? { kind: 'entry', id: selectedEntry } : null
         } : null }));
-    }
-    function selectHandler(id) {
-        if (!config?.handlers.some(h => h.id === id)) return;
-        if (selected !== id) {
-            selected = id; selectedNode = ''; boxed.clear(); live.clear(); sourcePort = null;
-            render();
-        }
-        ui()?.reveal?.(body.querySelector('[data-handler-title]'));
-    }
-    function editHandler(id) {
-        if (!current(epoch) || (busy && config)) return;
-        if (!config) requestedEditor = { kind: 'handler', id };
-        page.querySelector('[data-workspace-tab="handlers"]')?.click();
-        if (config) selectHandler(id);
     }
     function editEntry(id) {
         if (!current(epoch) || (busy && config)) return;
@@ -47,11 +72,33 @@
         if (!same && body.querySelector('[data-entry-id]')?.dataset.entryId !== id) render();
         ui()?.reveal?.(body.querySelector('[data-entry-id] legend'));
     }
-    page.addEventListener('dq-edit-handler', event => editHandler(event.detail));
     page.addEventListener('dq-edit-entry', event => editEntry(event.detail));
-    const publishHandlers = () => page.dispatchEvent(new CustomEvent('dq-handlers-saved', {
+    page.addEventListener('dq-edit-automatic-workflow', async event => {
+        const { id, host } = event.detail;
+        if (!current(epoch) || !host?.isConnected || busy) return;
+        const stamp = epoch;
+        host.dataset.requestWorkflow = id;
+        host.append(root);
+        if (!config) {
+            selected = '';
+            status.textContent = 'Loading rule workflow…';
+            render();
+        }
+        if (!config) await load();
+        if (!current(stamp) || !host.isConnected || !config || root.parentElement !== host) return;
+        selected = automaticGraphId(id);
+        if (!handler()) {
+            config.handlers.push({ id: selected, ruleId: id, enabled: true,
+                automaticPriority: nextPriority(config.handlers.map(workflow => workflow.automaticPriority ?? workflow.manualPriority)),
+                graph: structuredClone(catalog.standardGraph) });
+            changed();
+        }
+        selectedNode = ''; boxed.clear(); sourcePort = null; live.clear(); render();
+        ui()?.reveal?.(body.querySelector('[data-handler-title]'));
+    });
+    const publishRules = () => page.dispatchEvent(new CustomEvent('dq-workflows-saved', {
         detail: {
-            handlers: config.handlers.map(({ id, name, enabled, manualPriority, automaticPriority }) => ({ id, name, enabled, manualPriority, automaticPriority })),
+            ruleWorkflows: catalog.ruleWorkflows.automatic.map(({ ruleId, enabled }) => ({ ruleId, enabled })),
             entryPoints: config.entryPoints
         }
     }));
@@ -61,7 +108,7 @@
         if (config.revision === saved.revision) return true;
         const baseline = JSON.parse(savedSnapshot);
         const draft = { handlers: config.handlers, entryPoints: config.entryPoints };
-        const { result, conflicts } = ui().mergeDraft(baseline, draft, saved, { handlers: 'Handlers', entryPoints: 'Manual entry points' });
+        const { result, conflicts } = ui().mergeDraft(baseline, draft, saved, { handlers: 'Request workflows', entryPoints: 'Manual rules' });
         if (conflicts.length) {
             newerConfiguration = saved;
             status.textContent = `Saved changes also affect: ${conflicts.join(', ')}. Your draft is still open. Export it before reloading saved settings to reconcile the changes.`;
@@ -82,11 +129,11 @@
             entryPoints: entryPoints.filter(entry => entry.enabled).map(({ name, description, ...entry }) => entry)
         });
     }
-    const layoutInitialized=new Set();
+    const initialLayouts = new Map();
     const canvasViews=new Map();
     let redrawSignals=()=>{},previewReport=null,reportView;
     const live=window.RemovalCanvas.livePreview(payload=>request('POST','/preview',payload,epoch),preview=>{trace=preview.report?.trace||[];previewYaml=preview.yaml||'';previewReport=preview.report;paintSignals();const note=body.querySelector('[data-preview-state]');if(note)note.textContent='Live preview · read-only'+(previewReport?.evaluatedAt?' · '+previewReport.evaluatedAt:'');},()=>{trace=[];previewYaml='';previewReport=null;body.querySelector('.dq-signal-inspector')?.remove();paintSignals();const note=body.querySelector('[data-preview-state]');if(note)note.textContent=previewTarget?'Updating live preview…':'Select request evidence for live testing.';},()=>{const note=body.querySelector('[data-preview-state]');if(note)note.textContent='Preview unavailable. Review the graph/evidence, or refresh explicitly. No automatic retry.';},()=>current(epoch)&&visible()&&!busy);
-    function schedulePreview(force=false){if(manual()||!graph()||!current(epoch)||!visible()||busy||!previewTarget&&!force){live.clear();return;}const errors=issues(graph(),true);if(errors.length){live.clear();const note=body.querySelector('[data-preview-state]');if(note)note.textContent='Complete the graph to preview: '+errors[0].message;return;}const payload={graph:graph(),proposalId:previewTarget||null};live.schedule(payload,force,JSON.stringify({handler:selected,target:previewTarget,graph:window.RemovalCanvas.previewGraph(graph())}));}
+    function schedulePreview(force=false){if(!graph()||!current(epoch)||!visible()||busy||!previewTarget&&!force){live.clear();return;}const errors=issues(graph(),true);if(errors.length){live.clear();const note=body.querySelector('[data-preview-state]');if(note)note.textContent='Complete the graph to preview: '+errors[0].message;return;}const payload={graph:graph(),proposalId:previewTarget||null};live.schedule(payload,force,JSON.stringify({workflow:selected,target:previewTarget,graph:window.RemovalCanvas.previewGraph(graph())}));}
     const signalState=value=>!value||value.unavailableReason||['Boolean','Number','Date','Text'].some(kind=>value.kind===kind&&value[kind.toLowerCase()]==null)||['userBooleans','userNumbers','userDates'].some(key=>Object.values(value[key]||{}).some(v=>v==null))?'unavailable':value.kind==='Boolean'?String(value.boolean):'available';
     function paintSignals() {
         const canvas = body.querySelector('.dq-workflow-viewport'), legend = body.querySelector('.dq-test-legend');
@@ -237,80 +284,55 @@
         redrawSignals=()=>{}; reportView=undefined;
         const restoreFocus=body.contains(document.activeElement);
         const scroll = [...body.querySelectorAll('.dq-workflow-viewport,.dq-inspector')].map(e => [e.className, e.scrollLeft, e.scrollTop]);
+        const openWorkflow = body.querySelector('[data-workflow-blocks][open]')?.dataset.workflowBlocks;
         body.replaceChildren();
         if (!config) { renderSavebar(); return; }
         renderSavebar();
-        const toolbar = make('div', undefined, 'dq-actions');
-        if (!manual()) body.append(toolbar);
-        paintOverview();
-        if (manual()) { renderEntries(); return; }
-        button(toolbar, 'New handler', () => {
-            if (config.handlers.length === 50) { status.textContent = 'Handler limit: 50.'; return; }
-            const id = newId();
-            config.handlers.push({ id, name: 'New handler', enabled: false, ...newHandlerPriorities(), graph: structuredClone(catalog.starterGraph) });
-            selected = id; selectedNode = 'start'; boxed.clear(); changed(); render();
-        });
-        const h = handler(); if (h) {
-            const title = make('h3', h.name); title.dataset.handlerTitle = ''; title.tabIndex = -1; body.append(title);
-            const properties = make('div', undefined, 'dq-editor-toolbar'); body.append(properties); const nameInput=field(properties, 'Handler name', h.name, v => { h.name = v; title.textContent = v; paintOverview(); });nameInput.maxLength=100;nameInput.required=true;
-            field(properties, 'Description', h.description, value => h.description = value || null).maxLength = 1000;
-            check(properties, 'Enable handler', h.enabled, v => { h.enabled = v; render(); });
-            const priorities = make('div', undefined, 'dq-editor-toolbar');
-            for (const [key, label, fallback] of [['manualPriority', 'Manual request priority', 100], ['automaticPriority', 'Automatic rule priority', 0]]) {
-                const priority = field(priorities, label, h[key] ?? fallback, v => { h[key] = v; paintOverview(); }, 'number');
-                priority.min = -1000000; priority.max = 1000000; priority.step = 1; priority.required = true;
-                priority.dataset.priority = key;
+        if (manual()) {
+            renderEntries();
+            const next = selectedEntry ? manualGraphId(selectedEntry) : '';
+            if (next !== selected) {
+                selected = next; selectedNode = ''; boxed.clear(); sourcePort = null; live.clear();
             }
-            const priorityHelp = make('details', undefined, 'suiteExplanation');
-            priorityHelp.append(make('summary', 'Shared request priorities'));
-            const guidance = make('ul');
-            for (const text of ['The highest priority chooses which handler manages a shared request.', 'Use a different priority for every manual and automatic contribution.', 'Lower-priority handlers cannot remove media or cancel the shared request.']) guidance.append(make('li', text));
-            priorityHelp.append(guidance, priorities); body.append(priorityHelp);
-            const manage = make('details');
-            const management = make('div', undefined, 'dq-actions');
-            manage.append(make('summary', 'Manage handler'), management);
-            button(management, 'Duplicate handler', () => { if (config.handlers.length === 50) { status.textContent = 'Handler limit: 50.'; return; } const copy = structuredClone(h); copy.id = newId(); copy.name = h.name.slice(0, 95) + ' copy'; copy.enabled = false; Object.assign(copy, newHandlerPriorities()); config.handlers.push(copy); selected = copy.id; sourcePort = null; boxed.clear(); changed(); render(); });
-            button(management, 'Delete handler', async () => {
-                const stamp = epoch;
-                if (!await ui()?.confirm('Delete this handler and remove its manual entry points when you save? Review any rules that use it.',
-                    { confirmLabel: 'Delete handler', destructive: true }) || !current(stamp) || handler() !== h) return;
-                config.handlers = config.handlers.filter(x => x.id !== h.id); config.entryPoints = config.entryPoints.filter(e => e.handlerId !== h.id);
-                selected = config.handlers[0]?.id || ''; sourcePort = null; changed(); render();
-            }).dataset.tone = 'danger';
-            body.append(manage);
-            const problems = issues(h.graph, h.enabled), errors = make('div', undefined, 'dq-editor-errors'); errors.setAttribute('role', 'status'); if (problems.length) { errors.append(make('strong', 'Resolve before saving / running this graph')); const list = make('ul'); for (const issue of problems) list.append(make('li', issue.message)); errors.append(list); } body.append(errors);
-            renderPreview(body);
-            const layout = make('div', undefined, 'dq-editor-layout'), main = make('div'); layout.append(main); body.append(layout);
-            renderCanvas(main, h.graph);
         }
-        renderExchange(body, h);
-        if (h) renderBlockExchange(body, h);
-        renderDefaults();
+        paintOverview();
+        if (handler()) renderOwnedWorkflow(handler(), openWorkflow === selected);
         for (const [cls, left, top] of scroll) { const element = body.getElementsByClassName(cls)[0]; if (element) { element.scrollLeft = left; element.scrollTop = top; } }
         if(restoreFocus&&selectedNode)body.querySelector('[data-node-id="'+selectedNode+'"]')?.focus({preventScroll:true});
         paintSignals();schedulePreview();
     }
-    const contributionPriorities = () => config.handlers.flatMap(h => [h.manualPriority ?? 100, h.automaticPriority ?? 0]);
+    function renderOwnedWorkflow(workflow, open) {
+        const title = make('h3', 'Request workflow'); title.dataset.handlerTitle = ''; title.tabIndex = -1; body.append(title);
+        if (workflow.ruleId) check(body, 'Allow this rule to create requests', workflow.enabled, value => { workflow.enabled = value; });
+        const delays = workflow.graph.nodes.filter(node => node.kind === 'Delay');
+        if (delays.length === 1 && delays[0].delaySeconds % 3600 === 0) {
+            const delay = field(body, 'Wait before removal (hours)', delays[0].delaySeconds / 3600,
+                value => { delays[0].delaySeconds = Number(value) * 3600; }, 'number');
+            delay.min = 0; delay.max = 8760; delay.step = 1; delay.required = true;
+        }
+        const advanced = make('details', undefined, 'dq-settings-card');
+        advanced.dataset.workflowBlocks = workflow.id;
+        advanced.open = open;
+        advanced.append(make('summary', 'Workflow blocks'));
+        const key = workflow.ruleId ? 'automaticPriority' : 'manualPriority';
+        const priority = field(advanced, 'Shared request priority', workflow[key], value => { workflow[key] = Number(value); }, 'number');
+        priority.min = -1000000; priority.max = 1000000; priority.step = 1; priority.required = true;
+        advanced.append(make('small', 'If rules request the same item, the highest priority manages the request. Conflicting ties pause it.'));
+        renderPreview(advanced);
+        const layout = make('div', undefined, 'dq-editor-layout'), main = make('div');
+        layout.append(main); advanced.append(layout); body.append(advanced);
+        renderCanvas(main, workflow.graph);
+        renderBlockExchange(advanced, workflow);
+        renderDefaults(advanced);
+    }
     function nextPriority(priorities, value = 0) {
         const used = new Set(priorities);
         while (used.has(value)) value++;
         return value;
     }
-    function newHandlerPriorities() {
-        const used = contributionPriorities(), manualPriority = nextPriority(used, 100);
-        return { manualPriority, automaticPriority: nextPriority([...used, manualPriority]) };
-    }
     function invalidPriority(values) {
         return values.findIndex((value, index) => !Number.isInteger(value) ||
             value < -1000000 || value > 1000000 || values.indexOf(value) !== index);
-    }
-    function assignDraftPriorities(items, keys, used) {
-        const slots = items.flatMap(item => keys.map(key => ({ item, key, priority: item[key] })));
-        slots.sort((left, right) => left.priority - right.priority);
-        for (const {item, key} of slots) {
-            item[key] = nextPriority(used, -1000000);
-            used.push(item[key]);
-        }
     }
     function saveWorkflows() {
         if (newerConfiguration && !applySavedConfiguration(newerConfiguration)) return;
@@ -318,25 +340,18 @@
         if (entryIndex !== -1) {
             editEntry(config.entryPoints[entryIndex].id);
             body.querySelector('[data-priority="entry"]')?.focus();
-            status.textContent = 'Manual Requests: give every entry point a unique whole-number priority.';
+            status.textContent = 'Give each manual rule a unique whole-number match priority.';
             return;
         }
-        const handlerIndex = invalidPriority(contributionPriorities());
-        if (handlerIndex !== -1) {
-            editHandler(config.handlers[Math.floor(handlerIndex / 2)].id);
-            const key = handlerIndex % 2 === 0 ? 'manualPriority' : 'automaticPriority';
-            const field = body.querySelector(`[data-priority="${key}"]`);
-            if (field) { field.closest('details').open = true; field.focus(); }
-            status.textContent = 'Handlers: give every manual and automatic contribution a unique whole-number priority.';
-            return;
-        }
-        for (const draft of config.handlers.filter(handler => handler.enabled)) {
-            const problem = issues(draft.graph, true)[0];
-            if (!problem) continue;
-            if (manual() || selected !== draft.id) editHandler(draft.id);
-            const card = [...body.querySelectorAll('[data-node-id]')].find(card => card.dataset.nodeId === problem.nodeId);
+        const changes = ruleChanges();
+        const invalid = [...changes.manual.filter(rule => rule.enabled && ![0, 'Denied'].includes(rule.authority)),
+            ...changes.automatic.filter(rule => rule.enabled)].map(rule => issues(rule.graph, true)[0]).find(Boolean);
+        if (invalid) {
+            const details = body.querySelector('[data-workflow-blocks]');
+            if (details) details.open = true;
+            const card = [...body.querySelectorAll('[data-node-id]')].find(card => card.dataset.nodeId === invalid.nodeId);
             (card ?? body.querySelector('.dq-workflow-viewport'))?.focus();
-            status.textContent = `${draft.name}: ${problem.message}`;
+            status.textContent = invalid.message;
             return;
         }
         const invalidInput = [...body.querySelectorAll('input,select,textarea')].find(field => !field.validity.valid);
@@ -349,29 +364,31 @@
         }
         return run(async stamp => {
             const changesActiveBehavior = savedSnapshot && activeConfiguration(config) !== activeConfiguration(JSON.parse(savedSnapshot));
-            if (changesActiveBehavior && !await ui()?.confirm('Apply changes to active handlers or routes? Existing requests will be checked under the updated settings.')) return;
+            if (changesActiveBehavior && !await ui()?.confirm('Apply these rule changes? Existing requests will be checked under the updated settings.')) return;
             if (!current(stamp)) return;
             status.textContent = 'Saving…';
             let result;
             try {
-                result = await request('PUT', '', { commandId: newId(), configuration: config, confirmChanges: true }, stamp);
+                result = await request('PUT', '/rules', { commandId: newId(), ...changes, confirmChanges: true }, stamp);
             } catch (error) {
                 if (await ui()?.responseCode(error) !== 'RevisionChanged') throw error;
                 catalog = await request('GET', '', undefined, stamp);
-                if (applySavedConfiguration(catalog.configuration)) status.textContent = 'Loaded newer settings and kept your draft. Review it before saving again.';
+                if (applySavedConfiguration(editorConfiguration(catalog.ruleWorkflows))) status.textContent = 'Loaded newer settings and kept your draft. Review it before saving again.';
                 return;
             }
-            config = result.configuration; dirty = false; status.textContent = 'Saved.';
-            render(); savedSnapshot=snapshot(); edits.reset(); publishHandlers();
+            catalog.ruleWorkflows = result.configuration;
+            config = editorConfiguration(result.configuration);
+            dirty = false; status.textContent = 'Saved.';
+            render(); savedSnapshot=snapshot(); edits.reset(); publishRules();
         });
     }
     function renderSavebar() {
         const savebar = make('div', undefined, 'dq-savebar dq-sticky-save'); body.append(savebar);
-        const save = button(savebar, 'Save handlers and entry points', saveWorkflows, true);
+        const save = button(savebar, 'Save rule workflows', saveWorkflows, true);
         save.classList.add('dq-primary-save');save.setAttribute('aria-keyshortcuts','Control+S Meta+S');
         save.disabled = !config;
-        button(savebar, config ? 'Reload saved' : 'Retry loading handlers', async () => {
-            if (!dirty || await ui()?.confirm('Discard unsaved handlers and entry points?', { confirmLabel: 'Discard changes', destructive: true })) load();
+        button(savebar, config ? 'Reload saved' : 'Retry loading workflows', async () => {
+            if (!dirty || await ui()?.confirm('Discard unsaved rule changes?', { confirmLabel: 'Discard changes', destructive: true })) load();
         });
     }
     const extraInputs=new Set();
@@ -483,7 +500,7 @@
             changed(); render();
             body.querySelector('.dq-workflow-viewport')?.focus({preventScroll:true});
         });
-        const layout=make('div',undefined,'dq-canvas-layout'),viewport = make('div', undefined, 'dq-workflow-viewport'), stage = make('div', undefined, 'dq-workflow-stage'); viewport.tabIndex=0;viewport.setAttribute('role','region');viewport.setAttribute('aria-label','Handler canvas');viewport.append(stage); layout.append(viewport);parent.append(layout);
+        const layout=make('div',undefined,'dq-canvas-layout'),viewport = make('div', undefined, 'dq-workflow-viewport'), stage = make('div', undefined, 'dq-workflow-stage'); viewport.tabIndex=0;viewport.setAttribute('role','region');viewport.setAttribute('aria-label','Workflow canvas');viewport.append(stage); layout.append(viewport);parent.append(layout);
         const library=window.RemovalCanvas.blockLibrary(layout),feedback=make('span',undefined,'dq-sr-only');feedback.setAttribute('role','status');parent.append(feedback);canvasNotice=window.RemovalCanvas.canvasNotice(parent,viewport,feedback);
         const placeBlock = window.RemovalCanvas.blockPlacement(viewport, stage, () => view.zoom, canvasNotice);
         const addPaletteBlock = (container, text, create) => {
@@ -530,7 +547,13 @@
         window.RemovalCanvas.panCanvas(viewport,()=>[view.panX,view.panY],(x,y)=>{view.panX=Math.max(-10000,Math.min(10000,x));view.panY=Math.max(-10000,Math.min(10000,y));transform();},closeMenu);
         viewport.addEventListener('pointerup',()=>edits.begin(),true);
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.classList.add('dq-workflow-wires'); svg.setAttribute('aria-hidden', 'true'); stage.append(svg);
-        const positions = new Map(g.nodes.map((n, i) => [n.id, { x: n.x ?? 30 + i % 3 * 340, y: n.y ?? 40 + Math.floor(i / 3) * 420 }]));
+        const initial = initialLayouts.get(selected);
+        const positions = new Map(g.nodes.map((n, i) => {
+            const saved = initial?.get(n.id);
+            const view = saved && saved.beforeX === n.x && saved.beforeY === n.y ? saved :
+                { x: n.x ?? 30 + i % 3 * 340, y: n.y ?? 40 + Math.floor(i / 3) * 420 };
+            return [n.id, { x: view.x, y: view.y }];
+        }));
         const nodeElements = new Map();
         const paintBox=()=>{for(const [id,card]of nodeElements)card.dataset.boxSelected=String(boxed.has(id));};
         const selectMany=ids=>{boxed=ids;selectedNode='';for(const card of nodeElements.values())card.dataset.selected='false';paintBox();if(ids.size)canvasNotice(ids.size===1?'1 block selected':ids.size+' blocks selected');};
@@ -667,7 +690,30 @@
             }); nodeElements.set(n.id, card); stage.append(card);
         }
         const sizes=n=>({width:nodeElements.get(n.id)?.offsetWidth||300,height:nodeElements.get(n.id)?.offsetHeight||180});
-        if(!layoutInitialized.has(selected)&&g.nodes.some((n,i)=>!Number.isFinite(n.x)||!Number.isFinite(n.y)||g.nodes.slice(i+1).some(b=>{const aSize=sizes(n),bSize=sizes(b);return n.x<b.x+bSize.width+24&&n.x+aSize.width+24>b.x&&n.y<b.y+bSize.height+24&&n.y+aSize.height+24>b.y;}))){window.RemovalCanvas.arrange(g.nodes,n=>g.wires.filter(w=>w.to===n.id&&!(w.input==='request'&&['Consent','Notification'].includes(n.kind))).map(w=>w.from),sizes);for(const n of g.nodes){positions.set(n.id,{x:n.x,y:n.y});nodeElements.get(n.id).style.left=n.x+'px';nodeElements.get(n.id).style.top=n.y+'px';}}layoutInitialized.add(selected);
+        if (!initial) {
+            const layout = new Map();
+            const overlapping = g.nodes.some((node, index) => !Number.isFinite(node.x) || !Number.isFinite(node.y) ||
+                g.nodes.slice(index+1).some(other => {
+                    const a = sizes(node), b = sizes(other);
+                    return node.x < other.x + b.width + 24 && node.x + a.width + 24 > other.x &&
+                        node.y < other.y + b.height + 24 && node.y + a.height + 24 > other.y;
+                }));
+            if (overlapping) {
+                // Opening a shared published graph must not create a private edited copy.
+                const cards = g.nodes.map(node => ({ ...node, beforeX: node.x, beforeY: node.y }));
+                window.RemovalCanvas.arrange(cards, node => g.wires.filter(wire => wire.to === node.id &&
+                    !(wire.input === 'request' && ['Consent','Notification'].includes(node.kind))).map(wire => wire.from), sizes);
+                for (const node of cards) {
+                    const { x, y, beforeX, beforeY } = node;
+                    positions.set(node.id, { x, y });
+                    layout.set(node.id, { x, y, beforeX, beforeY });
+                    const element = nodeElements.get(node.id);
+                    element.style.left = x + 'px';
+                    element.style.top = y + 'px';
+                }
+            }
+            initialLayouts.set(selected, layout);
+        }
         viewport.addEventListener('keydown',event=>{if(event.key==='Escape'){boxed.clear();paintBox();}});
         paintBox();paintLink();redrawSignals=draw;draw();
     }
@@ -785,53 +831,44 @@
     }
     function renderEntries() {
         const section = make('section', undefined, 'dq-settings-card'); section.dataset.manualEntries = '';
-        section.append(make('h3', 'Manual entry points'));
+        section.append(make('h3', 'Manual rules'));
         body.append(section);
-        const starter = select(section, 'New entry matches', [
+        const starter = select(section, 'New rule applies to', [
             { label: 'Selected accounts', value: 'Users' }, { label: 'Administrator', value: 'administrator' },
             { label: 'Non-administrator', value: 'non-administrator' }, { label: 'Fallback', value: 'Default' }
         ], 'Users', () => {});
-        const add = button(section, 'Add entry point', () => {
-            if (!handler()) return;
-            if (config.entryPoints.length === 100) { status.textContent = 'Entry point limit: 100.'; return; }
+        button(section, 'Add manual rule', () => {
+            if (config.entryPoints.length === 100) { status.textContent = 'Manual rule limit: 100.'; return; }
             const option = starter.value, property = ['administrator', 'non-administrator'].includes(option);
             selectedEntry = newId();
-            config.entryPoints.push({ id: selectedEntry, name: starter.selectedOptions[0].textContent, handlerId: selected,
+            const id = manualGraphId(selectedEntry);
+            config.handlers.push({ id, enabled: false,
+                manualPriority: nextPriority(config.handlers.map(workflow => workflow.manualPriority ?? workflow.automaticPriority), 100),
+                graph: structuredClone(catalog.standardGraph) });
+            config.entryPoints.push({ id: selectedEntry, name: starter.selectedOptions[0].textContent, handlerId: id,
                 kind: property ? 'Property' : option, property: property ? option : null,
                 priority: nextPriority(config.entryPoints.map(e => e.priority)), enabled: false, users: [], authority: 0 });
             changed(); render();
             body.querySelector('[data-entry-id] input')?.focus();
         });
-        add.disabled = !handler();
+        if (!config.entryPoints.some(rule => rule.id === selectedEntry)) selectedEntry = config.entryPoints[0]?.id;
+        if (selectedEntry) {
+            select(section, 'Edit manual rule', config.entryPoints.map(rule => ({ label: rule.name, value: rule.id })),
+                selectedEntry, id => { selectedEntry = id; render(); });
+        }
         const entry = config.entryPoints.find(e => e.id === selectedEntry);
-        const doc = entryPoints => ({ version: 1, format: 'deletion-requests-manual', entryPoints });
-        window.RemovalCanvas.jsonExchange(section, {
-            title: 'Import / export entry points', label: 'Manual entry points (JSON)', valid: exchangeValid(),
-            exports: [
-                ['Export all entry points', 'deletion-requests-manual.json', () => doc(config.entryPoints)],
-                ...(entry ? [['Export this entry point', 'deletion-requests-entry.json', () => doc([entry])]] : [])
-            ],
-            imports: [['Add disabled entry points', async (document, current) => {
-                const draft = config;
-                const {entryPoints} = await request('POST', '/import-entries', { document }, epoch);
-                if (!current() || config !== draft) return;
-                if (config.entryPoints.length + entryPoints.length > 100) throw importError('Entry point limit: 100.');
-                if (entryPoints.some(entry => !config.handlers.some(handler => handler.id === entry.handlerId)))
-                    throw importError('An entry point uses a missing handler. Update its handlerId to a handler on this server.');
-                assignDraftPriorities(entryPoints, ['priority'], config.entryPoints.map(e => e.priority));
-                config.entryPoints.push(...entryPoints);
-                selectedEntry = entryPoints[0].id; changed(); render();
-                status.textContent = 'Imported disabled entry points. Review accounts and permissions before saving.';
-            }]],
-            guide: ['Manual entry point guide', manualGuide]
-        });
         if (!entry) return;
         const row = make('fieldset', undefined, 'dq-settings-card'); row.dataset.entryId = entry.id;
-        const legend = make('legend', 'Edit entry point'); legend.tabIndex = -1;
+        const legend = make('legend', 'Rule permissions'); legend.tabIndex = -1;
         row.append(legend); section.append(row);
-        field(row, 'Name', entry.name ?? window.RemovalRouting.entryName(entry), v => { entry.name = v; paintOverview(); }).maxLength = 100;
+        const name = field(row, 'Name', entry.name, v => { entry.name = v; paintOverview(); });
+        name.maxLength = 100; name.required = true;
         field(row, 'Description', entry.description, v => { entry.description = v; paintOverview(); }).maxLength = 1000;
-        check(row, 'Enabled', entry.enabled !== false, v => { entry.enabled = v; paintOverview(); });
+        check(row, 'Enabled', entry.enabled !== false, v => {
+            entry.enabled = v;
+            config.handlers.find(workflow => workflow.id === entry.handlerId).enabled = v;
+            paintOverview();
+        });
         const grid = make('div', undefined, 'dq-entry-grid'); row.append(grid);
         const matchOptions = make('div', undefined, 'dq-entry-match-options');
         function renderMatchOptions() {
@@ -848,21 +885,20 @@
             changed(); renderMatchOptions(); paintOverview();
             grid.querySelector('select')?.focus({ preventScroll: true });
         });
-        const priority = field(grid, 'Priority', entry.priority, v => { entry.priority = v; paintOverview(); }, 'number');
+        const priority = field(grid, 'Match priority', entry.priority, v => { entry.priority = v; paintOverview(); }, 'number');
         priority.min = -1000000; priority.max = 1000000; priority.step = 1; priority.required = true;
         priority.dataset.priority = 'entry';
         grid.append(matchOptions); renderMatchOptions();
-        select(grid, 'Handler', config.handlers.map(h => ({ label: h.name, value: h.id })), entry.handlerId, v => { entry.handlerId = v; changed(); paintOverview(); });
         select(grid, 'Request permission', [{ label: 'Denied', value: '0' }, { label: 'Own requests', value: '1' }, { label: 'Any accessible media', value: '2' }], String(({ Denied: 0, OwnRequests: 1, AnyAccessibleItem: 2 })[entry.authority] ?? entry.authority ?? 1), v => { entry.authority = Number(v); changed(); paintOverview(); });
         const actions = make('div', undefined, 'dq-actions'); row.append(actions);
-        button(actions, 'Save entry point', saveWorkflows, true);
-        button(actions, 'Remove entry point', () => {
+        button(actions, 'Remove rule', () => {
             config.entryPoints = config.entryPoints.filter(e => e !== entry);
+            config.handlers = config.handlers.filter(workflow => workflow.id !== entry.handlerId);
             selectedEntry = undefined; changed(); render();
             body.querySelector('[data-manual-entries] button')?.focus({ preventScroll: true });
         });
     }
-    function renderDefaults() {
+    function renderDefaults(parent) {
         const section=make('details',undefined,'dq-settings-card suiteReference');
         section.append(make('summary','Metadata defaults & unavailable reads'),make('p','A failed read is not proof of consent, inactivity or access.'));
         const wrap=make('div',undefined,'suiteTableWrap'),table=make('table'),head=make('thead'),header=make('tr'),rows=make('tbody');
@@ -880,100 +916,52 @@
             const info=make('div',undefined,'dq-metadata-field');info.append(key,type);
             label.append(info,make('small',f.source,'dq-muted'));row.append(label,formatted(f.absentDefault),formatted(f.failureDefault));rows.append(row);
         }
-        head.append(header);table.append(head,rows);wrap.append(table);section.append(wrap);body.append(section);
+        head.append(header);table.append(head,rows);wrap.append(table);section.append(wrap);parent.append(section);
     }
     const importError = message => Object.assign(new Error(), { importMessage: message + ' Nothing imported.' });
     function exchangeValid() {
         const stamp = epoch;
         return () => visible() && !busy && current(stamp);
     }
-    function renderExchange(parent, h) {
-        window.RemovalCanvas.jsonExchange(parent, {
-            title: 'Import / export handlers', label: 'Handler JSON', valid: exchangeValid(),
-            exports: [
-                ['Export all handlers', 'deletion-requests-handlers.json', () => ({
-                    version: 1, format: 'deletion-requests-handlers',
-                    handlers: config.handlers.map(handler => ({ ...handler, enabled: false }))
-                })],
-                ...(h ? [['Export this handler', 'deletion-requests-handler.json', () =>
-                    request('POST', '/export', { handler: h, external: false }, epoch)]] : [])
-            ],
-            imports: [['Import as new disabled handler', async (document, current) => {
-                const draft = config;
-                const bundle = JSON.parse(document);
-                const multiple = Object.keys(bundle ?? {}).some(key => key.toLowerCase() === 'handlers');
-                const result = await request('POST', multiple ? '/import-handlers' : '/import', { document }, epoch);
-                if (!current() || config !== draft) return;
-                const handlers = result.handlers || [result.handler];
-                if (config.handlers.length + handlers.length > 50) throw importError('Handler limit: 50.');
-                assignDraftPriorities(handlers, ['manualPriority', 'automaticPriority'], contributionPriorities());
-                config.handlers.push(...handlers);
-                selected = handlers[0].id; selectedNode = ''; boxed.clear(); live.clear();
-                changed(); render();
-                status.textContent = 'Imported disabled handlers. Test before enabling.';
-            }]],
-            guide: ['Handler authoring guide', handlerGuide]
-        });
-    }
     function renderBlockExchange(parent, h) {
         const g = h.graph;
         window.RemovalCanvas.jsonExchange(parent, {
-            title: 'Import / export handler blocks', label: 'Handler block graph (JSON)', valid: exchangeValid(),
-            guide: ['Handler blocks guide', () => handlerGuide(true)],
-            exports: [['Export selected blocks', 'deletion-requests-blocks.json', () => {
+            title: 'Import / export workflow blocks', label: 'Workflow graph (JSON)', valid: exchangeValid(),
+            guide: ['Workflow blocks guide', workflowGuide],
+            exports: [['Export workflow graph', 'deletion-requests-workflow.json', () => g],
+                ['Export selected blocks', 'deletion-requests-blocks.json', () => {
                 const ids = new Set(boxed.size ? boxed : selectedNode ? [selectedNode] : []);
                 if (!ids.size) throw importError('Select a block or box-select a group on the canvas.');
                 for (const node of g.nodes) if (ids.has(node.id) && node.consentBlockId) ids.add(node.consentBlockId);
                 return { version: g.version, nodes: g.nodes.filter(node => ids.has(node.id)),
                     wires: g.wires.filter(wire => ids.has(wire.from) && ids.has(wire.to)) };
             }]],
-            imports: [['Add handler blocks', async (document, current) => {
+            imports: [['Add workflow blocks', async (document, current) => {
                 const draft = config;
                 const blocks = await request('POST', '/import-blocks', { document }, epoch);
                 if (!current() || config !== draft || handler() !== h) return;
                 if (g.nodes.length + blocks.nodes.length > 128 || g.wires.length + blocks.wires.length > 512 ||
                     [...g.nodes, ...blocks.nodes].filter(node => node.actionKind === 'UpdateArtwork').length > 16)
                     throw importError('The resulting graph exceeds the block, wire or artwork-action limit.');
-                if (h.enabled && config.handlers.length === 50) throw importError('Free a handler slot to import into a disabled copy.');
-                const destination = h.enabled ? { ...structuredClone(h), id: newId(), name: h.name.slice(0, 95) + ' copy',
-                    enabled: false, ...newHandlerPriorities() } : h;
+                if (h.enabled) throw importError('Disable the rule in the draft before adding imported blocks.');
                 const ids = new Map(blocks.nodes.map(node => [node.id, newId()]));
                 const minY = Math.min(...blocks.nodes.map(node => node.y));
                 const maxY = Math.max(...blocks.nodes.map(node => node.y));
                 const top = Math.min(10000 - maxY, Math.max(...g.nodes.map(node => node.y), 0) + 240 - minY);
-                destination.graph.nodes.push(...blocks.nodes.map(node => ({
+                g.nodes.push(...blocks.nodes.map(node => ({
                     ...node, id: ids.get(node.id), y: node.y + top,
                     ...(node.consentBlockId ? { consentBlockId: ids.get(node.consentBlockId) } : {})
                 })));
-                destination.graph.wires.push(...blocks.wires.map(wire => ({ ...wire, from: ids.get(wire.from), to: ids.get(wire.to) })));
-                if (destination !== h) config.handlers.push(destination);
-                selected = destination.id; selectedNode = ids.values().next().value; boxed.clear(); live.clear();
+                g.wires.push(...blocks.wires.map(wire => ({ ...wire, from: ids.get(wire.from), to: ids.get(wire.to) })));
+                selectedNode = ids.values().next().value; boxed.clear(); live.clear();
                 changed(); render();
-                status.textContent = destination === h ? 'Blocks added to the disabled handler draft.' : 'Blocks added to a disabled copy of the handler.';
+                status.textContent = 'Blocks added to the disabled workflow draft.';
             }]]
         });
     }
-    function manualGuide() {
-        return `# Deletion Requests — manual entry points
+    function workflowGuide() { return `# Deletion Requests — workflow blocks
 
-Produce native JSON with the version and format below. Use synthetic placeholders in AI conversations. Set handlerId to a handler on this server and select real accounts locally. Import adds disabled entry points with new IDs and unused priorities; no route changes until you enable and save. Review permissions before enabling.
-
-## How routing works
-- Selected accounts (Users) win first, then Account property (Property), then Fallback (Default). Within each group the highest priority wins. A matching Denied route stops intake. A previously selected route that becomes invalid does not fall through for an existing request.
-- Users uses a list of native Jellyfin account GUIDs. Property accepts administrator or non-administrator. Fallback applies when no more specific route matches. Disabled entries do not route requests.
-- Request permission: 0 Denied, 1 Own requests (requires verified ownership), 2 Any accessible media. Native visibility still applies. Prefer the narrowest scope. A route grants neither consent nor administrator approval; handler contribution priorities are separate.
-
-## Example: disabled selected-account exception
-\`\`\`json
-${JSON.stringify({version:1,format:'deletion-requests-manual',entryPoints:[{id:'account-exception',name:'Selected accounts',kind:'Users',handlerId:'default',priority:10,enabled:false,users:[],authority:0}]},null,2)}
-\`\`\`
-`;
-    }
-    function handlerGuide(blocks = false) { return `# Deletion Requests — ${blocks ? 'handler blocks' : 'handler'} authoring guide
-
-Generate only native JSON. Do not ask for secrets, production paths, history or real user names. Ask the administrator to substitute locally verified identifiers. Import creates a disabled draft, not an immediate save, permission grant or execution. Give an explanation and suggested positive, negative and missing-evidence tests.
-
-${blocks ? 'Import a graph fragment directly: {"version":1,"nodes":[...],"wires":[...]}. Include both ends of every wire and the referenced Consent block for consent notifications. Import gives blocks fresh IDs and does not connect them to existing blocks. An enabled handler gets a disabled copy.' : 'A single handler uses format "deletion-requests" with one handler field. A bundle uses format "deletion-requests-handlers" with a handlers array. Both use version 1. Imported handlers get new IDs and unused priorities. Rebind rules and manual entry points locally; they are separate documents. New handlers start disabled with Entry → Wait.'}
+Import into a disabled draft. Include both ends of every wire and the Consent block referenced by any consent notification. Imported blocks receive fresh IDs and are not connected to existing blocks.
 
 Each graph has version 1, nodes and wires. Node: {"id":"node","kind":"Start","x":40,"y":40}. Wire: {"from":"node","output":"out","to":"next","input":"in"}. IDs are unique, 1–100 ASCII letters/digits/_/-. Maximum 128 nodes and 512 unique wires. Match exact port types. No immediate cycles. Consent/notification request inputs cross a persisted evaluation boundary; don't use them to assert consent.
 
@@ -985,11 +973,11 @@ Consent takes users and request, shares Allow/Keep per user and block, and its r
 
 For artwork use kind:"Action", actionKind:"UpdateArtwork", and presetId from Artwork. Wire a Boolean to "in"; true queues the artwork without approval for removal. Copy the preset's artworkInputs (array of {name,type}); wire compatible outputs to "value-" plus the name. Placeholder types are Text, Number, Date and Boolean. Unwired or unavailable values render as Unavailable. AddToCollection and RemoveFromCollection use the Jellyfin collectionId and a Boolean "in". Removal affects only plugin-owned memberships.
 
-Manual Requests routes selected accounts first, then account properties, then the default. Higher unique priority wins within each group. For shared requests, assign every manualPriority and automaticPriority a unique value; the highest contribution wins.
+Manual rules match selected accounts first, then account properties, then defaults. Higher match priority wins within each group. When rules request the same item, the highest shared request priority wins.
 
 ## Example
 \`\`\`json
-${JSON.stringify(blocks ? catalog.starterGraph : {version:1,format:'deletion-requests',handler:{id:'draft',name:'Wait for review',enabled:false,graph:catalog.starterGraph}},null,2)}
+${JSON.stringify({version:1,nodes:[{id:'next',kind:'Wait',x:40,y:40}],wires:[]},null,2)}
 \`\`\`
 
 ## Node templates (input → output)
@@ -1002,8 +990,8 @@ ${catalog.facts.map(f=>`- ${f.id}: ${f.type}; Default: ${f.failureDefault}; veri
 ## Comparisons
 ${catalog.comparisons.map(c=>`- ${c.type}: ${c.operators.join(', ')}`).join('\n')}
 `; }
-    function renderPreview(parent) { const section = make('section', undefined, 'dq-settings-card dq-preview-panel'); section.append(make('h3', 'Test handler'),make('span','Read-only','dq-preview-badge'));
-        const help = window.SuiteAdminUI?.help?.('Preview a sample or an existing request. Active signals glow; unavailable evidence stays distinct from false. Testing never sends notices or changes requests.', 'How handler testing works');
+    function renderPreview(parent) { const section = make('section', undefined, 'dq-settings-card dq-preview-panel'); section.append(make('h3', 'Test workflow'),make('span','Read-only','dq-preview-badge'));
+        const help = window.SuiteAdminUI?.help?.('Preview a sample or an existing request. Active signals glow; unavailable evidence stays distinct from false. Testing never sends notices or changes requests.', 'How workflow testing works');
         if (help) section.append(help);
         const toolbar = make('div', undefined, 'dq-editor-toolbar'); section.append(toolbar); select(toolbar, 'Request evidence', [{ label: 'No target — media evidence unavailable', value: '' }, ...(catalog.requests || []).map(r => ({ label: r.title, value: r.id }))], previewTarget, v => {previewTarget=v;schedulePreview();});
         button(toolbar, 'Test / Preview', () => schedulePreview(true), true);
@@ -1018,7 +1006,7 @@ ${catalog.comparisons.map(c=>`- ${c.type}: ${c.operators.join(', ')}`).join('\n'
         const { facts, trace, presentationActions, ...summary } = previewReport;
         reportView.set(previewReport, previewYaml, [
             ['summary', 'Result', summary],
-            ['trace', 'Handler blocks', trace, items => items.map(item => {
+            ['trace', 'Workflow blocks', trace, items => items.map(item => {
                 const node = graph()?.nodes.find(n => n.id === item.nodeId);
                 const values = Object.values(item.outputs || {}).map(signalState);
                 const state = values.includes('unavailable') ? 'Unavailable' : values.includes('true') ? 'True' :
@@ -1032,36 +1020,33 @@ ${catalog.comparisons.map(c=>`- ${c.type}: ${c.operators.join(', ')}`).join('\n'
     function load() {
         return run(async stamp => {
             catalog = await request('GET', '', undefined, stamp);
-            const saved = catalog.configuration;
-            retainedDraft ??= ui()?.editorDraft?.('handlers', token);
-            edits.clear(); layoutInitialized.clear(); canvasViews.clear(); extraInputs.clear();
+            const saved = editorConfiguration(catalog.ruleWorkflows);
+            retainedDraft ??= ui()?.editorDraft?.('ruleWorkflows', token);
+            edits.clear(); initialLayouts.clear(); canvasViews.clear(); extraInputs.clear();
             config = retainedDraft?.config || saved;
             savedSnapshot = retainedDraft?.baseline || snapshot();
             const editor = requestedEditor;
             requestedEditor = undefined;
-            const preferred = editor?.kind === 'handler' ? editor.id : retainedDraft?.selected || selected;
-            selected = config.handlers.find(h => h.id === preferred)?.id || config.handlers[0]?.id || '';
+            selected = manual() ? '' : automaticGraphId(root.parentElement?.dataset.requestWorkflow || '');
             selectedNode = ''; trace = []; previewYaml = ''; sourcePort = null;
             dirty = !!retainedDraft; newerConfiguration = null; keepDraft(null);
             status.textContent = dirty ? 'Unsaved draft restored.' : '';
             applySavedConfiguration(saved);
             render(); edits.reset();
-            if (visible() && editor?.kind === 'handler' && !manual() && selected === editor.id)
-                ui()?.reveal?.(body.querySelector('[data-handler-title]'));
             if (visible() && editor?.kind === 'entry' && manual() && selectedEntry === editor.id)
                 ui()?.reveal?.(body.querySelector('[data-entry-id] legend'));
-            page.dispatchEvent(new CustomEvent('dq-handlers-saved', { detail: { handlers: saved.handlers, entryPoints: saved.entryPoints } }));
+            publishRules();
         });
     }
     function keepDraft(value) {
         retainedDraft = value;
-        ui()?.editorDraft?.('handlers', token, value);
+        ui()?.editorDraft?.('ruleWorkflows', token, value);
     }
     function hide() {
         if (!active) return;
         if (token !== ApiClient.accessToken()) keepDraft(null);
         else if (config) keepDraft(dirty ? { config, baseline: savedSnapshot, selected } : null);
-        active = false; epoch++;live.clear();redrawSignals=()=>{};reportView=undefined;canvasNotice=()=>{};boxed.clear();extraInputs.clear();previewTarget='';edits.clear();layoutInitialized.clear();canvasViews.clear();savedSnapshot='';config = catalog = null; dirty = false; trace = []; previewYaml = ''; sourcePort = null;
+        active = false; epoch++;live.clear();redrawSignals=()=>{};reportView=undefined;canvasNotice=()=>{};boxed.clear();extraInputs.clear();previewTarget='';edits.clear();initialLayouts.clear();canvasViews.clear();savedSnapshot='';config = catalog = null; dirty = false; trace = []; previewYaml = ''; sourcePort = null;
         selectedEntry = requestedEditor = undefined;
         newerConfiguration = null;
         paintOverview();
@@ -1076,7 +1061,7 @@ ${catalog.comparisons.map(c=>`- ${c.type}: ${c.operators.join(', ')}`).join('\n'
     window.addEventListener('storage', () => { if (token !== ApiClient.accessToken()) { hide(); keepDraft(null); } }, { signal: lifecycle.signal });
     window.addEventListener('beforeunload', event => { if (dirty && active) { event.preventDefault(); event.returnValue = ''; } }, { signal: lifecycle.signal });
     page.addEventListener('dq-section', event => {
-        const host = event.detail.section === 'manual' ? manualHost : event.detail.section === 'handlers' ? handlersHost : null;
+        const host = event.detail.section === 'manual' ? manualHost : null;
         if (!host) { requestedEditor = undefined; live.clear(); return; }
         if (root.parentElement !== host) { live.clear(); host.prepend(root); render(); }
         if (!config) load(); else { paintOverview(); schedulePreview(); }

@@ -21,17 +21,16 @@
     let generatedJson = '';
     let view={zoom:1,panX:0,panY:0}; // Retain the saved document field; the overview no longer edits it.
     let nativeLibraries=[],nativeCollections=[];
-    let handlers=[], entryPoints=[];
+    let entryPoints=[], ruleWorkflows=[];
     let artworkPresets=[], collectionPresets=[], artworkFields=[];
     const workspace = page.closest('#deletionQueueAdmin');
     const overviewHost = workspace.querySelector('[data-rule-overview]');
     const routingStatus = overviewHost.querySelector('[data-routing-status]');
-    let refreshHandlers = false;
     function paintOverview() {
         if (!active || revision === null || (ApiClient.accessToken?.() ?? null) !== session) return;
         routingStatus.textContent = '';
         workspace.dispatchEvent(new CustomEvent('dq-rule-routing', {
-            detail: { filters: filters || [], rules, libraries: nativeLibraries, saved: { handlers, entryPoints }, selected }
+            detail: { filters: filters || [], rules, libraries: nativeLibraries, saved: { entryPoints }, selected }
         }));
     }
     function edit(kind, id) {
@@ -46,19 +45,16 @@
         else heading?.focus({ preventScroll: true });
     }
     workspace.addEventListener('dq-edit-rule-card', event => edit(event.detail.kind, event.detail.id));
-    workspace.addEventListener('dq-handlers-saved', event => {
+    workspace.addEventListener('dq-workflows-saved', event => {
         if (!active) return;
-        ({ handlers, entryPoints } = event.detail);
+        ({ entryPoints, ruleWorkflows } = event.detail);
         paintOverview();
-        if (page.closest('[hidden]')) refreshHandlers = true;
-        else if (revision !== null) render();
     });
     workspace.addEventListener('dq-presentation-presets-saved', event => {
         if (!active || (ApiClient.accessToken?.() ?? null) !== session) return;
         const presets = normalize(event.detail);
         artworkPresets = presets.artworkPresets || [];
         collectionPresets = presets.collectionPresets || [];
-        refreshHandlers = true;
     });
     let legacyLibrary='';
     const firstLibrary=()=>nativeLibraries[0]?.id||'';
@@ -109,7 +105,6 @@
         finally { restoreScroll?.(); }
     }
     function renderEditor() {
-        refreshHandlers = false;
         live.clear();previewContext=null;
         editors.forEach(e=>e.dispose());editors=[];
         const cards = el('arRuleCards');
@@ -154,13 +149,17 @@
                  if (!connected.length) card.append(node('p','Connect a library input to enable this rule.'));
                   const settings = node('details'); settings.className = 'dq-rule-options'; settings.append(node('summary','Removal request settings')); card.append(settings);
                   settings.dataset.ruleOptions = 'settings'; settings.open = expanded.has('settings');
-                 const selectedHandler=rule.handlerId??'default',available=handlers.map(h=>[h.id,h.name+(h.enabled?'':' (disabled)')]);
-                 if(!available.some(([id])=>id===selectedHandler))available.unshift([selectedHandler,selectedHandler==='default'&&!handlers.length?'Default handler':'Saved handler unavailable']);
-                 const handler=field(settings,'Request handler','',selectedHandler,available);handler.onchange=()=>{rule.handlerId=handler.value;sync(true);};
+                  const workflow = node('div');
+                  const configure = node('button', 'Edit request workflow');
+                  configure.type = 'button';
+                  configure.addEventListener('click', () => workspace.dispatchEvent(new CustomEvent('dq-edit-automatic-workflow', {
+                      detail: { id: rule.id, host: workflow }
+                  })));
+                  settings.append(configure, workflow);
                   const review=field(settings,'Review matches before creating requests','checkbox',rule.reviewBeforeSubmission);review.onchange=()=>{rule.reviewBeforeSubmission=review.checked;sync();};
                   const expiry=field(settings,'Expire request after days without a match','number',rule.noMatchDays??30);
                   expiry.min='1';expiry.max='365';expiry.step='1';expiry.required=true;expiry.onchange=()=>{if(expiry.reportValidity()){rule.noMatchDays=expiry.valueAsNumber;sync();}};
-                 const help = window.SuiteAdminUI?.help?.('Handler changes apply to new requests. Reviewing a match does not grant consent or approval to remove media.', 'About request handling and submission review');
+                  const help = window.SuiteAdminUI?.help?.('Reviewing a match creates a request. Removal still requires the configured checks.', 'About submission review');
                  if (help) settings.querySelector('summary').append(help);
             }
             cards.append(card);
@@ -309,17 +308,26 @@
     }
     async function call(method, suffix = '', body) { const generation = epoch;if(!active||(ApiClient.accessToken?.()??null)!==session){hide();throw new DOMException('Session changed','AbortError');}if(method==='PUT'&&body?.configuration)body.configuration.view=view;
         const endpoint=suffix.startsWith('/submission-reviews')?'DeletionQueue/admin/rule-reviews'+suffix.slice('/submission-reviews'.length):'DeletionQueue/admin/rules'+suffix;
-        const response = await ApiClient.ajax({ url: ApiClient.getUrl(endpoint), type: method, dataType: 'json', contentType: 'application/json', data: body ? JSON.stringify(body) : undefined }).catch(error=>{if(active&&generation===epoch)window.SuiteAdminUI?.reportError?.(page,error);throw error;}); if (!active || generation !== epoch || (ApiClient.accessToken?.()??null)!==session) {if(active&&(ApiClient.accessToken?.()??null)!==session)hide();throw new DOMException('View closed', 'AbortError');}const result=normalize(response);if(method==='GET'&&!suffix){view=result.configuration.view||{zoom:1,panX:0,panY:0};nativeLibraries=result.libraries||[];nativeCollections=result.collections||[];handlers=result.handlers||[];entryPoints=result.entryPoints||[];artworkPresets=result.artworkPresets||[];collectionPresets=result.collectionPresets||[];artworkFields=result.artworkFields||[];if(result.metadata)window.RemovalMetadataCatalog=result.metadata;if(result.metadataUsers)window.RemovalMetadataUsers=result.metadataUsers;}return result; }
+        const response = await ApiClient.ajax({ url: ApiClient.getUrl(endpoint), type: method, dataType: 'json', contentType: 'application/json', data: body ? JSON.stringify(body) : undefined }).catch(error=>{if(active&&generation===epoch)window.SuiteAdminUI?.reportError?.(page,error);throw error;}); if (!active || generation !== epoch || (ApiClient.accessToken?.()??null)!==session) {if(active&&(ApiClient.accessToken?.()??null)!==session)hide();throw new DOMException('View closed', 'AbortError');}
+        const result=normalize(response);
+        if(method==='GET'&&!suffix){
+            view=result.configuration.view||{zoom:1,panX:0,panY:0};nativeLibraries=result.libraries||[];nativeCollections=result.collections||[];
+            entryPoints=result.entryPoints||[];ruleWorkflows=result.ruleWorkflows||[];
+            artworkPresets=result.artworkPresets||[];collectionPresets=result.collectionPresets||[];artworkFields=result.artworkFields||[];
+            if(result.metadata)window.RemovalMetadataCatalog=result.metadata;
+            if(result.metadataUsers)window.RemovalMetadataUsers=result.metadataUsers;
+        }
+        return result; }
     async function loadReviews(host,skip){
         if(!active||!host.isConnected||host.dataset.loading)return;host.dataset.loading='true';
         try{const rows=await call('GET','/submission-reviews?skip='+skip+'&take=20');if(!host.isConnected)return;
             host.querySelector('[data-reviews]')?.remove();const list=node('div');list.dataset.reviews='true';host.append(list);
             if(!rows.length)list.append(node('p','No pending submission reviews on this page.'));
-            for(const review of rows){const row=node('section');row.append(node('h4',review.title),node('p',(savedNames.get(review.ruleId)||review.ruleId)+' · Handler: '+(handlers.find(h=>h.id===review.handlerId)?.name||review.handlerId)));list.append(row);
+            for(const review of rows){const row=node('section');row.append(node('h4',review.title),node('p',savedNames.get(review.ruleId)||review.ruleId));list.append(row);
                 for(const [submit,label]of [[true,'Create request'],[false,'Decline submission']])row.append(button(label,async()=>{
                     if(!active||!row.isConnected||mutationBusy)return;
                     mutationBusy=true;for(const b of row.querySelectorAll('button'))b.disabled=true;
-                    try{if(!await window.DeletionRequestsUI?.confirm(submit?'Create this removal request after fresh rule and target verification? This is not permission to remove media.':'Decline this submission? Future rule runs cannot reopen this declined target.'))return;await call('POST','/submission-reviews/'+encodeURIComponent(review.id),{commandId:newId(),revision:review.revision,snapshot:review.snapshot,submit});row.replaceChildren(node('p',submit?'Request created. Its handler and execution safeguards still apply.':'Submission declined. The decision is retained.'));}
+                     try{if(!await window.DeletionRequestsUI?.confirm(submit?'Create this removal request after fresh rule and target verification? This is not permission to remove media.':'Decline this submission? Future rule runs cannot reopen this declined target.'))return;await call('POST','/submission-reviews/'+encodeURIComponent(review.id),{commandId:newId(),revision:review.revision,snapshot:review.snapshot,submit});row.replaceChildren(node('p',submit?'Request created. Removal still requires the rule’s checks.':'Submission declined. The decision is retained.'));}
                     catch(e){fail(e);}finally{mutationBusy=false;if(active&&row.isConnected)for(const b of row.querySelectorAll('button'))b.disabled=false;}
                 }));
             }
@@ -448,7 +456,7 @@
         const title=el('arNewTitle');if(!title.reportValidity())return;
         const type=el('arNewType').value;const card={id:newId(),name:title.value.trim(),description:el('arNewDescription').value};if(!card.name)return;
         if(type==='filter'){if(filters.length>=50)return;filters.push({...card,libraryId:firstLibrary(),predicate:defaultPredicate(),outputs:[],x:40,y:40+filters.length*160});}
-        else{if(rules.length>=50)return;rules.push({...card,targetScope:'season',enabled:false,reviewBeforeSubmission:true,handlerId:handlers.find(h=>h.id==='default'&&h.enabled)?.id||handlers.find(h=>h.enabled)?.id||'default',match:'all',conditions:[{field:'added',operator:'older-days',value:90}],canvasX:540,canvasY:40+rules.length*160});}
+        else{if(rules.length>=50)return;rules.push({...card,targetScope:'season',enabled:false,reviewBeforeSubmission:true,match:'all',conditions:[{field:'added',operator:'older-days',value:90}],canvasX:540,canvasY:40+rules.length*160});}
         selected={kind:type,id:card.id};dialog.close();title.value='';el('arNewDescription').value='';render();
     };
     function ruleDocument(rules, filters) { return { version: rules.some(rule => rule.targetScope) ? 2 : 1, format: 'deletion-requests-rules', rules, filters, view }; }
@@ -525,8 +533,10 @@
             }
             if (kind !== 'rule' || !rule.enabled) continue;
             const result = rule.circuit?.nodes.find(block => block.kind === 'delete');
-            if ((!result || result.inputs[0]) && !handlers.some(handler => handler.id === (rule.handlerId || 'default') && handler.enabled))
-                return showRuleProblem(kind, item, 'Choose an enabled request handler.');
+            if (!result || result.inputs[0]) {
+                if (!ruleWorkflows.some(workflow => workflow.ruleId === rule.id && workflow.enabled))
+                    return showRuleProblem(kind, item, 'Save this rule’s request workflow first.');
+            }
             for (const block of rule.circuit?.nodes || []) {
                 if (block.kind === 'artwork') {
                     const preset = artworkPresets.find(item => item.id === block.presetId);
@@ -578,8 +588,7 @@
     page.addEventListener('dq-rules-hide',hide);
     workspace.addEventListener('dq-section', event => {
         if (event.detail.section === 'rules') {
-            if (refreshHandlers && revision !== null) render();
-            else previewContext?.schedule();
+            previewContext?.schedule();
         } else live.clear();
     });
     function show() {

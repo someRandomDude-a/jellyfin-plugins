@@ -6,10 +6,11 @@ using MediaBrowser.Controller.Library;
 using Jellyfin.Data.Enums;
 using Jellyfin.Data;
 using Jellyfin.Database.Implementations.Enums;
+using Jellyfin.Plugin.DeletionQueue;
 
 namespace Jellyfin.Plugin.AutomaticDeletionRequests;
 
-public sealed class JellyfinMetadata(ILibraryManager library,IUserManager users,IUserDataManager userData,IMediaSourceManager? mediaSources=null,MediaBrowser.Controller.Persistence.ILinkedChildrenService? links=null)
+public sealed class JellyfinMetadata(ILibraryManager library,IUserManager users,IUserDataManager userData,IMediaSourceManager? mediaSources=null,MediaBrowser.Controller.Persistence.ILinkedChildrenService? links=null,LivePlaybackDates? livePlayback=null)
 {
     private static readonly string[] WatchFields=["playCount","lastPlayedAt","viewedEpisodes","allEpisodesSeenBy","anyEpisodeSeenBy","watchers","watchedByAll","unwatchedByAll","partiallyWatchedBy","resumePositionMinutes","lastViewedAt","seenSinceAddedBy","allEpisodesSeenSinceAddedBy","completedWatchCount","newestWatchedEpisodeAt"];
     public Dictionary<string,JsonElement> Read(BaseItem item,IEnumerable<string> fields,CancellationToken ct,Series? parent=null) {
@@ -68,6 +69,8 @@ public sealed class JellyfinMetadata(ILibraryManager library,IUserManager users,
         var readWatchlists = wanted.Contains("jellyfin.watchlistedBy");
         var readEpisodeViewers = wanted.Contains("jellyfin.anyEpisodeSeenBy");
         var episodeViewersComplete = true;
+        var liveDates = wanted.Contains("jellyfin.lastPlayedAt")
+            ? livePlayback?.Read(parts.Select(part => part.Id), DateTimeOffset.UtcNow) : null;
         foreach(var user in accounts){
             Budget();
             var visible = (readWatchlists || readEpisodeViewers) && library.GetItemById<BaseItem>(item.Id, user)?.Id == item.Id;
@@ -88,6 +91,9 @@ public sealed class JellyfinMetadata(ILibraryManager library,IUserManager users,
                 everyAfter&=data.Played&&data.LastPlayedDate>=item.DateCreated;
                 if(data.Played){completedCount++;if(data.LastPlayedDate is {} completed){if(!completedDates.TryGetValue(part.Id,out var previous)||completed>previous)completedDates[part.Id]=completed;if(item.DateCreated!=default&&completed>=item.DateCreated)sinceAdded.Add(user.Id);}else completedDatesKnown=false;}
                 if(data.LastPlayedDate is {} date&&(last is null||date>last))last=date;
+                if (liveDates is not null && liveDates.TryGetValue((part.Id, user.Id), out var liveDate) &&
+                    (last is null || liveDate.UtcDateTime > last) && library.GetItemById<BaseItem>(part.Id, user)?.Id == part.Id)
+                    last = liveDate.UtcDateTime;
             }
             if(every)allSeen.Add(user.Id);
             if(everyAfter)allSinceAdded.Add(user.Id);
