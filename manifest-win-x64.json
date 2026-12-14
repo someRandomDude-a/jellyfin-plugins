@@ -9,6 +9,14 @@
     "versions": [
       {
         "changelog": "See the GitHub release notes for changes and compatibility.",
+        "version": "1.2.0.0",
+        "checksum": "5e693411d2ae89403344d34f7b676972",
+        "timestamp": "2026-12-14T11:30:13.5636588Z",
+        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.2.0/Notifications-1.2.0.0-win-x64.zip",
+        "targetAbi": "12.4.0.0"
+      },
+      {
+        "changelog": "See the GitHub release notes for changes and compatibility.",
         "version": "1.1.1.0",
         "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.1.1/Notifications-1.1.1.0-win-x64.zip",
         "timestamp": "2026-12-13T20:23:47.0670612Z",
@@ -137,6 +145,14 @@
     "owner": "someRandomDude-a",
     "category": "General",
     "versions": [
+      {
+        "changelog": "See the GitHub release notes for changes and compatibility.",
+        "version": "1.2.0.0",
+        "checksum": "e8c93c510c0bfe2e8265468df11c3f18",
+        "timestamp": "2026-12-14T11:30:25.0311718Z",
+        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.2.0/AccountHub-1.2.0.0-win-x64.zip",
+        "targetAbi": "12.4.0.0"
+      },
       {
         "changelog": "See the GitHub release notes for changes and compatibility.",
         "version": "1.1.1.0",
@@ -285,6 +301,14 @@
     "versions": [
       {
         "changelog": "See the GitHub release notes for changes and compatibility.",
+        "version": "1.2.0.0",
+        "checksum": "218f740562eef1e815a23a0822db8f55",
+        "timestamp": "2026-12-14T11:30:29.4446863Z",
+        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.2.0/DiscordBridge-1.2.0.0-win-x64.zip",
+        "targetAbi": "12.4.0.0"
+      },
+      {
+        "changelog": "See the GitHub release notes for changes and compatibility.",
         "version": "1.1.1.0",
         "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.1.1/DiscordBridge-1.1.1.0-win-x64.zip",
         "timestamp": "2026-12-13T20:24:04.347718Z",
@@ -431,6 +455,14 @@
     "versions": [
       {
         "changelog": "See the GitHub release notes for changes and compatibility.",
+        "version": "1.2.0.0",
+        "checksum": "db30686b3b665c8fb867a818eba2788e",
+        "timestamp": "2026-12-14T11:30:33.729059Z",
+        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.2.0/PrivateSyncPlay-1.2.0.0-win-x64.zip",
+        "targetAbi": "12.4.0.0"
+      },
+      {
+        "changelog": "See the GitHub release notes for changes and compatibility.",
         "version": "1.1.1.0",
         "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.1.1/PrivateSyncPlay-1.1.1.0-win-x64.zip",
         "timestamp": "2026-12-13T20:24:08.4173557Z",
@@ -575,6 +607,14 @@
     "owner": "someRandomDude-a",
     "category": "General",
     "versions": [
+      {
+        "changelog": "See the GitHub release notes for changes and compatibility.",
+        "version": "1.2.0.0",
+        "checksum": "0f1cb0ba51a5708d036aa3387df9bee8",
+        "timestamp": "2026-12-14T11:30:42.9834596Z",
+        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.2.0/DeletionQueue-1.2.0.0-win-x64.zip",
+        "targetAbi": "12.4.0.0"
+      },
       {
         "changelog": "See the GitHub release notes for changes and compatibility.",
         "version": "1.1.1.0",
