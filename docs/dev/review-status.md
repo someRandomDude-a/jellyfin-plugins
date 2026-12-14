@@ -7,8 +7,16 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 
 ## Current suite
 
-### Candidate v1.2.0: rule-owned workflows and playback
+### Published v1.2.0: rule-owned workflows and playback (2026-12-14 UTC)
 
+- [v1.2.0](https://github.com/someRandomDude-a/jellyfin-plugins/releases/tag/v1.2.0)
+  was published at `1b526fb96a33954b6c92680f1ee2fc6bc7911812`.
+  The [protected release run](https://github.com/someRandomDude-a/jellyfin-plugins/actions/runs/49272793633)
+  passed exact-source Windows and Linux tests, installed and external
+  integrations, the release-set validator, and catalog publication. All 63
+  downloaded assets matched GitHub's SHA-256 digests. The 15 ZIPs matched
+  their SHA-256 companions, and all three public catalogs matched the package
+  URLs, MD5 checksums and target ABI. GitHub reports the release as mutable.
 - A confirmed no-match withdraws the rule's artwork and collection intent and
   clears its waiting delay when no independent origin can continue. Restoration
   uses the existing ownership receipts; it preserves administrator artwork edits
@@ -30,7 +38,7 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
   large shared graph without copying the graph into each rule.
 - Installed Linux x64 on Jellyfin 12.4: verified v1.1.1 archives created shared
   route settings, one enabled and one disabled automatic rule, and existing
-  artwork and collection ownership. The candidate upgraded that stopped
+  artwork and collection ownership. The prepublication build upgraded that stopped
   storage and retained the same settings and receipt behavior after a second
   boot. Each boot reported one migration. Native rewatch invalidated the
   14-day match, restored the exact original image and removed only the
@@ -46,6 +54,12 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 - The local Deletion Requests runner passed 988 .NET tests and 250 JavaScript
   tests, plus packaging and offline release checks. One real Arr provider test
   was skipped in that run. After the final UI copy changes, 119 web tests passed.
+- Installed Chromium verified the full-size Routing overview, desktop
+  connections, narrow destinations and navigation to the correct editor.
+- The published Automatic Rules AI guide and import feedback still refer to
+  choosing a handler. The Automatic Rules README and linked design also retain
+  that guidance. Whole-rule exchange carries automatic conditions and library
+  inputs; workflow blocks have their own exchange inside a rule.
 
 ### Published v1.1.1 (2026-12-14 UTC)
 

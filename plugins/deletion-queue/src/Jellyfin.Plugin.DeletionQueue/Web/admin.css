@@ -320,7 +320,7 @@
 }
 #deletionQueueAdmin.suiteAdmin .content-primary {max-width:none;width:100%;box-sizing:border-box;}
 #deletionQueueAdmin .dq-json-exchange { min-width:0; max-width:100%; }
-#deletionQueueAdmin .dq-json-exchange > label { display:block; margin-block:.6rem .3rem; }
+#deletionQueueAdmin .dq-exchange-panel > label { display:block; margin-block:.5rem .3rem; }
 #deletionQueueAdmin .dq-json-exchange textarea { display:block; box-sizing:border-box; width:100%; min-height:7rem; resize:vertical; color:inherit; background:var(--suite-surface); }
 #deletionQueueAdmin .dq-report-content { min-width:0; display:grid; gap:.5rem; margin-block:.5rem; }
 #deletionQueueAdmin .dq-report-content .dq-code,
@@ -502,7 +502,23 @@
 #deletionQueueAdmin .dq-json-exchange { margin-block:.7rem; padding:.45rem .75rem; }
 #deletionQueueAdmin .ar-circuit > .dq-json-exchange { margin:.6rem .7rem; }
 #deletionQueueAdmin .dq-json-exchange > summary { cursor:pointer; min-block-size:2.5rem; align-content:center; font-weight:600; }
-#deletionQueueAdmin .dq-json-exchange > .dq-actions { margin-block:.55rem; }
+#deletionQueueAdmin .dq-exchange-note { margin:0 0 .75rem; }
+#deletionQueueAdmin .dq-exchange-body {
+    display:grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+    gap:.65rem;
+}
+#deletionQueueAdmin .dq-exchange-panel {
+    min-inline-size:0;
+    padding:.7rem;
+    border:1px solid var(--dq-line);
+    border-radius:.65rem;
+    background:var(--suite-surface);
+}
+#deletionQueueAdmin .dq-exchange-panel > h4 { margin:0 0 .45rem; font-size:1em; }
+#deletionQueueAdmin .dq-exchange-panel > .dq-actions + h4 { margin-block-start:.8rem; }
+#deletionQueueAdmin .dq-exchange-panel > textarea ~ .dq-actions { margin-block-start:.6rem; }
+#deletionQueueAdmin .dq-exchange-feedback { margin-block:.65rem; }
 #deletionQueueAdmin :is(.dq-actions,.ar-circuit-tools,.dq-editor-toolbar) > button {
     box-sizing:border-box;
     min-block-size:2.5rem;

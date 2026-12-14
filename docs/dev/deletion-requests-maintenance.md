@@ -1,6 +1,6 @@
 # Deletion Requests maintenance decisions
 
-See the [design](deletion-requests-design.md) for handler and rule semantics and
+See the [design](deletion-requests-design.md) for rule and workflow semantics and
 [validation status](review-status.md) for installed evidence.
 
 - One Jellyfin task owns rule intake, verification and scheduled removal. The

@@ -927,6 +927,7 @@
         const g = h.graph;
         window.RemovalCanvas.jsonExchange(parent, {
             title: 'Import / export workflow blocks', label: 'Workflow graph (JSON)', valid: exchangeValid(),
+            description: 'Export this rule’s graph or add blocks to a disabled draft. Rule settings and permissions stay in the rule editor.',
             guide: ['Workflow blocks guide', workflowGuide],
             exports: [['Export workflow graph', 'deletion-requests-workflow.json', () => g],
                 ['Export selected blocks', 'deletion-requests-blocks.json', () => {
@@ -937,6 +938,7 @@
                     wires: g.wires.filter(wire => ids.has(wire.from) && ids.has(wire.to)) };
             }]],
             imports: [['Add workflow blocks', async (document, current) => {
+                if (h.enabled) throw importError('Disable the rule in the draft before adding imported blocks.');
                 const draft = config;
                 const blocks = await request('POST', '/import-blocks', { document }, epoch);
                 if (!current() || config !== draft || handler() !== h) return;
@@ -961,7 +963,12 @@
     }
     function workflowGuide() { return `# Deletion Requests — workflow blocks
 
-Import into a disabled draft. Include both ends of every wire and the Consent block referenced by any consent notification. Imported blocks receive fresh IDs and are not connected to existing blocks.
+## Add blocks to a rule
+- Open the manual rule or use \`Automatic rules → Edit request workflow\`. Open \`Workflow blocks → Import / export workflow blocks\`.
+- In the draft, turn off \`Enabled\` on a manual rule or \`Allow this rule to create requests\` on an automatic rule. Paste the JSON or choose a file, then select \`Add workflow blocks\`. Imported blocks get fresh IDs and are not connected to existing blocks. Include both ends of every wire and the Consent block referenced by any consent notification.
+- Connect and test the draft before enabling. The graph keeps references by ID; it does not carry preset definitions, account settings, rule selection, permissions or priority. Verify references in Jellyfin; use redacted or synthetic examples with an AI.
+
+## Graph format
 
 Each graph has version 1, nodes and wires. Node: {"id":"node","kind":"Start","x":40,"y":40}. Wire: {"from":"node","output":"out","to":"next","input":"in"}. IDs are unique, 1–100 ASCII letters/digits/_/-. Maximum 128 nodes and 512 unique wires. Match exact port types. No immediate cycles. Consent/notification request inputs cross a persisted evaluation boundary; don't use them to assert consent.
 

@@ -269,7 +269,8 @@
             let searchTimer;editors.push({dispose(){clearTimeout(searchTimer);searchEpoch++;}});void findMedia();
              const manage = node('details'); manage.append(node('summary','Manage '+(filter?'library input':'rule')));
              window.RemovalCanvas.jsonExchange(manage, {
-                 title: filter ? 'Export this library input' : 'Export this rule',
+                  title: filter ? 'Export this library input' : 'Export this rule',
+                  description: 'Includes matching rules and library inputs. Export request workflow blocks from their rule editors.',
                  exports: [[filter ? 'Export library input and connected rules' : 'Export rule', 'deletion-requests-rule.json', () =>
                      ruleDocument(filter ? rules.filter(r => filter.outputs.includes(r.id)) : [rule],
                          filter ? [filter] : connected.map(input => ({ ...input, outputs: [rule.id] })))]],
@@ -459,7 +460,16 @@
         else{if(rules.length>=50)return;rules.push({...card,targetScope:'season',enabled:false,reviewBeforeSubmission:true,match:'all',conditions:[{field:'added',operator:'older-days',value:90}],canvasX:540,canvasY:40+rules.length*160});}
         selected={kind:type,id:card.id};dialog.close();title.value='';el('arNewDescription').value='';render();
     };
-    function ruleDocument(rules, filters) { return { version: rules.some(rule => rule.targetScope) ? 2 : 1, format: 'deletion-requests-rules', rules, filters, view }; }
+    function ruleDocument(rules, filters) {
+        const exportRule = ({ handlerId, ...rule }) => rule;
+        return {
+            version: rules.some(rule => rule.targetScope) ? 2 : 1,
+            format: 'deletion-requests-rules',
+            rules: rules.map(exportRule),
+            filters: filters?.map(input => ({ ...input, predicate: exportRule(input.predicate) })) ?? filters,
+            view
+        };
+    }
     async function importRules(document, current, replace = false) {
         const baseRevision = revision;
         const value = JSON.parse(document), candidates = Array.isArray(value) ? value : value?.rules;
@@ -492,10 +502,11 @@
         selected = incoming.length ? {kind:'rule',id:incoming[0].id} : inputs.length ? {kind:'filter',id:inputs[0].id} : null;
         generatedJson = el('arRules').value;
         render();
-        return 'Imported as disabled drafts. Review the library inputs and handler before saving.';
+        return 'Added disabled drafts. Check the library inputs and set up a request workflow for each rule that creates requests.';
     }
     const resetExchange = window.RemovalCanvas.jsonExchange(page.querySelector('[data-rule-exchange]'), {
         title:'Import / export rules', label:'Rules and library inputs (JSON)', inputId:'arRules',
+        description:'Move matching rules and library inputs. Request workflows are exchanged separately in each rule’s editor.',
         valid:()=>active && revision !== null && !mutationBusy && (ApiClient.accessToken?.() ?? null) === session,
         guide:['Automatic rules guide',()=>window.RemovalCanvas.ruleGuide('Automatic rules')],
         exports:[['Export all rules and library inputs','deletion-requests-rules.json',()=>ruleDocument(rules,filters)]],

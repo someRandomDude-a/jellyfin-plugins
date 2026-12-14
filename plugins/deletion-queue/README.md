@@ -36,10 +36,16 @@ can submit a request. Native JSON imports start disabled. See
 
 ### Authoring and AI help
 
-Open **AI guide** beside a JSON exchange to copy or download the format and a
-synthetic example. Use **Import / export** in Automatic rules, within a rule’s
-**Workflow blocks**, and in Artwork to bring back drafts for review. Imports do not save or
-enable them. In **Connections**, use the Radarr or Sonarr example to draft path
+Open **AI guide** beside the exchange you want to use for a copyable format and
+synthetic example.
+
+| Exchange | What it moves |
+|---|---|
+| **Automatic rules → Import / export rules** | Matching rules and library inputs. [Restore the request workflow separately](../automatic-deletion-requests/README.md#move-rules-between-installations). |
+| **Workflow blocks → Import / export workflow blocks** | The current rule's graph or selected blocks. Import adds blocks to a disabled draft; it does not copy rule permissions or save the draft. |
+| **Artwork → Import / export presets** | Preset designs for review. Check references on the destination before using them. |
+
+In **Connections**, use the Radarr or Sonarr example to draft path
 mappings. Enter real paths, internal URLs, API keys, and removal permissions in
 Jellyfin. The connection exchange does not export saved connection details or
 accept credentials or removal settings.

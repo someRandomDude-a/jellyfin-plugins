@@ -1,19 +1,25 @@
 # Published upgrade path
 
-## Planned v1.2 rule ownership
+## v1.2.0 rule-owned workflows
 
-The published source anchor is v1.1.1,
-`84e0d1239922cf57051f191ec84b476612a4f0aa`. It ships Queue state revision `3`,
-SQLite journal and authenticated checkpoint format `1`, workflow configuration
-and request binding format `1`, and automatic-rule store revision `2`.
+The current published anchor is **v1.2.0**,
+`1b526fb96a33954b6c92680f1ee2fc6bc7911812`. The tag and release assets were
+verified after publication. The preceding published source was **v1.1.1**,
+`84e0d1239922cf57051f191ec84b476612a4f0aa`.
 
-The handler replacement must preserve the behavior of each published manual
-route and automatic rule, including a disabled or unavailable workflow. Each
-manual route needs its own account/property selector, effective priority,
-proposal authority and graph. Each automatic rule needs its own scope,
-metadata predicate, submission review choice, precedence and graph. Copying
-a graph into a rule must preserve delays, notification nodes and presentation
-references without changing the queue's mandatory removal safeguards.
+| Format | v1.1.1 → v1.2.0 |
+|---|---|
+| Queue state | `3 → 4`, one startup step |
+| Rule-owned workflow configuration | Introduced at version `1`; the published legacy workflow configuration and request binding remain readable at version `1` |
+| Automatic submission reviews | Equivalent pending reviews advance from `1` to `2`; historical decided reviews retain their original format and proof |
+| SQLite journal and authenticated checkpoint | Remain at version `1` |
+| Automatic-rule store | Remains at revision `2` |
+| Account Hub core and Notifications delivery | Remain at `202612090001_InvitationLinkLifetime` and revision `3`, respectively |
+
+Each manual rule owns its selector, priority, proposal authority and graph.
+Each automatic rule keeps its scope, predicate and submission-review choice and
+owns its request workflow and precedence. Migrated graphs retain their delays,
+notification nodes and presentation references.
 
 Upgrade validation needs a shared handler used by several manual routes and
 automatic rules, an unbound historical request, a request with both origins,
@@ -40,7 +46,7 @@ restored; existing manual requests stay available under their published settings
 
 ## v1.1.1 season targets
 
-The current published anchor is **v1.1.1**, commit
+The v1.1.1 published source is commit
 `84e0d1239922cf57051f191ec84b476612a4f0aa`. It ships automatic-rule store
 revision `2`, Account Hub core revision `202612090001_InvitationLinkLifetime`,
 and Notifications delivery revision `3`.
