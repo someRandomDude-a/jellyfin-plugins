@@ -14,55 +14,44 @@
     function mount(host, { filters, rules, libraries, entryPoints = [], edit }) {
         const root = node('div', '', 'ar-wiring');
         host.append(root);
-        const viewport = node('div', '', 'ar-wiring-viewport');
-        viewport.tabIndex = 0;
-        viewport.setAttribute('role', 'region');
-        viewport.setAttribute('aria-label', 'Routing overview: library inputs and rules');
-        const content = node('div', '', 'ar-wiring-content');
-        const columns = node('div', '', 'ar-wiring-columns');
-        columns.append(node('h4', 'Library inputs'), node('h4', 'Rules'));
         const stage = node('div', '', 'ar-wiring-stage');
+        stage.tabIndex = -1;
         const entries = [...entryPoints].sort((a, b) => matchGroup(b.kind) - matchGroup(a.kind) || b.priority - a.priority || a.id.localeCompare(b.id));
         const entryStart = Math.max(rules.length, 1);
-        const count = Math.max(1, filters.length, entryStart + entries.length);
-        stage.style.setProperty('--ar-wiring-rows', count);
-        content.append(columns, stage);
-        viewport.append(content);
-        root.append(viewport);
+        root.append(stage);
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         svg.setAttribute('preserveAspectRatio', 'none');
         svg.setAttribute('aria-hidden', 'true');
         stage.append(svg);
         const names = new Map(libraries.map(item => [item.id, item.name]));
-        const ruleIndex = new Map(rules.map((rule, index) => [rule.id, index]));
-        const linkedRules = new Set(), rowCards = new Map(), cards = new Map(), wires = [];
-        function wire(from, to, x, tx, sourceKey, targetKey) {
+        const rulesById = new Map(rules.map(rule => [rule.id, rule]));
+        const linkedRules = new Set(), cards = new Map(), wires = [];
+        function wire(sourceKey, targetKey) {
             const path = document.createElementNS(svg.namespaceURI, 'path');
             path.setAttribute('vector-effect', 'non-scaling-stroke');
             svg.append(path);
-            wires.push({ path, from, to, x, tx, sourceKey, targetKey });
+            wires.push({ path, sourceKey, targetKey });
         }
         function alignWires() {
-            if (!stage.clientHeight) return;
-            svg.setAttribute('viewBox', `0 0 100 ${stage.clientHeight}`);
-            const centers = new Map([...rowCards].map(([row, card]) => [row, card.offsetTop + card.offsetHeight / 2]));
-            for (const { path, from, to, x, tx } of wires) {
-                const y = centers.get(from), target = centers.get(to), middle = (x + tx) / 2;
-                path.setAttribute('d', `M ${x} ${y} C ${middle} ${y}, ${middle} ${target}, ${tx} ${target}`);
+            if (!svg.clientWidth || !stage.clientHeight) return;
+            svg.setAttribute('viewBox', `0 0 ${stage.clientWidth} ${stage.clientHeight}`);
+            const bounds = new Map([...cards].map(([key, card]) => [
+                key, { left: card.offsetLeft, right: card.offsetLeft + card.offsetWidth, y: card.offsetTop + card.offsetHeight / 2 }
+            ]));
+            for (const { path, sourceKey, targetKey } of wires) {
+                const source = bounds.get(sourceKey), target = bounds.get(targetKey);
+                const leftToRight = source.left < target.left;
+                const x = leftToRight ? source.right : source.left;
+                const targetX = leftToRight ? target.left : target.right;
+                const middle = (x + targetX) / 2;
+                path.setAttribute('d', `M ${x} ${source.y} C ${middle} ${source.y}, ${middle} ${target.y}, ${targetX} ${target.y}`);
             }
         }
-        for (const [i, filter] of filters.entries()) {
-            for (const id of new Set(filter.outputs || [])) {
-                if (!ruleIndex.has(id)) continue;
-                linkedRules.add(id);
-                wire(i, ruleIndex.get(id), 45, 55, cardKey('filter', filter.id), cardKey('rule', id));
-            }
-        }
-        function card(kind, data, position, detail, state, tone) {
+        function card(kind, data, position, detail, state, tone, destinations = []) {
             const card = node('button', '', 'ar-wiring-card');
             card.dataset.kind = kind;
             card.dataset.id = data.id;
-            card.style.gridRow = position + 1;
+            card.style.setProperty('--ar-wiring-row', position + 2);
             card.append(node('strong', data.name));
             if (detail) card.append(node('span', detail, 'ar-wiring-detail'));
             if (kind === 'entry' && data.description) {
@@ -71,38 +60,44 @@
                 card.append(description);
             }
             if (state) card.append(window.SuiteAdminUI?.badge?.(state, tone) || node('span', state, 'ar-wiring-state'));
+            if (destinations.length) card.append(node('span', `Routes to: ${destinations.join(', ')}`, 'ar-wiring-destinations'));
             card.type = 'button';
             cards.set(cardKey(kind, data.id), card);
             card.addEventListener('click', () => edit(kind, data.id));
             stage.append(card);
-            rowCards.set(position, card);
         }
-        function drawEntries() {
-          for (const [index, entry] of entries.entries()) {
-            const position = entryStart + index;
-            const enabled = entry.enabled !== false, denied = entry.authority === 0 || entry.authority === 'Denied';
-            const state = !enabled ? 'Disabled' : denied ? 'Denied' : 'Enabled';
-            card('entry', { ...entry, name: entryName(entry) }, position,
-                `${matchLabel(entry.kind)} · Match priority ${entry.priority}`,
-                state, state === 'Enabled' ? 'success' : 'neutral');
-          }
+        function group(kind, title, emptyText) {
+            const heading = node('h3', title);
+            heading.dataset.kind = kind;
+            stage.append(heading);
+            if (!emptyText) return;
+            const empty = node('p', emptyText, 'ar-wiring-empty');
+            empty.dataset.kind = kind;
+            stage.append(empty);
         }
+        group('filter', 'Library inputs', filters.length ? '' : 'No library inputs');
         for (const [i, filter] of filters.entries()) {
-            const connected = (filter.outputs || []).some(id => ruleIndex.has(id));
+            const destinations = [...new Set(filter.outputs || [])].map(id => rulesById.get(id)).filter(Boolean);
+            for (const rule of destinations) {
+                linkedRules.add(rule.id);
+                wire(cardKey('filter', filter.id), cardKey('rule', rule.id));
+            }
             const library = names.get(filter.libraryId);
             card('filter', filter, i, library === filter.name ? '' : library,
-                !library ? 'Library unavailable' : !connected ? 'Not connected' : '', 'warning');
+                !library ? 'Library unavailable' : !destinations.length ? 'Not connected' : '', 'warning',
+                destinations.map(rule => rule.name));
         }
+        group('rule', 'Rules', rules.length ? '' : 'No automatic rules yet');
         for (const [i, rule] of rules.entries()) {
             card('rule', rule, i, rule.proposesRemoval ? 'Removal request' : 'No removal request',
                 linkedRules.has(rule.id) ? rule.enabled ? 'Enabled' : 'Disabled' : 'No library input', linkedRules.has(rule.id) ? rule.enabled ? 'success' : 'neutral' : 'warning');
         }
-        drawEntries();
-        for (const [kind, items, text] of [['filter', filters, 'No library inputs'], ['rule', rules, 'No automatic rules yet']]) {
-            if (items.length) continue;
-            const empty = node('p', text, 'ar-wiring-empty');
-            empty.dataset.kind = kind;
-            stage.append(empty);
+        for (const [index, entry] of entries.entries()) {
+            const enabled = entry.enabled !== false, denied = entry.authority === 0 || entry.authority === 'Denied';
+            const state = !enabled ? 'Disabled' : denied ? 'Denied' : 'Enabled';
+            card('entry', { ...entry, name: entryName(entry) }, entryStart + index,
+                `${matchLabel(entry.kind)} · Match priority ${entry.priority}`,
+                state, state === 'Enabled' ? 'success' : 'neutral');
         }
         const help = node('details');
         help.append(node('summary', 'How priorities work'), node('p', 'Manual rules match selected accounts first, then account properties, then defaults. Higher match priority wins within a group. If rules request the same item, the highest shared request priority wins.'));
@@ -112,7 +107,7 @@
         observer?.observe(stage);
         for (const card of stage.querySelectorAll('.ar-wiring-card')) observer?.observe(card);
         return {
-            viewport, help, cards,
+            stage, help, cards,
             select(selection) {
                 const key = selection && cardKey(selection.kind, selection.id);
                 for (const [id, card] of cards) card.setAttribute('aria-pressed', String(id === key));
@@ -139,10 +134,8 @@
                     view = mount(host, { ...data, edit });
                     if (old) {
                         view.help.open = old.help.open;
-                        view.viewport.scrollLeft = old.viewport.scrollLeft;
-                        view.viewport.scrollTop = old.viewport.scrollTop;
                         const { kind, id } = focus.dataset;
-                        if (old.viewport.contains(focus)) (view.cards.get(cardKey(kind, id)) || view.viewport).focus({ preventScroll: true });
+                        if (old.stage.contains(focus)) (view.cards.get(cardKey(kind, id)) || view.stage).focus({ preventScroll: true });
                         else if (old.help.contains(focus)) view.help.querySelector('summary').focus({ preventScroll: true });
                         old.dispose();
                     }

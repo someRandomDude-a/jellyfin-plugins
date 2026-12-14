@@ -328,9 +328,11 @@ For the suite wiring and state presentation:
   is not a verified connection. Deletion Requests task links should open Jellyfin's
   task details. Search a retained error by ID in its own plugin; a different
   plugin's tab should not find it. Regular users must not see administrator diagnostics.
-- Open **Deletion Requests → Automatic rules** and **Manual rules**. Rules appear
-  in the overview. Open a card with mouse or keyboard; its editor opens and the
-  card is highlighted. In **Manual rules**, search for synthetic accounts,
+- In **Deletion Requests**, check that **Routing overview** expands with the
+  dashboard in Light and Dark, using only the page scrollbar. On a narrow
+  screen, check that cards stack and library inputs name their destination rules.
+  Open a card with mouse or keyboard; its editor opens and the card is
+  highlighted. In **Manual rules**, search for synthetic accounts,
   change a rule's **Match**, and check its permission and delay. In **Automatic
   rules**, test a selected item and open **Edit request workflow**. Check that
   changing its delay or advanced blocks does not change a different rule.
