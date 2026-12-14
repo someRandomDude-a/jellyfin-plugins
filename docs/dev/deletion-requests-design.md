@@ -11,7 +11,7 @@ for runtime boundaries and [validation status](review-status.md) for evidence.
   proposal creation, request workflow, consent, approval, activity/delay checks,
   claim, execution and outcome. Show which originating rules contributed.
 - Provide relevant request-creator metadata and consent/approval blocks. Owner
-  selects configurable handlers rather than mandatory consent/approval/activity/
+  selects configurable rule workflows rather than mandatory consent/approval/activity/
   delay blocks. Owner explicitly authorizes administrators to omit these stages.
   This task-specific policy change must be reconciled across domain enforcement,
   tests and documentation; do not silently retain or silently bypass old policy.
@@ -78,19 +78,19 @@ for runtime boundaries and [validation status](review-status.md) for evidence.
 
 ## Editors, import/export and previews
 
-- Manual request entry points can select by current native user/user properties
-  such as Administrator or Non-administrator. Account permissions and native
-  library visibility still bound intake. Provide an editable default manual handler seeded
-  with consent, approval, activity, delay and target checks. These are not mandatory
-  graph blocks in the requested design. Each automatic rule selects its own handler.
+- Manual rules match native accounts or account properties such as Administrator
+  or Non-administrator. Account permissions and native library visibility still
+  bound intake. The default manual rule starts with consent, approval, activity,
+  delay and target checks. Manual rules own their permissions and graph;
+  automatic rules that submit requests own their request workflow.
 - Manual entry-point precedence: default < property/group target < individual user
   list. Multiple group matches use explicit priority order. No matching entry point
   hides creation controls and must also deny creation server-side. Current role,
-  entry point, handler, visibility and any required ownership proof are verified
+  origin, workflow, visibility and any required ownership proof are verified
   again before each effect. A revoked entry point does not fall through to a new
   route on an existing request. Its owner can withdraw unclaimed work and submit
   again through a currently eligible route. Shared priorities do not grant access.
-- Timeline, notifications and other request surfaces show the selected handler and
+- Timeline, notifications and other request surfaces show the selected rule and
   its actual relevant stages, including omitted stages; never imply omitted consent,
   approval, activity or delay checks occurred.
 - Notification blocks can send custom text for consent requests or informational
@@ -131,7 +131,7 @@ for runtime boundaries and [validation status](review-status.md) for evidence.
   clear durable effect claims or resend an already claimed notification.
 - All consent notices for the same request/block/user share one internal answer;
   Allow/Keep on any corresponding notice updates that state. Users can change their
-  answer while active and unclaimed; re-evaluate current handler checks and delays.
+  answer while active and unclaimed; re-evaluate current workflow checks and delays.
 - Feedback connections are allowed only across persisted state/event boundaries;
   immediate execution loops and infinite recursion are forbidden. Validate graph
   cycles and bound dispatch work rather than relying only on recursive depth limits.
@@ -141,7 +141,7 @@ for runtime boundaries and [validation status](review-status.md) for evidence.
   still enforces native authority, fresh live-playback/coverage checks, exact
   targets, explicit provider opt-in, durable claims and no replay of uncertainty.
   The request submission itself records no viewer consent or deletion approval.
-  Approval controls follow a connected approval block on the selected handler.
+  Approval controls follow a connected approval block in the selected workflow.
 - Delay starts when any incoming boolean becomes true (OR fan-in) and resets only
   when all incoming booleans are false. Expose elapsed and remaining time; persist
   timing across restart. Define unavailable input semantics without assuming false.
@@ -173,8 +173,11 @@ for runtime boundaries and [validation status](review-status.md) for evidence.
   layout changes and switching editor views leave them intact. Resetting a latch
   must not clear durable external-effect claims or bypass uncertainty handling.
 
-- The canvas is the only editor. Native JSON round-trips supported semantics
-  and layout; external translation is not supported. Imports start disabled.
+- Use the canvas for graph editing. Native JSON round-trips supported semantics
+  and layout; external translation is not supported. The automatic-rule set
+  exchanges match conditions and library inputs separately from request
+  workflow graphs. Rule imports are disabled drafts; imported workflow blocks
+  are added to a disabled draft without connecting to existing blocks.
   Unresolved blocks are non-executable; never silently drop their conditions.
 - Test/preview never submits. Show evaluated media and each condition/workflow result.
   The canvas highlights the evaluated route and provides block details plus a
@@ -183,8 +186,8 @@ for runtime boundaries and [validation status](review-status.md) for evidence.
 
 ## Canvas semantics
 
-- The canvas is the only editor for automatic rules, library filters, nested
-  circuits and handlers. Remove the structured editor, shared rendering helpers
+- The canvas is the graph editor for automatic rules, library filters, nested
+  circuits and request workflows. Remove the structured editor, shared rendering helpers
   and structured-only styles/controls. Do not flatten or reinterpret existing
   graphs. Keep native import/export; Maintainerr compatibility and external
   translation are no longer goals. External input must not become executable.
@@ -213,7 +216,7 @@ for runtime boundaries and [validation status](review-status.md) for evidence.
 
 ## Live changes and published requests
 
-- Execution-affecting handler edits apply live to existing **unclaimed** requests.
+- Execution-affecting workflow edits apply live to existing **unclaimed** requests.
   Re-evaluate current checks; reset affected timers/pulses and require fresh
   consent/approval when the authorized scope changes. Cosmetic names/layout do not
   reset execution state.
@@ -223,14 +226,14 @@ for runtime boundaries and [validation status](review-status.md) for evidence.
   uncertainty for read-only reconciliation. A revision change alone is neither
   persistent target identity nor proof of equivalence; no edit clears claims or
   authorizes replay.
-- Shared/overlapping target contributions use **explicit handler priority**, not
-  an AND of every contributing handler. Seed manual entry points above automatic
+- Shared/overlapping target contributions use **explicit request priority**, not
+  an AND of every contributing workflow. Seed manual rules above automatic
   rules; priorities remain administrator-editable. Lower-priority Remove/Cancel
-  outcomes do not override the selected handler. Equal-priority conflicting
-  handlers block removal until resolved. Retain all origins and any surviving
-  manual contribution; selecting a handler cannot broaden the verified target.
-- Adopt published-release unclaimed requests through a **legacy-equivalent
-  handler**. Preserve existing consent/approval only after target and authorized
+  outcomes do not override the selected rule. Equal-priority conflicting
+  workflows block removal until resolved. Retain all origins and any surviving
+  manual contribution; selecting a rule cannot broaden the verified target.
+- Adopt published-release unclaimed requests through a workflow equivalent to
+  the published handler. Preserve existing consent/approval only after target and authorized
   scope equivalence is established; otherwise require fresh proof with an
   actionable path. Historical claimed/uncertain work retains its original claims
   and reconciliation path.
@@ -242,10 +245,10 @@ for runtime boundaries and [validation status](review-status.md) for evidence.
   true input starts the full configured delay. Unavailable input is not false and
   cannot authorize removal. Do not introduce pause/resume elapsed-time semantics.
 
-- Handler selection is per rule. Omitted conditions are shown as not required.
+- Each rule owns its workflow. Omitted conditions are shown as not required.
   An affirmative consent or approval always needs current evidence. Submission
   review authorizes creating a request and is distinct from removal approval.
 - Follow the [published upgrade path](migration-consolidation-review.md) and
   retain [published compatibility and restart evidence](review-status.md).
-  Live handler changes re-evaluate saved requests but do not introduce an
+  Live workflow changes re-evaluate saved requests but do not introduce an
   upgrade path from development builds.

@@ -206,7 +206,8 @@ automaticTest('adding a rule bundle remaps its inputs without replacing enabled 
     const f = await consolidatedRules(t);
     f.d.querySelector('[data-workspace-panel=rules]').hidden = false;
     const input = f.d.querySelector('#arRules'), original = JSON.parse(input.value);
-    input.value = JSON.stringify({ ...original, filters: [original.filters[0]] });
+    const legacyRule = { ...original.rules[0], handlerId: 'legacy-workflow' };
+    input.value = JSON.stringify({ ...original, rules: [legacyRule], filters: [original.filters[0]] });
     f.button('Add disabled drafts').click();
     await turn();
     const draft = JSON.parse(input.value);
@@ -215,6 +216,12 @@ automaticTest('adding a rule bundle remaps its inputs without replacing enabled 
     assert.equal(draft.rules[1].enabled, false);
     assert.notEqual(draft.rules[1].id, original.rules[0].id);
     assert.deepEqual(draft.filters.find(filter => filter.id !== original.filters[0].id && filter.outputs.length).outputs, [draft.rules[1].id]);
+    f.button('Export all rules and library inputs').click();
+    await turn();
+    const exported = JSON.parse(f.d.querySelector('[data-rule-exchange] .dq-code').textContent);
+    assert.deepEqual(exported, draft);
+    assert(!('handlerId' in exported.rules[1]));
+    assert(!('workflow' in exported.rules[1]));
     assert.equal(f.d.querySelector('#arEnabled').checked, true);
     assert.equal(f.calls.filter(call => call.path.endsWith('/import')).length, 1);
     assert(!f.calls.some(call => call.method === 'PUT' || call.path.endsWith('/run')));
@@ -237,7 +244,10 @@ automaticTest('integrated rule authoring help preserves the executable circuit w
     const exchange = f.d.querySelector('[data-rule-exchange] details');
     exchange.open = true;
     [...exchange.querySelectorAll('button')].find(button=>button.textContent==='AI guide').click();
-    assert.match(f.d.querySelector('[data-authoring-guide]').textContent,/Metadata fields in this build/);
+    const guide = f.d.querySelector('[data-authoring-guide]').textContent;
+    assert.match(guide,/Metadata fields in this build/);
+    assert.match(guide,/Edit request workflow/);
+    assert.doesNotMatch(guide,/handlerId/);
     assert.deepEqual(JSON.parse(f.d.querySelector('#arRules').value).rules,before);assert(!f.calls.some(c=>c.method==='PUT'||c.path.endsWith('/run')));
 });
 automaticTest('last-play user source saves a typed second wire and an explicit unknown comparison without effects',async t=>{

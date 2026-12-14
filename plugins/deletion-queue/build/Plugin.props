@@ -7,8 +7,8 @@
     <PluginDisplayName>Deletion Requests</PluginDisplayName>
     <PluginOwner>someRandomDude-a</PluginOwner>
     <PluginCategory>General</PluginCategory>
-    <PluginOverview>Consent-protected Seerr deletion proposals for Jellyfin.</PluginOverview>
-    <PluginDescription>Unified automatic rules, removal requests, handlers, private consent and administrator review. Protected connections and authenticated local history; no independent rollback witness.</PluginDescription>
+    <PluginOverview>Manual and automatic media removal requests for Jellyfin.</PluginOverview>
+    <PluginDescription>Set up manual and automatic rules with their own request workflows. Review requests, consent and administrator approvals in Jellyfin.</PluginDescription>
     <PluginReleaseChannel>stable</PluginReleaseChannel>
     <PluginTargetAbi>$(JellyfinTargetAbi)</PluginTargetAbi>
     <PluginSdkVersion>$(JellyfinVersion)</PluginSdkVersion>

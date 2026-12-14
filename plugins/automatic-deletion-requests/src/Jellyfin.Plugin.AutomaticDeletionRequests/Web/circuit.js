@@ -470,10 +470,11 @@
         else pre.textContent = text;
         return pre;
     }
-    function jsonExchange(host, { title = 'Import / export', label = 'Native JSON', inputId = `dq-json-${id()}`, imports = [], exports = [], guide, valid = () => true }) {
+    function jsonExchange(host, { title = 'Import / export', description, label = 'Native JSON', inputId = `dq-json-${id()}`, imports = [], exports = [], guide, valid = () => true }) {
         const section = element('details'); section.className = 'dq-settings-card dq-json-exchange';
-        const actions = element('div'); actions.className = 'dq-actions';
-        const feedback = element('p'); feedback.setAttribute('role', 'status');
+        const importActions = element('div'), exportActions = element('div'), helpActions = element('div');
+        importActions.className = exportActions.className = helpActions.className = 'dq-actions';
+        const feedback = element('p'); feedback.setAttribute('role', 'status'); feedback.className = 'dq-exchange-feedback';
         const input = element('textarea'); input.rows = 8; input.spellcheck = false; input.dataset.json = '';
         const caption = element('label', label); input.id = caption.htmlFor = inputId;
         const upload = element('input'); upload.type = 'file'; upload.accept = '.json,application/json'; upload.hidden = true;
@@ -481,7 +482,7 @@
         const code = element('div'); output.append(element('summary', 'Exported JSON'), code);
         const visible = () => section.isConnected && !section.closest('[hidden]') && valid();
         let busy = false, version = 0, uploadVersion = 0;
-        if (imports.length) toolButton(actions, 'Choose JSON file', () => { if (visible() && !busy) upload.click(); });
+        if (imports.length) toolButton(importActions, 'Choose JSON file', () => { if (visible() && !busy) upload.click(); });
         upload.onchange = async () => {
             const uploadStamp = ++uploadVersion;
             const file = upload.files[0]; upload.value = '';
@@ -495,7 +496,7 @@
                 feedback.textContent = 'File loaded. Choose an import action.';
             } catch { if (uploadStamp === uploadVersion && visible()) feedback.textContent = 'Choose a readable JSON file under 256 KiB.'; }
         };
-        for (const [name, apply] of imports) toolButton(actions, name, async () => {
+        for (const [name, apply] of imports) toolButton(importActions, name, async () => {
             if (!visible() || busy) return;
             const document = input.value;
             if (!document.trim() || new Blob([JSON.stringify({ document })]).size > 262144) {
@@ -508,7 +509,7 @@
                 if (current()) feedback.textContent = error?.importMessage || 'Could not import this document. Check the format and references in the AI guide. Nothing imported.';
             } finally { if (stamp === version) busy = false; }
         });
-        for (const [name, file, produce] of exports) toolButton(actions, name, async () => {
+        for (const [name, file, produce] of exports) toolButton(exportActions, name, async () => {
             if (!visible() || busy) return;
             const stamp = version, current = () => stamp === version && visible();
             busy = true;
@@ -529,14 +530,27 @@
             finally { if (stamp === version) busy = false; }
         });
         if (guide) {
-            const guideButton = toolButton(actions, 'AI guide', () => {
+            const guideButton = toolButton(helpActions, 'AI guide', () => {
                 if (visible()) authoringGuide(section, guide[0], guide[1]());
             });
             guideButton.classList.add('dq-ai-guide');
         }
         section.append(element('summary', title));
-        if (imports.length) section.append(caption, input, upload);
-        section.append(actions, feedback, output);
+        if (description) {
+            const note = element('p', description); note.className = 'dq-exchange-note';
+            section.append(note);
+        }
+        const body = element('div'); body.className = 'dq-exchange-body';
+        if (imports.length) {
+            const panel = element('section'); panel.className = 'dq-exchange-panel';
+            panel.append(element('h4', 'Import'), caption, input, upload, importActions);
+            body.append(panel);
+        }
+        const tools = element('section'); tools.className = 'dq-exchange-panel';
+        if (exports.length) tools.append(element('h4', 'Export'), exportActions);
+        if (guide) tools.append(element('h4', 'Format help'), helpActions);
+        if (tools.childElementCount) body.append(tools);
+        section.append(body, feedback, output);
         host.append(section);
         return () => {
             version++; uploadVersion++; busy = false;
@@ -623,11 +637,17 @@
     function ruleGuide(part) {
         return `# Deletion Requests — ${part} authoring guide
 
-Write native JSON only. Ask the administrator for placeholders or a redacted sample export; do not ask for passwords, API keys, session tokens, personal history or production paths. Do not invent library, handler or Jellyfin user IDs. Return JSON plus a short explanation of what will and will not match. Import from a file or paste JSON. Added rules get new IDs and are disabled; existing rules are unchanged. Replace draft requires confirmation and switches off scheduled rules in the draft. Test is read-only.
+## Choose the right exchange
+- \`Automatic rules → Import / export rules\` transfers matching rules and library inputs. Use \`Add disabled drafts\` to keep existing rules and give the imports new IDs. \`Replace draft\` keeps the file’s IDs and turns off scheduling in the draft. Nothing changes on the server until you save.
+- \`Edit request workflow → Workflow blocks\` transfers delay, checks and actions as separate workflow graph JSON. For a rule that creates requests, set up its own workflow before enabling it. Review local libraries, users and presets before saving. \`Test\` is read-only.
+- \`Rule circuit → Import / export blocks\` reuses a matching circuit as a custom block. This uses a different document from workflow blocks.
+
+## Ask an AI for a draft
+Use native JSON. Share a synthetic or redacted example. Do not share passwords, API keys, session tokens, personal history or production paths. Do not invent library or Jellyfin user IDs. Ask for JSON plus a short explanation of what will and will not match.
 
 ## Documents
  - Rule set: { "version":2, "format":"deletion-requests-rules", "rules":[rule], "filters":[filter] }. Set targetScope to "season", "series" or "movie" on each rule. Version 1 rules keep their original movies-and-whole-series scope. Include every rule referenced by a library input's outputs array, or use [] to import it disconnected. A filter has id, name, libraryId (a local Jellyfin library GUID), predicate (a rule without targetScope) and outputs (rule IDs). A disabled predicate means no extra filter: items still have to be in that library. Any independently matching connected library input may qualify.
-- Rule: { "id":"rule-id", "name":"Rule name", "enabled":false, "match":"all", "handlerId":"default", "conditions":[condition] }. At least one declared condition is required, even with a circuit. A circuit, when present, controls evaluation. A flat rule uses "all" (AND) or "any" (OR). Use the intended saved handler ID and connect a library before enabling. reviewBeforeSubmission:true stages candidates for review. noMatchDays (1–365, default 30) sets the expiry window after a confirmed miss.
+- Rule: { "id":"rule-id", "name":"Rule name", "enabled":false, "match":"all", "conditions":[condition] }. At least one declared condition is required, even with a circuit. A circuit, when present, controls evaluation. A flat rule uses "all" (AND) or "any" (OR). Connect a library input before enabling. reviewBeforeSubmission:true stages candidates for review. noMatchDays (1–365, default 30) sets the expiry window after a confirmed miss.
 - A saved enabled rule can submit a request or change presentation when run. Submission review is separate from consent and administrator approval, and only Deletion Requests dispatches removal. Radarr handles movies and Sonarr handles whole series or seasons after opt-in and exact verification. Seerr supplies optional requester metadata.
 - Import custom block takes a complete reusable circuit: { "version":3, "nodes":[node], "zoom":1, "panX":0, "panY":0 }. After import, place it from the palette and connect its Boolean output. Each node has id, kind, x, y and inputs (source node IDs). Use "metadata" with source and no inputs, "condition" with condition and matching metadata input, and one "delete" result with one Boolean input. No "start" node in formats 2 or 3. Nested "custom" nodes have a circuit and no inputs. A custom block cannot run arbitrary code or access the parent graph.
 
@@ -642,7 +662,7 @@ Write native JSON only. Ask the administrator for placeholders or a redacted sam
 
 ## Example disabled rule to import
 \`\`\`json
- ${JSON.stringify({version:2,format:'deletion-requests-rules',rules:[{id:'older-seasons',name:'Review older seasons',targetScope:'season',enabled:false,match:'all',handlerId:'default',reviewBeforeSubmission:true,conditions:[{field:'jellyfin.lastEpisodeAdded',operator:'older-days',value:90}]}],filters:[]},null,2)}
+ ${JSON.stringify({version:2,format:'deletion-requests-rules',rules:[{id:'older-seasons',name:'Review older seasons',targetScope:'season',enabled:false,match:'all',reviewBeforeSubmission:true,conditions:[{field:'jellyfin.lastEpisodeAdded',operator:'older-days',value:90}]}],filters:[]},null,2)}
 \`\`\`
 
 ## Example custom circuit
@@ -927,6 +947,7 @@ ${catalog().map(f=>`- ${f.id}: ${f.label} (${f.source}, ${f.type}${f.unit?', '+f
         const part = filterMode ? 'Library input and custom blocks' : 'Rule circuit and custom blocks';
         jsonExchange(root, {
             title: 'Import / export blocks', label: 'Circuit JSON', valid: () => !disposed,
+            description: 'Export this matching circuit or load a reusable custom block into the palette.',
             guide: [part + ' guide', () => ruleGuide(part)],
             exports: [['Export circuit', 'removal-circuit.json', () => g]],
             imports: validateImport ? [['Import custom block', async (document, current) => {

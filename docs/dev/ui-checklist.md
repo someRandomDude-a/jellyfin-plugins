@@ -11,6 +11,20 @@ and user/admin roles, what changed, automated evidence and unverified boundaries
 Provide the relevant checks below rather than claiming every UI/theme was accepted.
 Backend changes also need this handoff when they alter frontend behaviour.
 
+## Deletion Requests authoring review
+
+- **Administrators, Automatic rules:** Open **Import / export rules** and compare
+  the AI-guide example to the exported JSON. In Light and Dark, check the import
+  editor, export tools, and copy/download controls on desktop and at a narrow
+  width. With the keyboard, open the guide and reach its example.
+- **Administrators, Manual rules and Automatic rules:** Open a rule's
+  **Workflow blocks**. Export a graph or selected blocks and import into a
+  disabled draft. Check the guidance for an enabled draft, malformed JSON and
+  an unavailable reference. Existing rules stay as saved until you confirm Save.
+- **Administrators, Artwork and Connections:** Check that the same exchange
+  layout still provides the relevant guide and draft actions for presets and
+  paths. Check that exported examples contain no saved connection credentials.
+
 ## 1.1 review
 
 - **Administrators, Deletion Requests:** Select a rule, library input, handler
