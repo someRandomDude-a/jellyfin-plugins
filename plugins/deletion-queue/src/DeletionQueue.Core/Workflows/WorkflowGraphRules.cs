@@ -163,20 +163,8 @@ public static class WorkflowGraphRules
     {
         if (!user.Enabled) return null;
         Validate(configuration);
-        var selected = configuration.EntryPoints.Where(e => e.Enabled)
-            .Where(e => e.Kind switch
-            {
-                EntryPointKind.Default => true,
-                EntryPointKind.Users => e.Users.Contains(user.Id),
-                EntryPointKind.Property => e.Property switch
-                {
-                    "administrator" => user.Administrator,
-                    "non-administrator" => !user.Administrator,
-                    _ => nativeProperties.Contains(e.Property!)
-                },
-                _ => false
-            })
-            .OrderByDescending(e => e.Kind).ThenByDescending(e => e.Priority).ThenBy(e => e.Id, StringComparer.Ordinal).FirstOrDefault();
+        var selected = ManualRoute.Select(configuration.EntryPoints.Where(entry => entry.Enabled), user, nativeProperties,
+            entry => entry.Id, entry => entry.Kind, entry => entry.Priority, entry => entry.Users, entry => entry.Property);
         return selected is not null && configuration.Handlers.Any(h => h.Id == selected.HandlerId && h.Enabled) ? selected : null;
     }
 

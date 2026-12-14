@@ -10,7 +10,8 @@ using MediaBrowser.Controller.Library;
 
 namespace Jellyfin.Plugin.DeletionQueue;
 
-public sealed class WorkflowPlaybackMetadata(ILibraryManager library, IUserManager users, IUserDataManager userData)
+public sealed class WorkflowPlaybackMetadata(ILibraryManager library, IUserManager users, IUserDataManager userData,
+    LivePlaybackDates? livePlayback = null)
 {
     private const int MaxUsers = 500, MaxItems = 5000, MaxReads = 100000;
     private static readonly TimeSpan TimeBudget = TimeSpan.FromSeconds(3);
@@ -90,6 +91,7 @@ public sealed class WorkflowPlaybackMetadata(ILibraryManager library, IUserManag
             var parts = item is Movie ? [item] : Episodes(item);
             if (parts.Length == 0 || (long)parts.Length * selected.Length > MaxReads ||
                 item is not Movie && !ExactEpisodes(item, parts)) return observed;
+            var liveDates = livePlayback?.Read(parts.Select(part => part.Id), now);
 
             foreach (var id in selected)
             {
@@ -104,6 +106,8 @@ public sealed class WorkflowPlaybackMetadata(ILibraryManager library, IUserManag
                     if (timer.Elapsed > TimeBudget) return observed;
                     if (library.GetItemById<BaseItem>(part.Id, user) is not { } visible || visible.Id != part.Id ||
                         userData.GetUserData(user, visible) is not { } saved) { complete = false; break; }
+                    if (liveDates is not null && liveDates.TryGetValue((part.Id, id), out var liveDate) &&
+                        (newest is null || liveDate > newest)) newest = liveDate;
                     if (saved.LastPlayedDate is not { } date) continue;
                     var played = new DateTimeOffset(DateTime.SpecifyKind(date, DateTimeKind.Utc));
                     if (played == DateTimeOffset.MinValue || played > now) { complete = false; break; }

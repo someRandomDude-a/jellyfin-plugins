@@ -64,8 +64,9 @@ public sealed class RequestWorkflowService(LiveIdentity identity, TargetResolver
         return context with { MediaLastPlayed = playback.Read(proposal.Target.JellyfinItemId, candidates, now) };
     }
 
-    public RequestHandler? Handler(QueueState state, Proposal proposal) => proposal.Workflow is { } binding
-        ? state.RequestWorkflows?.Handlers.SingleOrDefault(h => h.Id == binding.HandlerId && h.Enabled) : null;
+    public RequestHandler? Handler(QueueState state, Proposal proposal) => proposal.Workflow is { } binding &&
+        RequestWorkflowRules.Resolve(state, binding.HandlerId, RequestContributions.Selection(state, proposal).Origin) is { Enabled: true } workflow
+            ? workflow : null;
 
     public void Evaluate(QueueState state, Proposal proposal)
     {

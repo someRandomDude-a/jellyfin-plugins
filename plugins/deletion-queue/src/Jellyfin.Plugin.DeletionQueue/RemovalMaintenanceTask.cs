@@ -12,6 +12,7 @@ public sealed class RemovalMaintenanceService(QueueRuntime runtime, SeerrExecuti
     AutomaticRuleValidationClient? ruleChecks = null, LiveIdentity? identity = null)
 {
     private readonly SemaphoreSlim gate = new(1);
+    private string? lastPresentationCheck;
     public Task RunAsync(IProgress<double> progress,CancellationToken ct)=>RunCoreAsync(progress,ct,true);
     public Task<bool> ReevaluateAsync(CancellationToken ct)=>RunCoreAsync(null,ct,false);
     private async Task<bool> RunCoreAsync(IProgress<double>? progress, CancellationToken ct,bool executeRemovals) {
@@ -156,15 +157,50 @@ public sealed class RemovalMaintenanceService(QueueRuntime runtime, SeerrExecuti
              var latest = runtime.Read();
              foreach (var p in latest.Proposals.Where(p => p.Status == ProposalStatus.FilesDeleted))
                  runtime.Write(Guid.NewGuid(), "recovery", "CompletedAfterFilesDeletedCheckpoint", state => { QueueRules.Complete(state, p.Id, clock.GetUtcNow()); return true; });
-             try { await presentation.SyncAsync(ct); }
+              var pendingPresentation = await RecheckPresentationAsync(latest, ct);
+              try { await presentation.SyncAsync(ct); }
              catch (Exception) when (!executeRemovals && runtime.Available && !ct.IsCancellationRequested)
              {
                  logger?.LogWarning("Presentation refresh unavailable. Existing requests remain available.");
              }
              progress?.Report(100);
-             return latest.Proposals.Any(NeedsReevaluation);
-         } finally { gate.Release(); }
-     }
+              return pendingPresentation || latest.Proposals.Any(NeedsReevaluation) ||
+                  presentation.Status.StartsWith("More artwork", StringComparison.Ordinal) ||
+                  presentation.Status == "More collection changes pending";
+          } finally { gate.Release(); }
+      }
+
+    private async Task<bool> RecheckPresentationAsync(QueueState snapshot, CancellationToken ct)
+    {
+        if (rules is null) return false;
+        var active = presentation.RuleIntentsForRecheck(snapshot);
+        if (active.Length == 0)
+        {
+            lastPresentationCheck = null;
+            return false;
+        }
+
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(20));
+        static string Key(RulePresentationIntent intent) => $"{intent.RuleId}:{intent.ItemId:N}";
+        // Rotate across existing effects only. The scheduled intake scan still owns discovery.
+        foreach (var intent in active.OrderBy(intent => string.CompareOrdinal(Key(intent), lastPresentationCheck) <= 0)
+            .ThenBy(Key, StringComparer.Ordinal).Take(50).ToArray())
+        {
+            if (budget.IsCancellationRequested) break;
+            lastPresentationCheck = Key(intent);
+            try
+            {
+                if (await rules.RecheckPresentationAsync(intent, snapshot.Presentation.Settings, budget.Token) is { } actions)
+                    presentation.RefreshRulePresentation(intent, actions);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { break; }
+            catch (QueueException error) when (error.Code is "PresentationChanged" or "PresentationStorageLimit") { }
+            catch (InvalidOperationException) when (runtime.Available) { /* A busy or unavailable evidence read cannot replace an intent. */ }
+        }
+        ct.ThrowIfCancellationRequested();
+        return presentation.ActiveRuleIntents(runtime.Read()).Length > 0;
+    }
 
     private static bool NeedsReevaluation(Proposal proposal) =>
         !proposal.Terminal && proposal.Claim is null && !QueueRules.HistoricalMediaNeedsReview(proposal);

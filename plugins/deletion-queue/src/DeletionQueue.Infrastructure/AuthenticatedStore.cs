@@ -153,7 +153,7 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
             var previousSchema = loaded.State.Schema;
             var result = command(loaded.State);
             ValidateArrSettings(loaded.State);
-            if (loaded.State.Schema is not (1 or 2 or 3) || loaded.State.Schema < previousSchema || loaded.State.Schema > previousSchema + 1)
+            if (loaded.State.Schema is not (1 or 2 or 3 or 4) || loaded.State.Schema < previousSchema || loaded.State.Schema > previousSchema + 1)
                 throw new QueueException("InvalidSchemaTransition");
             var next = loaded.Sequence + 1;
             var nonce = RandomNumberGenerator.GetBytes(12);
@@ -275,7 +275,7 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
                     finally { CryptographicOperations.ZeroMemory(clear); }
                     state = checkpoint.State;
                     commands = checkpoint.Commands.ToHashSet();
-                    if (state.Schema is not (1 or 2 or 3) || commands.Count != sequence || commands.Contains(Guid.Empty) ||
+                    if (state.Schema is not (1 or 2 or 3 or 4) || commands.Count != sequence || commands.Contains(Guid.Empty) ||
                         checkpoint.History.Length != Math.Min(sequence, 200) ||
                         checkpoint.History.Where((entry, index) => entry.Sequence != sequence - checkpoint.History.Length + index + 1 || !commands.Contains(entry.CommandId)).Any() || row.Read())
                         throw new IntegrityException("Invalid checkpoint context.");
@@ -319,7 +319,7 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
                 if (evt.HeartbeatOnly) state.LastHeartbeat = evt.Heartbeat;
                 else
                 {
-                    if (evt.State!.Schema is not (1 or 2 or 3) || evt.State.Schema < state.Schema || evt.State.Schema > state.Schema + 1)
+                    if (evt.State!.Schema is not (1 or 2 or 3 or 4) || evt.State.Schema < state.Schema || evt.State.Schema > state.Schema + 1)
                         throw new IntegrityException("Invalid or downgraded journal context.");
                     state = evt.State;
                 }
@@ -351,6 +351,8 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
         _ = state.Arr.Get(ArrSource.Radarr);
         _ = state.Arr.Get(ArrSource.Sonarr);
         if (state.RequestWorkflows is not null) DeletionQueue.Core.Workflows.WorkflowGraphRules.Validate(state.RequestWorkflows);
+        if ((state.Schema >= 4) != (state.RuleWorkflows is not null)) throw new QueueException("InvalidRuleWorkflows");
+        state.RuleWorkflows?.Validate(state.RequestWorkflows);
         foreach (var proposal in state.Proposals)
         {
             if (proposal.HistoricalMediaReviewVersion is { } review &&

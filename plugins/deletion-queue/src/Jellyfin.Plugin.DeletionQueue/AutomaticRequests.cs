@@ -30,7 +30,6 @@ public sealed class AutomaticRequests(QueueRuntime runtime, TargetResolver targe
             return (rule.HandlerId, rule.ReviewBeforeSubmission, rule.TargetScope);
         }
         var selection = request.PreviewOnly ? (WorkflowPresets.DefaultHandlerId, false, (string?)null) : Selection();
-        var selectedHandler = selection.Item1;
         VerifiedTarget target;
         var metadata = new Dictionary<string, object?>();
         target = await targets.ResolveForIntakeAsync(actor, new(request.ItemId, null, false), ct, metadata);
@@ -61,17 +60,25 @@ public sealed class AutomaticRequests(QueueRuntime runtime, TargetResolver targe
             actor = identity.Account(request.ActorId);
             if (!actor.Enabled || !actor.Administrator || QueueRules.Authority(state, actor.Id) == ProposalAuthority.Denied || !notifications.Ready) throw new QueueException("AccessDenied");
             if (Selection() != selection) throw new QueueException("AutomaticRuleVerificationRequired");
-            if (state.RequestWorkflows is null && selectedHandler != WorkflowPresets.DefaultHandlerId || state.RequestWorkflows is { } configured && !configured.Handlers.Any(h => h.Id == selectedHandler && h.Enabled))
+            var latest = RequestContributions.LatestForRule(state, request.ItemId, request.RuleId);
+            var currentOrigin = latest?.Contributions.SingleOrDefault(origin => origin.Active && origin.RuleId == request.RuleId && origin.UserId == actor.Id);
+            var selectedHandler = state.RuleWorkflows is null ? selection.Item1 : currentOrigin?.HandlerId ??
+                RuleWorkflows.BindingId(RequestContributionKind.Automatic, request.RuleId);
+            var now = clock.GetUtcNow();
+            var contribution = new RequestContribution("automatic-" + request.RuleId, RequestContributionKind.Automatic,
+                actor.Id, selectedHandler, now) { RuleId = request.RuleId };
+            var configured = RequestWorkflowRules.ConfigurationRevision(state) is not null;
+            var workflow = RequestWorkflowRules.Resolve(state, selectedHandler, contribution);
+            if (configured ? workflow is not { Enabled: true } : selectedHandler != WorkflowPresets.DefaultHandlerId)
                 throw new QueueException("WorkflowHandlerUnavailable");
             if(!targets.Accessible(actor.Id,target))throw new QueueException("AccessDenied");
             owner=identity.Account(requesterId??request.ActorId);
             QueueRules.RequireProposalAuthority(state,owner,target,targets.Accessible(owner.Id,target));
             QueueRules.RequireAutomaticIntake(state, target, clock.GetUtcNow());
-            var latest = RequestContributions.LatestForRule(state, request.ItemId, request.RuleId);
             // A current, explicitly changed handler may rebind the same active
             // origin. That is not a replay, replacement request, or reuse of a
             // prior submission review.
-            var rebind = reviewed is null && !selection.Item2 && latest is not null && RequestWorkflowService.Mutable(latest) &&
+            var rebind = state.RuleWorkflows is null && reviewed is null && !selection.Item2 && latest is not null && RequestWorkflowService.Mutable(latest) &&
                 latest.OwnerId == owner.Id && latest.Target.Key == target.Key && latest.Target.Fingerprint == target.Fingerprint &&
                 latest.Contributions.Any(c => c.Active && c.NoMatchSince is null && c.RuleId == request.RuleId &&
                     c.UserId == actor.Id && c.HandlerId != selectedHandler);
@@ -90,13 +97,16 @@ public sealed class AutomaticRequests(QueueRuntime runtime, TargetResolver targe
                 return new SubmissionResult(null, declined.Id) { Status = "declined" };
             }
             AutomaticSubmissionReview? approval = null;
+            var workflowFingerprint = state.RuleWorkflows is not null && selection.Item2 && workflow is not null
+                ? WorkflowGraphRules.ExecutionFingerprint(workflow.Graph) : null;
             if (reviewed is not null)
             {
                 approval = AutomaticSubmissionReviewRules.Require(state, reviewed.Id, reviewed.Revision, reviewed.Snapshot);
                 if (!identity.Account(reviewed.Reviewer).Enabled || !identity.Account(reviewed.Reviewer).Administrator || !targets.Accessible(reviewed.Reviewer, target)) throw new QueueException("AccessDenied");
                 if (!selection.Item2 || approval.RuleId != request.RuleId || approval.RuleRevision != request.ConfigurationRevision ||
                     approval.ActorId != actor.Id || approval.OwnerId != owner.Id || approval.RequesterId != requesterId || approval.HandlerId != selectedHandler ||
-                    approval.Target.Fingerprint != target.Fingerprint) throw new QueueException("SubmissionReviewChanged");
+                    approval.Target.Fingerprint != target.Fingerprint || approval.WorkflowExecutionFingerprint != workflowFingerprint)
+                    throw new QueueException("SubmissionReviewChanged");
             }
             else if (selection.Item2)
             {
@@ -110,10 +120,12 @@ public sealed class AutomaticRequests(QueueRuntime runtime, TargetResolver targe
                 }
                 var priorReview = state.AutomaticSubmissionReviews.LastOrDefault(r => r.RuleId == request.RuleId && r.Target.Key == target.Key && r.Status == "pending");
                 if (priorReview is not null && priorReview.RuleRevision == request.ConfigurationRevision && priorReview.HandlerId == selectedHandler &&
-                    priorReview.OwnerId == owner.Id && priorReview.RequesterId == requesterId && priorReview.Target.Fingerprint == target.Fingerprint)
+                    priorReview.OwnerId == owner.Id && priorReview.RequesterId == requesterId && priorReview.Target.Fingerprint == target.Fingerprint &&
+                    priorReview.WorkflowExecutionFingerprint == workflowFingerprint)
                     return new SubmissionResult(null, priorReview.Id) { Status = "awaiting-review" };
                 if (priorReview is not null) { priorReview.Status = "superseded"; priorReview.Revision++; }
-                var review = new AutomaticSubmissionReview { RuleId = request.RuleId, RuleRevision = request.ConfigurationRevision!.Value,
+                var review = new AutomaticSubmissionReview { Version = workflowFingerprint is null ? 1 : 2, WorkflowExecutionFingerprint = workflowFingerprint,
+                    RuleId = request.RuleId, RuleRevision = request.ConfigurationRevision!.Value,
                     HandlerId = selectedHandler, ActorId = actor.Id, OwnerId = owner.Id, RequesterId = requesterId, Target = target, CreatedAt = clock.GetUtcNow() };
                 state.AutomaticSubmissionReviews.Add(review);
                 return new SubmissionResult(null, review.Id) { Status = "awaiting-review" };
@@ -121,17 +133,16 @@ public sealed class AutomaticRequests(QueueRuntime runtime, TargetResolver targe
             else foreach (var stale in state.AutomaticSubmissionReviews.Where(r => r.RuleId == request.RuleId && r.Target.Key == target.Key && r.Status == "pending"))
             { stale.Status = "superseded"; stale.Revision++; }
             var prior = state.Proposals.Select(p => p.Id).ToHashSet();
-            var proposal = QueueRules.ProposeAutomatically(state, owner, target, clock.GetUtcNow(), handlerBound: state.RequestWorkflows is not null);
+            var proposal = QueueRules.ProposeAutomatically(state, owner, target, now, handlerBound: configured);
             if (!prior.Contains(proposal.Id)) {
                 proposal.AutomaticRuleId = request.RuleId;proposal.AutomaticAuthorizerId=actor.Id;proposal.RequesterId=requesterId;
-                if (state.RequestWorkflows is not null) RequestWorkflowRules.Bind(state, proposal, selectedHandler!, null, clock.GetUtcNow());
+                if (configured) RequestWorkflowRules.Bind(state, proposal, selectedHandler, null, now, contribution);
             }
             else if (!RequestWorkflowService.Mutable(proposal)) throw new QueueException("AlreadyClaimed");
-            if (state.RequestWorkflows is not null)
+            if (configured)
             {
                 if (prior.Contains(proposal.Id) && proposal.Contributions.Count == 0) throw new QueueException("WorkflowOriginReviewRequired");
-                RequestContributions.Add(state, proposal, new("automatic-" + request.RuleId, RequestContributionKind.Automatic,
-                    actor.Id, selectedHandler, clock.GetUtcNow()) { RuleId = request.RuleId });
+                RequestContributions.Add(state, proposal, contribution);
             }
             workflows?.Evaluate(state, proposal);
             if (approval is not null) { approval.Status = "submitted"; approval.ProposalId = proposal.Id; approval.DecidedBy = reviewed!.Reviewer; approval.DecidedAt = clock.GetUtcNow(); approval.Revision++; }

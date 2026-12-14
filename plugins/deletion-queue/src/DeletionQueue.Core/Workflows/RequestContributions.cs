@@ -32,17 +32,29 @@ public static class RequestContributions
         var active = proposal.Contributions.Where(c => c.Active && c.NoMatchSince is null).ToArray();
         if (active.Length == 0) return new(null, proposal.Contributions.Any(c => c.Active)
             ? "AutomaticRuleVerificationRequired" : "WorkflowNoActiveContributions");
-        var handlers = state.RequestWorkflows?.Handlers.ToDictionary(h => h.Id);
-        if (handlers is null || active.Any(c => !handlers.ContainsKey(c.HandlerId))) return new(null, "WorkflowHandlerUnavailable");
+        var handlers = active.ToDictionary(origin => origin.Id, origin => RequestWorkflowRules.Resolve(state, origin.HandlerId, origin));
+        if (handlers.Values.Any(handler => handler is null)) return new(null, "WorkflowHandlerUnavailable");
         int Priority(RequestContribution c) => c.Kind == RequestContributionKind.Manual
-            ? handlers[c.HandlerId].ManualPriority : handlers[c.HandlerId].AutomaticPriority;
+            ? handlers[c.Id]!.ManualPriority : handlers[c.Id]!.AutomaticPriority;
         var maximum = active.Max(Priority);
         var winners = active.Where(c => Priority(c) == maximum).ToArray();
-        if (winners.Select(c => c.HandlerId).Distinct().Count() > 1) return new(null, "WorkflowHandlerPriorityConflict");
         var winner = winners.OrderBy(c => c.Kind).ThenBy(c => c.Id, StringComparer.Ordinal).First();
-        return new(winner, handlers[winner.HandlerId].Enabled ? null : "WorkflowHandlerUnavailable");
+        if (winners.Select(c => c.HandlerId).Distinct().Count() > 1 &&
+            !EquivalentPublishedWorkflows(state.RuleWorkflows, winners, handlers, winner))
+            return new(null, "WorkflowHandlerPriorityConflict");
+        return new(winner, handlers[winner.Id]!.Enabled ? null : "WorkflowHandlerUnavailable");
     }
 
+    private static bool EquivalentPublishedWorkflows(RuleWorkflows? workflows, RequestContribution[] winners,
+        Dictionary<string, RequestHandler?> resolved, RequestContribution first)
+    {
+        if (workflows?.PublishedGroup(first) is not { } group || winners.Any(origin => workflows.PublishedGroup(origin) != group))
+            return false;
+        var workflow = resolved[first.Id]!;
+        var fingerprint = WorkflowGraphRules.ExecutionFingerprint(workflow.Graph);
+        return winners.All(origin => resolved[origin.Id] is { } candidate && candidate.Enabled == workflow.Enabled &&
+            WorkflowGraphRules.ExecutionFingerprint(candidate.Graph) == fingerprint);
+    }
     public static bool RequiresRule(QueueState state, Proposal proposal) => proposal.Contributions.Count == 0
         ? proposal.RequiresAutomaticRuleValidation : Selection(state, proposal).Origin?.Kind == RequestContributionKind.Automatic;
 
@@ -50,7 +62,7 @@ public static class RequestContributions
     {
         RequireMutable(proposal);
         var now = origin.AddedAt;
-        if (state.RequestWorkflows is null || !state.RequestWorkflows.Handlers.Any(h => h.Id == origin.HandlerId && h.Enabled))
+        if (RequestWorkflowRules.Resolve(state, origin.HandlerId, origin) is not { Enabled: true })
             throw new QueueException("WorkflowHandlerUnavailable");
         // Never reinterpret a historical request as a new native workflow merely
         // because another origin happens to match it.
@@ -111,6 +123,12 @@ public static class RequestContributions
             if (next == origin) continue;
             if (next.Active != origin.Active) Remember(proposal, origin, now);
             proposal.Contributions[i] = next;
+            if (!observed.Matches && state.Presentation.RulePresentation is { } intents)
+            {
+                var key = $"{rule}:{proposal.Target.JellyfinItemId:N}";
+                if (intents.TryGetValue(key, out var intent) && intent.ActorId == origin.UserId && intent.RuleRevision == ruleRevision)
+                    intents.Remove(key);
+            }
             changed = true;
         }
         if (!changed) return;
@@ -158,6 +176,13 @@ public static class RequestContributions
             {
                 blocked.Problem = selected.Problem; blocked.Outcome = WorkflowOutcome.Pending; blocked.EvaluatedAt = now;
                 blocked.RemovePulses = []; blocked.PulseContribution = null;
+                if (selected.Problem == "AutomaticRuleVerificationRequired")
+                {
+                    blocked.Runtime.DelayStarts.Clear();
+                    blocked.Runtime.PulseLatches.Clear();
+                    blocked.PresentationNodes = null;
+                    blocked.ArtworkValues = null;
+                }
             }
             proposal.Status = ProposalStatus.Blocked; proposal.Reason = selected.Problem;
             proposal.NotBefore = null; proposal.EligibleSince = null;
@@ -185,7 +210,7 @@ public static class RequestContributions
 
     internal static RequestWorkflowState NewBinding(QueueState state, Proposal proposal, string handlerId, string? entryPointId, DateTimeOffset now) => new()
     {
-        HandlerId = handlerId, EntryPointId = entryPointId, ConfigurationRevision = state.RequestWorkflows!.Revision, BoundAt = now,
+        HandlerId = handlerId, EntryPointId = entryPointId, ConfigurationRevision = RequestWorkflowRules.ConfigurationRevision(state)!.Value, BoundAt = now,
         Runtime = new() { RequestId = proposal.Id, TargetFingerprint = proposal.Target.Fingerprint, NoticeNamespace = handlerId }
     };
 

@@ -6,7 +6,6 @@ using Microsoft.AspNetCore.Mvc;
 namespace Jellyfin.Plugin.DeletionQueue.Api;
 
 public sealed record SavePresentation(MediaPresentationSettings Settings, bool ConfirmChanges);
-public sealed record SaveHandlerArtwork(long Revision, HandlerArtworkSettings? Artwork, bool ConfirmChanges);
 public sealed record SaveArtworkPreset(ArtworkPreset? Previous, ArtworkPreset? Preset, bool ConfirmChanges);
 public sealed record PreviewOverlay(OverlayTemplate Template, bool Portrait, string SampleDate);
 public sealed record PresetDocument(int Version, string Format, ArtworkPreset[]? ArtworkPresets, CollectionPreset[]? CollectionPresets);
@@ -22,7 +21,6 @@ public sealed class MediaPresentationController(QueueRuntime runtime, LiveIdenti
         var collections = service.CollectionChoices();
         return Ok(new { presentation.Settings, service.Status,
             Collections = collections.Items, CollectionsTruncated = collections.Truncated,
-            Handlers = (state.RequestWorkflows ?? WorkflowPresets.FromPolicy(state.Policy)).Handlers.Select(h => new { h.Id, h.Name }),
             Artwork = presentation.Artwork.Values.GroupBy(r => r.Status).ToDictionary(g => g.Key, g => g.Count()),
             ManagedCollectionId = presentation.CreatedCollectionId });
     }
@@ -55,13 +53,6 @@ public sealed class MediaPresentationController(QueueRuntime runtime, LiveIdenti
         {
             _ = identity.Caller(User, administrator: true);
         }, ct));
-    }
-    [HttpPut("handlers/{handlerId}")]
-    public IActionResult SaveArtwork(string handlerId, SaveHandlerArtwork body) {
-        _ = identity.Caller(User, administrator: true);
-        LiveIdentity.RequireSameOrigin(Request);
-        if (!body.ConfirmChanges) throw new QueueException("ConfirmationRequired");
-        return Ok(service.SaveHandlerArtwork(handlerId, body.Revision, body.Artwork, () => { _ = identity.Caller(User, administrator: true); }));
     }
     [HttpPost("preview")] public IActionResult Preview(PreviewOverlay body) {
         _ = identity.Caller(User, administrator: true); body.Template.Validate();

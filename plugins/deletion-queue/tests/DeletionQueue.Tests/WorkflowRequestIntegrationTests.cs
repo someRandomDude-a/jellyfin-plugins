@@ -107,7 +107,8 @@ public sealed class WorkflowRequestIntegrationTests
         public void Restart() { Runtime.Dispose(); OpenRuntime(); }
         public Guid Create(WorkflowGraph graph) => Runtime.Write(Guid.NewGuid(), "fixture", "FixtureRequest", state =>
         {
-            state.RequestWorkflows = new() { Handlers = [new("test", "Test handler", true, graph)], EntryPoints = [] };
+            state.RuleWorkflows = state.RuleWorkflows! with { Manual = [] };
+            SetHistoricalGraph(state, graph);
             var id = Guid.NewGuid();
             var p = new Proposal { Id = id, OwnerId = Alice.Id, CreatedAt = Time.Now,
                 Target = new("movie:" + id, "movie:" + id, id.ToString("N"), Guid.NewGuid(), "Synthetic film", MediaKind.Movie, 1, false, true, true, true) };
@@ -124,7 +125,13 @@ public sealed class WorkflowRequestIntegrationTests
             return (recipient.Answer, receipts.Length, receipts.Min(n => n.SeenAt));
         }
         public void SetGraph(WorkflowGraph graph) => Runtime.Write(Guid.NewGuid(), "fixture", "RequestWorkflowsChanged", state =>
-        { state.RequestWorkflows!.Handlers = [new("test", "Test handler", true, graph)]; state.RequestWorkflows.Revision++; return true; });
+        { SetHistoricalGraph(state, graph); return true; });
+        public static void SetHistoricalGraph(QueueState state, WorkflowGraph graph)
+        {
+            var published = state.RequestWorkflows!;
+            published.Handlers = [.. published.Handlers.Where(handler => handler.Id != "test"), new("test", "Published workflow", true, graph)];
+            published.Revision++;
+        }
         public void Evaluate() => Runtime.Write(Guid.NewGuid(), "fixture", "FixtureEvaluation", state => { Workflows.Evaluate(state, QueueRules.Find(state, Request)); return true; });
         public Jellyfin.Plugin.DeletionQueue.Api.WorkflowSettingsController PreviewController()
         {
@@ -274,8 +281,8 @@ public sealed class WorkflowRequestIntegrationTests
         f.Disabled.Clear(); f.Time.Now = f.Time.Now.AddMinutes(2); await f.Dispatcher.DeliverAsync(default); Assert.Equal(2, f.Publishes);
         f.Runtime.Write(Guid.NewGuid(), "fixture", "FixtureGraphEdit", state =>
         {
-            state.RequestWorkflows!.Handlers = [new("test", "Edited handler", true, f.Graph([f.Bob.Id]))];
-            state.RequestWorkflows.Revision++; f.Workflows.Evaluate(state, QueueRules.Find(state, f.Request)); return true;
+            Fixture.SetHistoricalGraph(state, f.Graph([f.Bob.Id]));
+            f.Workflows.Evaluate(state, QueueRules.Find(state, f.Request)); return true;
         });
         Assert.Empty(await f.Controls(f.Alice.Id)); Assert.Equal(1, f.Recipient(f.Alice.Id).NotificationCount);
         Assert.Null(f.Recipient(f.Alice.Id).Answer); Assert.Equal(1, f.Recipient(f.Bob.Id).NotificationCount);
@@ -338,7 +345,7 @@ public sealed class WorkflowRequestIntegrationTests
         Assert.Equal("WorkflowExecutionNotReady", (await Assert.ThrowsAsync<QueueException>(() => gateway.DeleteOnceAsync(f.Proposal, default))).Code);
         Assert.Equal(before, JsonSerializer.Serialize(f.Proposal.Workflow));
         var projection = QueueRules.Project(f.Runtime.Read(), f.Proposal, f.Alice.Id, f.Time.Now);
-        Assert.Equal("Handler", projection.Stage); Assert.Equal("Test handler", projection.HandlerName);
+        Assert.Equal("Handler", projection.Stage); Assert.Equal("Published workflow", projection.HandlerName);
         Assert.False(projection.HandlerAuthorityIntegrated); Assert.Null(projection.ScheduledFor);
         Assert.Contains("not removal authority", projection.StatusHelp);
         Assert.DoesNotContain(projection.Timeline, stage => stage.Key is "approval" or "delay" && stage.State == "complete");

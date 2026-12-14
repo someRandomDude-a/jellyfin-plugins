@@ -6,7 +6,8 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace Jellyfin.Plugin.DeletionQueue.Api;
 
-public sealed record SaveWorkflows(Guid CommandId, WorkflowConfiguration Configuration, bool ConfirmChanges);
+public sealed record SaveRuleWorkflows(Guid CommandId, long Revision, ManualRule[] Manual, AutomaticRuleWorkflow[] Automatic,
+    string[] RemoveManual, string[] RemoveAutomatic, bool ConfirmChanges);
 public sealed record PreviewWorkflow(WorkflowGraph Graph, Guid? ProposalId);
 public sealed record ImportWorkflow(string Document);
 public sealed record ExportWorkflow(RequestHandler Handler, bool External);
@@ -24,8 +25,7 @@ public sealed class WorkflowSettingsController(QueueRuntime runtime, LiveIdentit
     {
         var caller = identity.Caller(User, administrator: true);
         var state = runtime.Read();
-        var configuration = state.RequestWorkflows ?? WorkflowPresets.FromPolicy(state.Policy);
-        WorkflowGraphRules.Validate(configuration);
+        var owned = state.RuleWorkflows ?? throw new QueueException("RuleMigrationPending");
         var templates = Enum.GetValues<WorkflowNodeKind>().Select(kind =>
         {
             var node = new WorkflowNode("template", kind);
@@ -34,7 +34,9 @@ public sealed class WorkflowSettingsController(QueueRuntime runtime, LiveIdentit
         var collections = presentation?.CollectionChoices();
         return Ok(new
         {
-            configuration, starterGraph = WorkflowPresets.EmptyHandler(), facts = WorkflowFactCatalog.Fields, templates,
+            ruleWorkflows = owned.WithGraphs(state.RequestWorkflows),
+            standardGraph = WorkflowPresets.FromPolicy(state.Policy).Handlers[0].Graph,
+            facts = WorkflowFactCatalog.Fields, templates,
             comparisons = Enum.GetValues<WorkflowValueKind>().Select(type => new { type, operators = WorkflowConditions.Operators(type) }),
             users = users.GetUsers().Take(1000).Select(u => new { u.Id, name = u.Username, enabled = identity.Account(u.Id).Enabled }),
             requests = state.Proposals.Where(RequestWorkflowService.Mutable).OrderByDescending(p => p.CreatedAt)
@@ -48,41 +50,55 @@ public sealed class WorkflowSettingsController(QueueRuntime runtime, LiveIdentit
         });
     }
 
-    [HttpPut]
-    public IActionResult Save(SaveWorkflows body)
+    [HttpPut("rules")]
+    public IActionResult SaveRules(SaveRuleWorkflows body)
     {
         var caller = identity.Caller(User, administrator: true);
         LiveIdentity.RequireSameOrigin(Request);
-        if (body is null || !body.ConfirmChanges || body.CommandId == Guid.Empty) throw new QueueException("WorkflowConfirmationRequired");
-        WorkflowGraphRules.Validate(body.Configuration);
-        WorkflowGraphRules.ValidateUniquePriorities(body.Configuration);
-        foreach (var handler in body.Configuration.Handlers) WorkflowFactCatalog.ValidateFields(handler.Graph);
+        if (body is null || !body.ConfirmChanges || body.CommandId == Guid.Empty)
+            throw new QueueException("WorkflowConfirmationRequired");
+        if (body.Manual is not { Length: <= 100 } || body.Automatic is not { Length: <= 50 } ||
+            body.RemoveManual is not { Length: <= 100 } || body.RemoveAutomatic is not { Length: <= 50 } ||
+            body.Manual.Any(rule => rule?.Graph is null) || body.Automatic.Any(rule => rule?.Graph is null) ||
+            body.RemoveManual.Concat(body.RemoveAutomatic).Any(id => !WorkflowGraphRules.Identifier(id)))
+            throw new QueueException("InvalidRuleWorkflows");
         var saved = runtime.Write(body.CommandId, caller.Id.ToString("D"), "RequestWorkflowsChanged", state =>
         {
             _ = identity.Caller(User, administrator: true);
-            if ((state.RequestWorkflows?.Revision ?? 0) != body.Configuration.Revision) throw new QueueException("RevisionChanged");
-            foreach (var id in body.Configuration.Handlers.Where(h => h.Enabled).SelectMany(h => h.Graph.Nodes)
-                         .Where(n => n.CollectionId is not null).Select(n => n.CollectionId!.Value).Distinct())
-                if (presentation?.CollectionExists(id) != true) throw new QueueException("CollectionUnavailable");
-            var settings = state.Presentation.Settings;
-            foreach (var node in body.Configuration.Handlers.Where(h => h.Enabled).SelectMany(h => h.Graph.Nodes))
-            {
-                if (node.ActionKind == WorkflowActionKind.UpdateArtwork && !settings.MatchesArtwork(node.PresetId, node.ArtworkInputs))
-                    throw new QueueException("ArtworkInputsChanged");
-                if (node.ActionKind is WorkflowActionKind.AddToCollection or WorkflowActionKind.RemoveFromCollection &&
-                    node.PresetId is not null && !settings.MatchesCollection(node.PresetId))
-                    throw new QueueException("CollectionUnavailable");
-            }
-            if (settings.HandlerArtwork is { } profiles) {
-                var retained = profiles.Where(profile => body.Configuration.Handlers.Any(h => h.Id == profile.Key)).ToDictionary();
-                if (retained.Count != profiles.Count)
-                    state.Presentation.UpdateSettings(settings with { Revision = checked(settings.Revision + 1), HandlerArtwork = retained.Count == 0 ? null : retained });
-            }
-            body.Configuration.Revision = checked(body.Configuration.Revision + 1);
-            state.RequestWorkflows = body.Configuration;
-            return state.RequestWorkflows;
+            if (state.RuleWorkflows is null) throw new QueueException("RuleMigrationPending");
+            if (state.RuleWorkflows.Revision != body.Revision) throw new QueueException("RevisionChanged");
+            var manualIds = body.Manual.Select(rule => rule.Id).Concat(body.RemoveManual).ToHashSet(StringComparer.Ordinal);
+            var automaticIds = body.Automatic.Select(rule => rule.RuleId).Concat(body.RemoveAutomatic).ToHashSet(StringComparer.Ordinal);
+            var configuration = new RuleWorkflows(checked(body.Revision + 1),
+                state.RuleWorkflows.Manual.Where(rule => !manualIds.Contains(rule.Id)).Concat(body.Manual).ToArray(),
+                state.RuleWorkflows.Automatic.Where(rule => !automaticIds.Contains(rule.RuleId)).Concat(body.Automatic).ToArray())
+                .RetainPublishedReferences(state.RuleWorkflows, state.RequestWorkflows);
+            configuration.Validate(state.RequestWorkflows);
+            var active = body.Manual.Where(rule => rule.Enabled && rule.Authority != ProposalAuthority.Denied).Select(rule => rule.Graph!)
+                .Concat(body.Automatic.Where(rule => rule.Enabled).Select(rule => rule.Graph!)).ToArray();
+            foreach (var graph in active) WorkflowFactCatalog.ValidateFields(graph);
+            ValidatePresentation(state.Presentation.Settings, active);
+            var oldSize = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(state).Length;
+            state.RuleWorkflows = configuration;
+            if (System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(state).Length > Math.Max(oldSize, 3 * 1024 * 1024))
+                throw new QueueException("RuleWorkflowStorageLimit");
+            return configuration.WithGraphs(state.RequestWorkflows);
         });
-        return Ok(new { configuration = saved, executionIntegrated = QueueRuntime.DirectArrExecutionIntegrated, requestStateIntegrated = workflows is not null });
+        return Ok(new { configuration = saved });
+    }
+
+    private void ValidatePresentation(MediaPresentationSettings settings, IEnumerable<WorkflowGraph> graphs)
+    {
+        foreach (var node in graphs.SelectMany(graph => graph.Nodes))
+        {
+            if (node.CollectionId is { } id && presentation?.CollectionExists(id) != true)
+                throw new QueueException("CollectionUnavailable");
+            if (node.ActionKind == WorkflowActionKind.UpdateArtwork && !settings.MatchesArtwork(node.PresetId, node.ArtworkInputs))
+                throw new QueueException("ArtworkInputsChanged");
+            if (node.ActionKind is WorkflowActionKind.AddToCollection or WorkflowActionKind.RemoveFromCollection &&
+                node.PresetId is not null && !settings.MatchesCollection(node.PresetId))
+                throw new QueueException("CollectionUnavailable");
+        }
     }
 
     [HttpPost("collections")]

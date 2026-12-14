@@ -362,7 +362,7 @@
         };
         return `# Deletion Requests — artwork presets
 
-Generate native JSON using the version and format below. Use synthetic examples; never ask for connection credentials or production paths. Import adds local drafts with new preset IDs. Save each preset after review, then select it in the intended handler or automatic-rule block. Importing or saving a new preset does not attach it to existing blocks.
+ Generate native JSON using the version and format below. Use synthetic examples; never ask for connection credentials or production paths. Import adds local drafts with new preset IDs. Save each preset after review, then select it in the intended rule block. Importing or saving a new preset does not attach it to existing blocks.
 
 ## Layouts and variables
 - Supply both portrait and landscape. Portrait applies to tall or square images, Landscape to wide images. Existing images only; no source image is created.
@@ -450,7 +450,7 @@ ${JSON.stringify({ version: 1, format: 'deletion-requests-presets', ...sample },
                 const heading = node('h3', group.title); heading.id = `dq-${group.label}-presets`; card.setAttribute('aria-labelledby', heading.id);
                 const header = node('div'); header.className = 'dq-section-heading';
                 const title = node('div'); title.className = 'dq-title-help'; title.append(heading);
-                const help = window.SuiteAdminUI?.help?.('Create a portrait and landscape design, then choose the preset in an Update artwork block in a rule or handler.', 'How artwork presets are used');
+                const help = window.SuiteAdminUI?.help?.('Create a portrait and landscape design, then choose the preset in an Update artwork block in a rule.', 'How artwork presets are used');
                 if (help) title.append(help);
                 header.append(title); card.append(header);
                 const create = button(header, `New ${group.label} preset`, () => open(group));
@@ -591,7 +591,7 @@ ${JSON.stringify({ version: 1, format: 'deletion-requests-presets', ...sample },
                 const inputsChanged = priorInputs.length !== next.inputs.length || priorInputs.some(input =>
                     !next.inputs.some(nextInput => nextInput.name === get(input, 'name') && nextInput.type === get(input, 'type')));
                 const message = previous && inputsChanged
-                    ? 'Save these new inputs? Refresh the inputs on any handler or rule blocks that use this preset before their artwork can update.'
+                    ? 'Save these new inputs? Refresh the inputs on any rule blocks that use this preset before their artwork can update.'
                     : null;
                 return commit(generation, message, next, 'Preset saved.', id);
             }, feedback).classList.add('button-submit');

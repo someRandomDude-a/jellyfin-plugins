@@ -36,7 +36,8 @@ public sealed class QueueRuntime : IDisposable, IStateStore
     private readonly TimeProvider clock;
     private readonly HubAvailability hub;
     private readonly ILogger<QueueRuntime> logger;
-    public QueueRuntime(IApplicationPaths paths, ILogger<QueueRuntime> logger, TimeProvider clock, HubAvailability? hub = null)
+    public QueueRuntime(IApplicationPaths paths, ILogger<QueueRuntime> logger, TimeProvider clock, HubAvailability? hub = null,
+        Jellyfin.Plugin.AutomaticDeletionRequests.RuleStore? rules = null)
     {
         this.clock = clock;
         this.hub = hub ?? new HubAvailability();
@@ -59,6 +60,25 @@ public sealed class QueueRuntime : IDisposable, IStateStore
                     QueueMigrations.UpgradeToV3(state);
                     return state;
                 });
+            }
+            if (current.Schema == 3)
+            {
+                (string, string)[]? inventory = null;
+                try
+                {
+                    inventory = (rules ?? new Jellyfin.Plugin.AutomaticDeletionRequests.RuleStore(paths)).ReadForQueue(state =>
+                        state.Configuration.Rules.Select(rule => (rule.Id, rule.HandlerId)).ToArray());
+                }
+                catch (QueueException error) when (error.Code == "AutomaticRuleVerificationRequired")
+                {
+                    logger.LogWarning("Rule settings upgrade is waiting for the published automatic-rule store. Restore the matching stopped plugin data, then restart Jellyfin.");
+                }
+                if (inventory is not null)
+                    current = store.Write(Guid.NewGuid(), "migration", "RuleOwnershipV4", state =>
+                    {
+                        QueueMigrations.UpgradeToV4(state, inventory);
+                        return state;
+                    });
             }
             if (current.Hub.NotificationMode != NotificationMode.Auto)
                 store.Write(Guid.NewGuid(), "migration", "AutomaticNotificationRouting", state => {
@@ -91,14 +111,16 @@ public sealed class QueueRuntime : IDisposable, IStateStore
                 kind is "PreferencesChanged" or "AdministratorApprovalChanged" or "ConsentChanged" or "AutomaticRemovalRequested" or
                      "ProposalCreatedOrJoined" or "NotificationAction" or "WorkflowNotificationAction" or
                      "RequestWorkflowsChanged" or "OwnerUndo" or "AdministratorRequestDenied" or
-                     "ArrConnectionChanged" or "MediaPresentationConfigured" or "HandlerArtworkConfigured" ||
-                 (kind is "ActivityCaptured" or "WorkflowInboxObserved") &&
-                     state.Proposals.Any(p => !revisions.TryGetValue(p.Id, out var revision) || p.Revision != revision);
+                       "ArrConnectionChanged" or "MediaPresentationConfigured" or "RulePresentationQueued" ||
+                  (kind is "ActivityCaptured" or "PlaybackStoppedCaptured" or "WorkflowInboxObserved") &&
+                      state.Proposals.Any(p => !revisions.TryGetValue(p.Id, out var revision) || p.Revision != revision) ||
+                  (kind is "ActivityCaptured" or "PlaybackStoppedCaptured") &&
+                      state.Presentation.RulePresentation is { Count: > 0 };
             state.Hub.NotificationMode = NotificationMode.Auto;
             // Notices and proposal changes commit together, including policy/coverage/deadline changes.
             // Progress/stop events still invalidate consent and block execution,
             // but must not generate another inbox notice every playback tick.
-            if (kind is not ("PlaybackProgressCaptured" or "WorkflowInboxObserved" or "WorkflowInboxDeferred" or "WorkflowNotificationAction"))
+            if (kind is not ("PlaybackProgressCaptured" or "PlaybackStoppedCaptured" or "WorkflowInboxObserved" or "WorkflowInboxDeferred" or "WorkflowNotificationAction"))
                 NoticeRules.Publish(state, state.Proposals.Where(p => !revisions.TryGetValue(p.Id, out var revision) || p.Revision != revision), clock.GetUtcNow());
             object? summary = null;
             if (kind == "AccountHubPolicyReset" && result is string json)

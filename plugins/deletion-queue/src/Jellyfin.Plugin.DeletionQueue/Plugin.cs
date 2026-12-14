@@ -106,6 +106,7 @@ public sealed class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<EnhancedConnection>();
         services.AddSingleton<ISeerrClientFactory, SeerrClientFactory>();
         services.AddSingleton<ActivityFence>();
+        services.AddSingleton<LivePlaybackDates>();
         services.AddSingleton<ActivityInventory>();
         services.AddSingleton<ArtworkRenderer>();
         services.AddSingleton<MediaPresentationService>();

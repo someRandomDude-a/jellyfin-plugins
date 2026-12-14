@@ -329,7 +329,7 @@ public sealed class ArrConnectionsApiTests : IDisposable
             Assert.Equal(original, File.ReadAllBytes(retainedPath));
             if (version is null)
             {
-                Assert.Equal(3, upgraded.Read().Schema);
+                Assert.Equal(4, upgraded.Read().Schema);
                 var settings = upgraded.Read().Arr.Radarr;
                 Assert.Equal(("https://arr.example.test", "synthetic-legacy-key", 7L), (settings.BaseUrl, settings.ApiKey, settings.Revision));
                 Assert.False(settings.EffectsEnabled);

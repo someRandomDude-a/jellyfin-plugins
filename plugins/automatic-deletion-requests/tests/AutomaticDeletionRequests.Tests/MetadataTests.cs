@@ -4,10 +4,14 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using DeletionQueue.Core;
+using Jellyfin.Plugin.DeletionQueue;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Dto;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AutomaticDeletionRequests.Tests;
 
@@ -80,23 +84,57 @@ public sealed class MetadataTests
         var sibling = new Episode { Id = Guid.NewGuid(), SeriesId = season.SeriesId, ParentIndexNumber = 1, DateCreated = DateTime.UtcNow };
         BaseItem[] results = [episode];
         var played = DateTime.UtcNow.AddDays(-16);
+        var replay = new SessionInfo(null!, NullLogger.Instance)
+        {
+            UserId = viewer.Id,
+            LastPlaybackCheckIn = DateTime.UtcNow,
+            FullNowPlayingItem = sibling,
+            NowPlayingItem = new BaseItemDto { Id = sibling.Id }
+        };
+        var sessions = Fake<ISessionManager>(method => method.Name == "get_Sessions"
+            ? new[] { replay } : throw new NotSupportedException(method.Name));
+        var library = Fake<ILibraryManager>((method, args) => method.Name switch
+        {
+            "GetItemById" when (Guid)args[0]! == season.Id => season,
+            "GetItemById" when (Guid)args[0]! == episode.Id => episode,
+            "GetItemList" when ((InternalItemsQuery)args[0]!).ParentId == season.Id => results,
+            _ => throw new NotSupportedException(method.Name)
+        });
+        var users = Fake<IUserManager>(method => method.Name switch
+        {
+            "GetUsers" => new[] { viewer },
+            "GetUserById" => viewer,
+            _ => throw new NotSupportedException(method.Name)
+        });
+        var data = Fake<IUserDataManager>((_, args) => args[1] == episode
+            ? new UserItemData { Key = "episode", Played = true, LastPlayedDate = played }
+            : new UserItemData { Key = "season" });
+        var live = new LivePlaybackDates(sessions);
         var metadata = new JellyfinMetadata(
-            Fake<ILibraryManager>((method, args) => method.Name switch
-            {
-                "GetItemById" => season,
-                "GetItemList" when ((InternalItemsQuery)args[0]!).ParentId == season.Id => results,
-                _ => throw new NotSupportedException(method.Name)
-            }),
-            Fake<IUserManager>(method => method.Name == "GetUsers" ? new[] { viewer } : throw new NotSupportedException(method.Name)),
-            Fake<IUserDataManager>((method, args) => args[1] == episode
-                ? new UserItemData { Key = "episode", Played = true, LastPlayedDate = played }
-                : new UserItemData { Key = "season" }));
+            library, users, data, livePlayback: live);
+        var scoped = new WorkflowPlaybackMetadata(library, users, data, live);
+        var now = DateTimeOffset.UtcNow;
         var fields = new[] { "jellyfin.lastPlayedAt", "jellyfin.lastEpisodeAdded", "jellyfin.seenBy", "jellyfin.watchers" };
+        var inactive = new Condition("jellyfin.lastPlayedAt", "older-days", V(14));
         var facts = metadata.Read(season, fields, default);
         Assert.Equal(played, facts["jellyfin.lastPlayedAt"].GetDateTime());
+        Assert.Equal(played, scoped.Read(season.Id, [viewer.Id], now)[viewer.Id]!.Value.UtcDateTime);
+        Assert.True(RuleEngine.TestCondition(inactive, facts, now));
         Assert.Equal(episode.DateCreated, facts["jellyfin.lastEpisodeAdded"].GetDateTime());
         Assert.Equal(viewer.Id, facts["jellyfin.seenBy"][0].GetGuid());
         Assert.Equal(viewer.Id, facts["jellyfin.watchers"][0].GetGuid());
+
+        replay.NowPlayingItem = new BaseItemDto { Id = episode.Id };
+        Assert.True(RuleEngine.TestCondition(inactive, metadata.Read(season, fields, default), now));
+        replay.FullNowPlayingItem = episode;
+        facts = metadata.Read(season, fields, default);
+        Assert.Equal(replay.LastPlaybackCheckIn, facts["jellyfin.lastPlayedAt"].GetDateTime());
+        Assert.Equal(replay.LastPlaybackCheckIn, scoped.Read(season.Id, [viewer.Id], now)[viewer.Id]!.Value.UtcDateTime);
+        Assert.False(RuleEngine.TestCondition(inactive, facts, now));
+
+        // A short rewatch may stop without changing Jellyfin's saved history.
+        replay.NowPlayingItem = null;
+        Assert.True(RuleEngine.TestCondition(inactive, metadata.Read(season, fields, default), now));
         results = [episode, sibling];
         Assert.Throws<InvalidOperationException>(() => metadata.Read(season, fields, default));
     }

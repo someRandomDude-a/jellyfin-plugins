@@ -2,6 +2,15 @@ namespace DeletionQueue.Core.Workflows;
 
 public static class RequestWorkflowRules
 {
+    public static long? ConfigurationRevision(QueueState state) => state.RuleWorkflows?.Revision ?? state.RequestWorkflows?.Revision;
+
+    public static RequestHandler? Resolve(QueueState state, string workflowId, RequestContribution? origin)
+    {
+        if (state.RuleWorkflows is { } rules && origin is not null)
+            return origin.HandlerId == workflowId ? rules.Resolve(origin, state.RequestWorkflows) : null;
+        return state.RequestWorkflows?.Handlers.SingleOrDefault(workflow => workflow.Id == workflowId);
+    }
+
     public static string? SafetyFailure(QueueState state, Proposal proposal, EvaluationEvidence evidence, DateTimeOffset now) =>
         !state.ClockHealthy ? "ClockUnverified" :
         state.Policy.Suspended ? "Suspended" :
@@ -27,7 +36,7 @@ public static class RequestWorkflowRules
         var selection = RequestContributions.Select(state, proposal, context.Now);
         if (selection.Problem is not null) return;
         binding = proposal.Workflow!;
-        var handler = state.RequestWorkflows?.Handlers.SingleOrDefault(h => h.Id == binding.HandlerId && h.Enabled);
+        var handler = Resolve(state, binding.HandlerId, selection.Origin);
         var contribution = RequestContributions.AuthorityKey(selection.Origin);
         if (selection.Origin?.Kind == RequestContributionKind.Automatic && proposal.Contributions.Any(c => c.NoMatchSince is not null) &&
             (proposal.LastCheckedAt is not { } verifiedAt || verifiedAt > context.Now || verifiedAt < context.Now.AddMinutes(-2) ||
@@ -46,7 +55,7 @@ public static class RequestWorkflowRules
             binding.EvaluatedAt is { } evaluated && evaluated <= context.Now && evaluated >= context.Now.AddMinutes(-2)
             ? binding.RemovePulses.ToHashSet(StringComparer.Ordinal) : null;
         binding.EvaluatedAt = context.Now;
-        if (handler is null)
+        if (handler is not { Enabled: true })
         {
             binding.Problem = "WorkflowHandlerUnavailable"; binding.Outcome = WorkflowOutcome.Pending;
             binding.PresentationNodes = null;
@@ -70,7 +79,7 @@ public static class RequestWorkflowRules
             artwork.ToDictionary(action => action.NodeId, action => action.ArtworkValues!);
         binding.RemovePulses = result.Outcome == WorkflowOutcome.Remove ? result.EmittedPulses : [];
         binding.PulseContribution = binding.RemovePulses.Length > 0 ? contribution : null;
-        binding.ConfigurationRevision = state.RequestWorkflows!.Revision;
+        binding.ConfigurationRevision = ConfigurationRevision(state)!.Value;
         binding.Problem = result.Trace.Any(t => t.Outputs.Values.Any(v => v.UnavailableReason?.StartsWith("Consent scope changed.", StringComparison.Ordinal) == true))
             ? "WorkflowConsentScopeChanged" : null;
         if (binding.Outcome == WorkflowOutcome.Cancel) { Cancel(proposal, context.Now); return; }
@@ -92,11 +101,11 @@ public static class RequestWorkflowRules
             context.TargetFingerprint != proposal.Target.Fingerprint || context.Now < proposal.Claim.At ||
             proposal.LastCheckedAt is not { } checkedAt || checkedAt > context.Now || checkedAt < context.Now.AddMinutes(-2) ||
             proposal.LastCheckEvidence is not { } evidence || SafetyFailure(state, proposal, evidence, context.Now) is not null) return false;
-        var handler = state.RequestWorkflows?.Handlers.SingleOrDefault(h => h.Id == proof.HandlerId && h.Enabled);
         var selection = RequestContributions.Selection(state, proposal);
+        var handler = Resolve(state, proof.HandlerId, selection.Origin);
         if (selection.Problem is not null || selection.Origin is { } origin && origin.HandlerId != proof.HandlerId ||
             RequestContributions.AuthorityKey(selection.Origin) != proof.Contribution) return false;
-        if (handler is null || binding.Runtime.ExecutionFingerprint != proof.ExecutionFingerprint ||
+        if (handler is not { Enabled: true } || binding.Runtime.ExecutionFingerprint != proof.ExecutionFingerprint ||
             WorkflowGraphRules.ExecutionFingerprint(handler.Graph) != proof.ExecutionFingerprint) return false;
         // Pure evaluation: never send notices, consume a pulse, reset a durable
         // timer or alter answers while checking an already-claimed operation.
@@ -105,22 +114,33 @@ public static class RequestWorkflowRules
     }
     public static ManualEntryPoint? ManualEntry(QueueState state, Account caller)
     {
+        if (state.RuleWorkflows is { } rules)
+        {
+            var rule = rules.SelectManual(caller, new HashSet<string>(StringComparer.Ordinal));
+            if (rule is null || rule.Authority == ProposalAuthority.Denied) throw new QueueException("ManualEntryPointRequired");
+            return new(rule.Id, RuleWorkflows.BindingId(RequestContributionKind.Manual, rule.Id), rule.Kind, rule.Priority)
+            {
+                Authority = rule.Authority, Enabled = rule.Enabled, Name = rule.Name, Description = rule.Description,
+                Property = rule.Property, Users = rule.Users
+            };
+        }
         if (state.RequestWorkflows is null) return null;
         var entry = WorkflowGraphRules.SelectEntryPoint(state.RequestWorkflows, caller, new HashSet<string>(StringComparer.Ordinal));
         if (entry is null || entry.Authority == ProposalAuthority.Denied) throw new QueueException("ManualEntryPointRequired");
         return entry;
     }
 
-    public static void Bind(QueueState state, Proposal proposal, string handlerId, string? entryPointId, DateTimeOffset now)
+    public static void Bind(QueueState state, Proposal proposal, string handlerId, string? entryPointId, DateTimeOffset now,
+        RequestContribution? origin = null)
     {
         if (proposal.Workflow is not null || proposal.Claim is not null || proposal.Terminal) throw new QueueException("WorkflowAlreadyBound");
-        if (state.RequestWorkflows is not { } config || !config.Handlers.Any(h => h.Id == handlerId && h.Enabled)) throw new QueueException("WorkflowHandlerUnavailable");
+        if (Resolve(state, handlerId, origin) is not { Enabled: true }) throw new QueueException("WorkflowHandlerUnavailable");
         proposal.Workflow = RequestContributions.NewBinding(state, proposal, handlerId, entryPointId, now);
     }
 
     public static bool ManualAllowed(QueueState state, Account caller)
     {
-        try { return state.RequestWorkflows is null || ManualEntry(state, caller) is not null; }
+        try { return ConfigurationRevision(state) is null || ManualEntry(state, caller) is not null; }
         catch (QueueException e) when (e.Code == "ManualEntryPointRequired") { return false; }
     }
 

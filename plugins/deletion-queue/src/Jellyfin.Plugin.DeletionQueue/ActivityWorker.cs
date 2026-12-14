@@ -49,8 +49,16 @@ public sealed class ActivityWorker(QueueRuntime runtime, TargetResolver resolver
                 {
                     try{
                         var key = resolver.ActivityKey(captured.Item);
-                        if (key is null) { runtime.MarkCollectorFailed(); continue; }
-                        runtime.Write(Guid.NewGuid(), "jellyfin-activity", captured.Notify ? "ActivityCaptured" : "PlaybackProgressCaptured", state =>
+                        if (key is null)
+                        {
+                            runtime.MarkCollectorFailed();
+                            // Presentation-only rules can match media with no removal-provider ID.
+                            if (captured.Session is not null && (captured.Notify || captured.Stopped))
+                                runtime.RequestReevaluation();
+                            continue;
+                        }
+                         var kind = captured.Notify ? "ActivityCaptured" : captured.Stopped ? "PlaybackStoppedCaptured" : "PlaybackProgressCaptured";
+                         runtime.Write(Guid.NewGuid(), "jellyfin-activity", kind, state =>
                         {
                             foreach (var user in captured.Users) QueueRules.RecordActivity(state, user, key, captured.Session, captured.Stopped, captured.At);
                             return true;
@@ -182,8 +190,15 @@ public sealed class ActivityWorker(QueueRuntime runtime, TargetResolver resolver
     {
         try
         {
-            if (e.SaveReason is not (UserDataSaveReason.TogglePlayed or UserDataSaveReason.UpdateUserRating or UserDataSaveReason.UpdateUserData) ||
-                e.Item is not (Movie or Series or Episode or Season)) return;
+            if (e.Item is not (Movie or Series or Episode or Season)) return;
+            if (e.SaveReason is UserDataSaveReason.PlaybackStart or UserDataSaveReason.PlaybackFinished)
+            {
+                // A native user-data save can arrive even if the session report
+                // cannot be attributed to a removal-provider activity key.
+                runtime.RequestReevaluation();
+                return;
+            }
+            if (e.SaveReason is not (UserDataSaveReason.TogglePlayed or UserDataSaveReason.UpdateUserRating or UserDataSaveReason.UpdateUserData)) return;
             fence.Capturing();
             if (!events.Writer.TryWrite(new Captured(e.Item.Id, [e.UserId], null, false, clock.GetUtcNow(), true))) { fence.Captured(); runtime.MarkCollectorFailed(); }
         }

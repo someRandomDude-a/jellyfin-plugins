@@ -12,11 +12,14 @@ const turn = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 const fixture = () => ({ configuration: { version: 1, revision: 4, handlers: [{ id: 'default', name: 'Default', enabled: true,
     graph: { version: 1, nodes: [{ id: 'start', kind: 'Start', name: 'Entry', x:40,y:40 }, { id: 'wait', kind: 'Wait', name: 'Wait', x:500,y:40 }], wires: [{ from: 'start', output: 'out', to: 'wait', input: 'in' }] } }],
-    entryPoints: [{ id: 'default', handlerId: 'default', kind: 'Default', enabled: true, authority: 1, priority: 0 }] },
+    entryPoints: [{ id: 'default', handlerId: 'default', name: 'Default', kind: 'Default', enabled: true, authority: 1, priority: 0 }] },
     facts: [], comparisons: [{ type: 'UserNumbers', operators: ['equals'] }], requests: [],
     templates: [{ kind: 'Start', inputs: {}, outputs: { out: 'Boolean' } }, { kind: 'Wait', inputs: { in: 'Boolean' }, outputs: { out: 'Boolean' } }],
     status: 'Not integrated with execution.' });
-const button = (w, name) => [...w.document.querySelectorAll('button')].find(b => b.textContent === name);
+const button = (w, name) => [...w.document.querySelectorAll('button')].find(b => b.textContent === ({
+    'Save handlers and entry points': 'Save rule workflows', 'Retry loading handlers': 'Retry loading workflows',
+    'Add entry point': 'Add manual rule', 'Remove entry point': 'Remove rule'
+})[name] || b.textContent === name);
 const historyKey=(w,action,target=w.document.querySelector('[data-workflow-settings]'))=>target.dispatchEvent(new w.KeyboardEvent('keydown',{key:'z',ctrlKey:true,shiftKey:action==='redo',bubbles:true,cancelable:true}));
 const clock=w=>{let id=0;const timers=new Map();w.setTimeout=fn=>{timers.set(++id,fn);return id;};w.clearTimeout=key=>timers.delete(key);return async()=>{const current=[...timers.values()];timers.clear();current.forEach(fn=>fn());await turn();};};
 test('live preview coalesces edits, serializes reads, rejects stale results and never retries failure automatically',async t=>{
@@ -114,9 +117,9 @@ test('handler shared value cannot change type to satisfy a conflicting input-fir
 });
 test('handler history is shortcut-only, supports native modifier variants and never consumes text undo',async t=>{
     const {w,calls}=await setup(t),root=w.document.querySelector('[data-workflow-settings]');assert(!button(w,'Undo'));assert(!button(w,'Redo'));
-    const input=[...w.document.querySelectorAll('input')].find(e=>e.previousElementSibling?.textContent==='Handler name');input.value='Keyboard draft';input.dispatchEvent(new w.Event('input'));const textUndo=new w.KeyboardEvent('keydown',{key:'z',ctrlKey:true,bubbles:true,cancelable:true});input.dispatchEvent(textUndo);assert(!textUndo.defaultPrevented);assert.equal(input.value,'Keyboard draft');
+    const input=[...w.document.querySelectorAll('input')].find(e=>e.previousElementSibling?.textContent==='Name');input.value='Keyboard draft';input.dispatchEvent(new w.Event('input'));const textUndo=new w.KeyboardEvent('keydown',{key:'z',ctrlKey:true,bubbles:true,cancelable:true});input.dispatchEvent(textUndo);assert(!textUndo.defaultPrevented);assert.equal(input.value,'Keyboard draft');
     input.focus();const viewport=w.document.querySelector('.dq-workflow-viewport');viewport.dispatchEvent(new w.MouseEvent('pointerdown',{button:0,bubbles:true,cancelable:true}));assert.equal(w.document.activeElement,viewport);viewport.dispatchEvent(new w.MouseEvent('pointercancel',{bubbles:true}));
-    w.document.activeElement.dispatchEvent(new w.KeyboardEvent('keydown',{key:'z',metaKey:true,bubbles:true,cancelable:true}));assert.equal([...w.document.querySelectorAll('input')].find(e=>e.previousElementSibling?.textContent==='Handler name').value,'Default');root.dispatchEvent(new w.KeyboardEvent('keydown',{key:'y',ctrlKey:true,bubbles:true,cancelable:true}));assert.equal([...w.document.querySelectorAll('input')].find(e=>e.previousElementSibling?.textContent==='Handler name').value,'Keyboard draft');assert.equal(calls.length,1);
+    w.document.activeElement.dispatchEvent(new w.KeyboardEvent('keydown',{key:'z',metaKey:true,bubbles:true,cancelable:true}));assert.equal([...w.document.querySelectorAll('input')].find(e=>e.previousElementSibling?.textContent==='Name').value,'Default');root.dispatchEvent(new w.KeyboardEvent('keydown',{key:'y',ctrlKey:true,bubbles:true,cancelable:true}));assert.equal([...w.document.querySelectorAll('input')].find(e=>e.previousElementSibling?.textContent==='Name').value,'Keyboard draft');assert.equal(calls.length,1);
 });
 test('canvas handler gates preserve historical graph data when saving',async t=>{
     const data=fixture();data.templates.push({kind:'And',inputs:{in:'Boolean'},outputs:{out:'Boolean'}});data.configuration.handlers[0].enabled=false;data.configuration.handlers[0].graph.nodes.push({id:'gate',kind:'And',name:'Historical custom gate',x:900,y:40});
@@ -140,30 +143,63 @@ test('preview identity retains shared and repeated graph references without flat
 test('handler canvas draft history retains branches and unsupported nodes',async t=>{
     const data=fixture();data.templates.push({kind:'And',inputs:{in:'Boolean'},outputs:{out:'Boolean'}},{kind:'Or',inputs:{in:'Boolean'},outputs:{out:'Boolean'}});data.configuration.handlers[0].enabled=false;data.configuration.handlers[0].graph.nodes.push({id:'gate',kind:'And',name:'All',x:40,y:400},{id:'unsupported',kind:'Unsupported',unsupportedPayload:'retained'});data.configuration.handlers[0].graph.wires.push({from:'start',output:'out',to:'gate',input:'in'},{from:'gate',output:'out',to:'wait',input:'in'});
     const {w,calls}=await setup(t,c=>c.method==='GET'?data:c.method==='PUT'?{configuration:c.body.configuration}:undefined);
-    const title=[...w.document.querySelectorAll('input')].find(e=>e.previousElementSibling?.textContent==='Handler name');
+    const title=[...w.document.querySelectorAll('input')].find(e=>e.previousElementSibling?.textContent==='Name');
     title.value='Changed'; title.dispatchEvent(new w.Event('input'));await turn();historyKey(w,'undo');await turn();
     assert.equal(calls.length,1);button(w,'Save handlers and entry points').click();await turn();const graph=calls.find(c=>c.method==='PUT').body.configuration.handlers[0].graph;assert.equal(graph.nodes.find(n=>n.id==='gate').kind,'And');assert.equal(graph.nodes.find(n=>n.id==='unsupported').unsupportedPayload,'retained');assert.deepEqual(graph.wires,data.configuration.handlers[0].graph.wires);
 });
 test('handler history cannot replay preview/save commands or restore a previous native session',async t=>{
     const {w,calls,switchAccount}=await setup(t,c=>c.path.endsWith('/preview')?{report:{trace:[]},yaml:'old-preview'}:undefined);
-    const name=[...w.document.querySelectorAll('input')].find(e=>e.previousElementSibling?.textContent==='Handler name');name.value='Draft';name.dispatchEvent(new w.Event('input'));
+    const name=[...w.document.querySelectorAll('input')].find(e=>e.previousElementSibling?.textContent==='Name');name.value='Draft';name.dispatchEvent(new w.Event('input'));
     button(w,'Test / Preview').click();await turn();const before=calls.length;historyKey(w,'undo');await turn();assert.equal(calls.length,before);assert(!w.document.body.textContent.includes('old-preview'));
     switchAccount();historyKey(w,'redo');await turn();assert.equal(calls.length,before);assert(!w.document.querySelector('[data-node-id]'));
 });
 async function setup(t, respond) {
-    const dom = new JSDOM('<main id="deletionQueueAdmin"><section data-rule-overview></section><div><div data-workflow-settings></div></div><div data-manual-workspace></div></main>', { url: 'https://native.test/web/', runScripts: 'outside-only' });
+    const dom = new JSDOM('<main id="deletionQueueAdmin"><section data-rule-overview></section><section data-workspace-panel="manual"><div data-manual-workspace><div data-workflow-settings></div></div></section></main>', { url: 'https://native.test/web/', runScripts: 'outside-only' });
     // Scripted events do not start a native pointer; the fixture dispatches moves to their intended targets.
     dom.window.Element.prototype.setPointerCapture = () => {};
     dom.window.Element.prototype.releasePointerCapture = () => {};
     t.after(() => dom.window.close()); const w = dom.window, calls = []; let token = 'session-a'; w.confirm = () => true;
+    w.structuredClone = structuredClone;
     w.DeletionRequestsUI = { confirm: async () => w.confirm(), notify: () => {} };
+    let saved;
     w.ApiClient = { accessToken: () => token, getUrl: path => path, ajax: async options => {
         const call = { method: options.type, path: options.url, body: options.data ? JSON.parse(options.data) : undefined }; calls.push(call);
-        return await respond?.(call) ?? fixture();
+        if (call.method === 'GET') {
+            const data = await respond?.(call) ?? fixture();
+            const { configuration } = data;
+            const { handlers, entryPoints } = configuration;
+            saved = { version: 1, revision: configuration.revision, automatic: [], manual: entryPoints.map(({ handlerId, ...entry }) => {
+                const handler = handlers.find(value => value.id === handlerId);
+                return { ...entry, enabled: entry.enabled && handler.enabled, requestPriority: handler.manualPriority ?? 100, graph: handler.graph };
+            }) };
+            return { ...data, ruleWorkflows: saved, standardGraph: handlers[0].graph };
+        }
+        if (call.method === 'PUT') {
+            assert.equal(call.path, 'DeletionQueue/admin/workflows/rules');
+            const { manual, automatic, removeManual, removeAutomatic } = call.body;
+            const merge = (before, after, removed, key) => [...before.filter(value =>
+                !removed.includes(value[key]) && !after.some(item => item[key] === value[key])), ...after];
+            const next = {
+                version: saved.version, revision: saved.revision + 1,
+                manual: merge(saved.manual, manual, removeManual, 'id'), automatic: merge(saved.automatic, automatic, removeAutomatic, 'ruleId')
+            };
+            // Some graph-editor cases inspect the complete resulting graph, even for an empty patch.
+            Object.defineProperty(call.body, 'configuration', { value: {
+                revision: call.body.revision, entryPoints: next.manual,
+                handlers: next.manual.map(rule => ({ ...rule, manualPriority: rule.requestPriority }))
+            } });
+            await respond?.(call);
+            saved = next;
+            return { configuration: next };
+        }
+        return await respond?.(call);
     } };
-    w.eval(canvasSource);w.eval(routingSource);w.eval(source); await turn(); return { w, calls, switchAccount: () => token = 'session-b' };
+    w.eval(canvasSource);w.eval(routingSource);w.eval(source); await turn();
+    const advanced = w.document.querySelector('[data-workflow-blocks]');
+    if (advanced) advanced.open = true;
+    return { w, calls, switchAccount: () => token = 'session-b' };
 }
-test('opening a handler from routing focuses it after loading only if its section is still active', async t => {
+test('opening a manual rule focuses its permissions after loading only if the section is still active', async t => {
     for (const leave of [false, true]) {
         const pending = deferred(), data = fixture();
         const { w, calls } = await setup(t, () => pending.promise);
@@ -173,13 +209,16 @@ test('opening a handler from routing focuses it after loading only if its sectio
         page.dispatchEvent(new w.CustomEvent('dq-rule-routing', {
             detail: { rules: [], filters: [], libraries: [], saved: data.configuration }
         }));
-        navigate('handlers');
-        page.querySelector('.ar-wiring-card[data-kind=handler]').click();
-        if (leave) navigate('requests');
+        navigate('manual');
+        page.querySelector('.ar-wiring-card[data-kind=entry]').click();
+        if (leave) {
+            page.querySelector('[data-workspace-panel=manual]').hidden = true;
+            navigate('requests');
+        }
         pending.resolve(data);
         await turn();
-        const title = page.querySelector('[data-handler-title]');
-        assert.equal(title.textContent, 'Default');
+        const title = page.querySelector('[data-entry-id] legend');
+        assert.equal(title.textContent, 'Rule permissions');
         assert.equal(w.document.activeElement === title, !leave);
         assert.deepEqual(calls.map(call => call.method), ['GET']);
     }
@@ -250,7 +289,7 @@ test('handler artwork can name a typed wire before the preset declares it', asyn
 test('canvas save shortcut uses the same confirmation and ignores repeated presses',async t=>{
     const {w,calls}=await setup(t,c=>c.method==='PUT'?{configuration:c.body.configuration}:undefined);
     const canvas=w.document.querySelector('.dq-workflow-viewport');
-    const priority = [...w.document.querySelectorAll('input')].find(input => input.previousElementSibling?.textContent === 'Manual request priority');
+    const priority = [...w.document.querySelectorAll('input')].find(input => input.previousElementSibling?.textContent === 'Shared request priority');
     priority.value = '101';
     priority.dispatchEvent(new w.Event('input'));
     const press=(repeat=false)=>canvas.dispatchEvent(new w.KeyboardEvent('keydown',{key:'s',ctrlKey:true,bubbles:true,cancelable:true,repeat}));
@@ -260,25 +299,22 @@ test('canvas save shortcut uses the same confirmation and ignores repeated press
     const saves=calls.filter(c=>c.method==='PUT');assert.equal(saves.length,1);assert.equal(saves[0].body.confirmChanges,true);
     assert.equal(saves[0].body.configuration.revision,fixture().configuration.revision);
 });
-test('handler contribution priorities remain draft-only until a confirmed revision-bound save', async t => {
+test('rule contribution priorities remain draft-only until a confirmed revision-bound save', async t => {
     const { w, calls } = await setup(t, c => c.method === 'PUT' ? { configuration: c.body.configuration } : undefined);
     const input = name => [...w.document.querySelectorAll('input')].find(e => e.previousElementSibling?.textContent === name);
-    assert.equal(input('Manual request priority').value, '100');
-    assert.equal(input('Automatic rule priority').value, '0');
-    input('Automatic rule priority').value = '100';
-    input('Automatic rule priority').dispatchEvent(new w.Event('input'));
+    const priority = input('Shared request priority');
+    assert.equal(priority.value, '100');
+    priority.value = '1000001';
+    priority.dispatchEvent(new w.Event('input'));
     button(w, 'Save handlers and entry points').click(); await turn();
-    assert.equal(w.document.activeElement, input('Automatic rule priority'));
     assert(!calls.some(c => c.method === 'PUT'));
-    for (const [name, value] of [['Manual request priority', '50'], ['Automatic rule priority', '200']]) {
-        input(name).value = value; input(name).dispatchEvent(new w.Event('input'));
-    }
+    priority.value = '50'; priority.dispatchEvent(new w.Event('input'));
     assert(!calls.some(c => c.method === 'PUT'));
     button(w, 'Save handlers and entry points').click(); await turn();
     const saved = calls.find(c => c.method === 'PUT').body;
-    assert.equal(saved.configuration.revision, 4); assert.equal(saved.confirmChanges, true);
-    assert.equal(saved.configuration.handlers[0].manualPriority, 50);
-    assert.equal(saved.configuration.handlers[0].automaticPriority, 200);
+    assert.equal(saved.revision, 4); assert.equal(saved.confirmChanges, true);
+    assert.equal(saved.manual[0].requestPriority, 50);
+    assert.deepEqual(saved.automatic, []);
     assert(!calls.some(c => /execute|submit/.test(c.path)));
 });
 test('inline block titles are draft-only, cancel safely and participate in undo/redo without replaying commands',async t=>{
@@ -351,7 +387,7 @@ test('handler last-play input changes only the confirmed saved graph and removes
     assert.equal(w.document.activeElement.dataset.nodeId,'compare');
     assert.match(w.document.querySelector('[role=status]').textContent,/connect/i);
     assert(!calls.some(c=>c.method==='PUT'));
-    [...w.document.querySelectorAll('label')].find(l=>l.textContent==='Enable handler').querySelector('input').click();
+    [...w.document.querySelectorAll('label')].find(l=>l.textContent==='Enabled').querySelector('input').click();
     button(w,'Save handlers and entry points').click();await turn();
     const handler=calls.find(c=>c.method==='PUT').body.configuration.handlers[0];
     assert.equal(handler.enabled,false);
@@ -370,27 +406,27 @@ test('saving live request-state integration does not claim that handlers can exe
     assert.equal(w.document.querySelector('[role=status]').textContent, 'Saved.');
     assert(!calls.some(c => /execute|proposals/.test(c.path)));
 });
-test('section switching does not fire page navigation or discard an unsaved handler', async t => {
+test('section switching does not fire page navigation or discard an unsaved rule', async t => {
     const { w, calls } = await setup(t, c => c.method === 'PUT' ? { configuration: c.body.configuration } : undefined);
     const page = w.document.querySelector('main');
     w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
     w.HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new w.Event('close')); };
-    const nav = w.document.createElement('nav'); nav.dataset.workspaceNav = ''; nav.innerHTML = '<button data-workspace-tab="handlers">Handlers</button><button data-workspace-tab="requests">Requests</button>';
-    const handlerPanel = w.document.createElement('section'); handlerPanel.dataset.workspacePanel = 'handlers'; handlerPanel.append(page.querySelector('[data-workflow-settings]'));
-    const requestPanel = w.document.createElement('section'); requestPanel.dataset.workspacePanel = 'requests'; page.append(nav, handlerPanel, requestPanel); w.eval(workspaceSource);
-    const name = [...w.document.querySelectorAll('input')].find(e => e.previousElementSibling?.textContent === 'Handler name'); name.value = 'Unsaved synthetic handler'; name.dispatchEvent(new w.Event('input'));
-    nav.querySelector('[data-workspace-tab=requests]').click(); nav.querySelector('[data-workspace-tab=handlers]').click();
-    assert.equal(name.value, 'Unsaved synthetic handler'); assert.equal(calls.length, 1);
+    const nav = w.document.createElement('nav'); nav.dataset.workspaceNav = ''; nav.innerHTML = '<button data-workspace-tab="manual">Manual rules</button><button data-workspace-tab="requests">Requests</button>';
+    const requestPanel = w.document.createElement('section'); requestPanel.dataset.workspacePanel = 'requests'; page.append(nav, requestPanel); w.eval(workspaceSource);
+    const name = [...w.document.querySelectorAll('input')].find(e => e.previousElementSibling?.textContent === 'Name'); name.value = 'Unsaved synthetic rule'; name.dispatchEvent(new w.Event('input'));
+    nav.querySelector('[data-workspace-tab=requests]').click(); nav.querySelector('[data-workspace-tab=manual]').click();
+    assert.equal(name.value, 'Unsaved synthetic rule'); assert.equal(calls.length, 1);
     button(w, 'Save handlers and entry points').click(); await turn();
     assert(!w.document.querySelector('dialog[open]'));
-    assert.equal(calls.find(c => c.method === 'PUT').body.configuration.handlers[0].name, 'Unsaved synthetic handler');
+    assert.equal(calls.find(c => c.method === 'PUT').body.manual[0].name, 'Unsaved synthetic rule');
 });
 test('import payload is sent to the disabled-draft endpoint, not persisted directly', async t => {
-    const imported = { ...fixture().configuration.handlers[0], id: 'imported', enabled: false };
-    const { w, calls } = await setup(t, c => c.path.endsWith('/import') ? { handler: imported, persisted: false } : undefined);
-    const text = w.document.querySelector('textarea'); text.value = '{"unsupported":"retained by server"}';
-    button(w, 'Import as new disabled handler').click(); await turn();
-    assert.equal(calls.filter(c => c.method === 'POST').length, 1); assert.equal(calls.at(-1).path, 'DeletionQueue/admin/workflows/import');
+    const data = fixture(); data.configuration.handlers[0].enabled = false;
+    const imported = { version: 1, nodes: [{ id: 'extra', kind: 'Wait', x: 40, y: 40 }], wires: [] };
+    const { w, calls } = await setup(t, c => c.method === 'GET' ? data : c.path.endsWith('/import-blocks') ? imported : undefined);
+    const text = w.document.querySelector('textarea'); text.value = JSON.stringify(imported);
+    button(w, 'Add workflow blocks').click(); await turn();
+    assert.equal(calls.filter(c => c.method === 'POST').length, 1); assert.equal(calls.at(-1).path, 'DeletionQueue/admin/workflows/import-blocks');
     assert(!calls.some(c => c.method === 'PUT')); assert.match(w.document.body.textContent, /disabled/);
 });
 
@@ -403,7 +439,7 @@ function installModal(w) {
 test('modal confirmation cancels safely on Escape, navigation and native session switching', async t => {
     const { w, calls, switchAccount } = await setup(t); installModal(w);
     const changeActivePriority = () => {
-        const priority = [...w.document.querySelectorAll('input')].find(input => input.previousElementSibling?.textContent === 'Manual request priority');
+        const priority = [...w.document.querySelectorAll('input')].find(input => input.previousElementSibling?.textContent === 'Shared request priority');
         priority.value = '101';
         priority.dispatchEvent(new w.Event('input'));
     };
@@ -426,7 +462,7 @@ test('deleting a workflow block is undoable without confirmation and removes its
     historyKey(w,'undo');await turn();assert.equal(w.document.querySelectorAll('[data-node-id]').length,2);
     historyKey(w,'redo');await turn();assert.equal(w.document.querySelectorAll('[data-node-id]').length,1);
     assert(!calls.some(c => c.method !== 'GET'));
-    [...w.document.querySelectorAll('label')].find(l=>l.textContent==='Enable handler').querySelector('input').click();
+    [...w.document.querySelectorAll('label')].find(l=>l.textContent==='Enabled').querySelector('input').click();
     button(w, 'Save handlers and entry points').click(); await turn(); button(w, 'Continue').click(); await turn();
     const graph = calls.find(c => c.method === 'PUT').body.configuration.handlers[0].graph;
     assert.deepEqual(graph.nodes.map(n => n.id), ['wait']); assert.deepEqual(graph.wires, []);
@@ -454,8 +490,8 @@ test('adding, editing and removing a manual entry keeps its draft open without r
     match.value='Property'; match.dispatchEvent(new w.Event('change'));
     assert.equal(w.document.activeElement.value,'Property');
     assert(entries().querySelector('[data-entry-id] [id]'));
-    [...entries().querySelectorAll('button')].findLast(b=>b.textContent==='Remove entry point').click();
-    assert.equal(entries().querySelectorAll('[data-entry-id]').length,0);
+    button(w,'Remove rule').click();
+    assert.equal(entries().querySelector('[data-entry-id]').dataset.entryId,'default');
     assert.equal(w.document.querySelectorAll('.ar-wiring-card[data-kind=entry]').length,1);
     assert.equal(calls.length,1);
 });

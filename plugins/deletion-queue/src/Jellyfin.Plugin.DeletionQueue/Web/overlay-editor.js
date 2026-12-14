@@ -14,7 +14,7 @@
         ['hours', { type: 'Number', description: 'Hours until removal' }],
         ['quality', { type: 'Text', description: 'Standard or 4K' }],
         ['title', { type: 'Text', description: 'Media title' }],
-        ['handler', { type: 'Text', description: 'Request handler name' }],
+        ['handler', { type: 'Text', description: 'Request rule name' }],
         ['status', { type: 'Text', description: 'Request status' }]
     ]);
     const variableNames = value => Array.from(value.matchAll(variablePattern), match => match[1]);
@@ -191,7 +191,7 @@
             canvas.replaceChildren();
             const today = new Date();
             const date = [today.getFullYear(), today.getMonth() + 1, today.getDate()].map(part => String(part).padStart(2, '0')).join('-');
-            const sample = { date, days: 0, hours: 0, quality: 'Standard', title: 'Sample media', handler: 'Default handler', status: 'Scheduled' };
+            const sample = { date, days: 0, hours: 0, quality: 'Standard', title: 'Sample media', handler: 'Default rule', status: 'Scheduled' };
             for (const item of layers) {
                 const element = node('div'); element.className = 'dq-canvas-layer'; element.dataset.layer = item.id; element.tabIndex = 0; element.setAttribute('role', 'group'); element.setAttribute('aria-label', item.kind === 'text' ? item.text || 'Text layer' : 'Rectangle layer');
                 Object.assign(element.style, { left: item.x * 100 + '%', top: item.y * 100 + '%', width: item.width * 100 + '%', height: item.height * 100 + '%', transform: 'rotate(' + item.rotation + 'deg)', opacity: item.opacity / 255 });

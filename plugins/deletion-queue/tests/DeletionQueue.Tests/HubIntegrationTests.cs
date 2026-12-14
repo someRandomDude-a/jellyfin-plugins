@@ -96,6 +96,7 @@ public sealed class HubIntegrationTests
             }
             expected.Hub.NotificationMode = NotificationMode.Auto; expected.Hub.Revision++;
             QueueMigrations.UpgradeToV3(expected);
+            QueueMigrations.UpgradeToV4(expected, []);
             var keys = File.ReadAllBytes(Path.Combine(data, "keys.json"));
             var paths = DispatchProxy.Create<IApplicationPaths, ProductionGatewayTests.Proxy>();
             ((ProductionGatewayTests.Proxy)(object)paths).Call = (m, _) => m.Name == "get_DataPath" ? root : throw new NotSupportedException();
@@ -106,6 +107,7 @@ public sealed class HubIntegrationTests
                 Assert.Equal(JsonSerializer.Serialize(expected), JsonSerializer.Serialize(runtime.Read()));
                 Assert.Single(runtime.History(), e => e.Kind == "AutomaticNotificationRouting");
                 Assert.Single(runtime.History(), e => e.Kind == "BoundedRejectionV3");
+                Assert.Single(runtime.History(), e => e.Kind == "RuleOwnershipV4");
                 Assert.Equal(keys, File.ReadAllBytes(Path.Combine(data, "keys.json")));
             }
             using var writer = new QueueRuntime(paths, NullLogger<QueueRuntime>.Instance, TimeProvider.System);
@@ -280,13 +282,13 @@ public sealed class HubIntegrationTests
             ((ProductionGatewayTests.Proxy)(object)paths).Call = (m, _) => m.Name == "get_DataPath" ? root : throw new NotSupportedException();
             using (var runtime = new QueueRuntime(paths, NullLogger<QueueRuntime>.Instance, TimeProvider.System))
             {
-                Assert.Equal(3, runtime.Read().Schema); Assert.Empty(runtime.Read().Outbox);
+                Assert.Equal(4, runtime.Read().Schema); Assert.Empty(runtime.Read().Outbox);
                 Assert.Single(runtime.Read().Proposals[0].Consents); Assert.Equal("local", runtime.Read().Notices[0].Delivery);
                 Assert.Equal(keys, File.ReadAllBytes(Path.Combine(data, "keys.json")));
             }
             using var upgraded = new AuthenticatedStore(data);
             Assert.Throws<QueueException>(() => upgraded.Write(Guid.NewGuid(), "fixture", "DowngradeAttempt", s => { s.Schema = 1; return true; }));
-            Assert.Equal(3, upgraded.Read().Schema);
+            Assert.Equal(4, upgraded.Read().Schema);
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }

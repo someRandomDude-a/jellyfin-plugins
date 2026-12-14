@@ -171,7 +171,12 @@ async function testConsolidatedWorkflowContracts(member) {
     const initial = (await call()).data;
     assert.equal(initial.requestStateIntegrated, true); assert.equal(initial.executionIntegrated, true);
     const policy = (await request('DeletionQueue/admin/status', { auth })).data.policy;
-    const handler = initial.configuration.handlers[0], graph = handler.graph;
+    const graph = initial.ruleWorkflows.manual[0].graph;
+    const handler = { id: 'published-exchange', name: 'Synthetic exchange', enabled: true, graph };
+    const saveRules = (revision, changes = {}, confirmChanges = true, expected = 200) => call('/rules', {
+        method: 'PUT', expected, body: { commandId: randomUUID(), revision,
+            manual: [], automatic: [], removeManual: [], removeAutomatic: [], ...changes, confirmChanges }
+    });
     const cases = testResults();
     await cases.run('Arr save requires a same-origin native administrator and leaves unreachable settings unchanged', async () => {
         const adminStatus = async () => (await request('DeletionQueue/admin/status', { auth })).data;
@@ -205,7 +210,8 @@ async function testConsolidatedWorkflowContracts(member) {
     await cases.run('workflow native authorization and same-origin boundaries', async () => {
         const operations = [
             ['', {}],
-            ['', { method: 'PUT', body: { commandId: randomUUID(), configuration: initial.configuration, confirmChanges: true } }],
+            ['/rules', { method: 'PUT', body: { commandId: randomUUID(), revision: initial.ruleWorkflows.revision,
+                manual: [], automatic: [], removeManual: [], removeAutomatic: [], confirmChanges: true } }],
             ['/preview', { method: 'POST', body: { graph, proposalId: null } }],
             ['/import', { method: 'POST', body: { document: '{}' } }],
             ['/export', { method: 'POST', body: { handler, external: false } }]
@@ -215,6 +221,7 @@ async function testConsolidatedWorkflowContracts(member) {
             await call(suffix, { ...options, auth: member, expected: [401,403] });
             if (options.method) await call(suffix, { ...options, headers: { Origin: 'https://attacker.invalid' }, expected: 403 });
         }
+        await call('', { method: 'PUT', body: {}, expected: 405 });
     });
     await cases.run('workflow pure preview and disabled lossless exchange', async () => {
         const preview = (await call('/preview', { method: 'POST', body: { graph, proposalId: null } })).data;
@@ -232,20 +239,18 @@ async function testConsolidatedWorkflowContracts(member) {
         const external = (await call('/export', { method: 'POST', body: { handler, external: true }, expected: 409 })).data;
         assert.equal(external.code, 'UnsupportedWorkflowDocumentVersion');
         await call('/import', { method: 'POST', body: { document: JSON.stringify({ ...exported, format: 'maintainerr-exchange-draft' }) }, expected: 409 });
-        const after = (await call()).data.configuration;
-        assert.deepEqual(after, initial.configuration, 'Preview/import/export cannot commit graphs, requests or inbox intents');
+        const after = (await call()).data.ruleWorkflows;
+        assert.deepEqual(after, initial.ruleWorkflows, 'Preview/import/export cannot commit graphs, requests or inbox intents');
         assert.deepEqual((await request('DeletionQueue/admin/status', { auth })).data.policy, policy);
     });
     await cases.run('workflow persisted revision and confirmation contract', async () => {
-        const current = (await call()).data.configuration;
-        const save = (configuration, confirmChanges, expected = 200) => call('', { method: 'PUT', expected,
-            body: { commandId: randomUUID(), configuration, confirmChanges } });
-        await save(current, false, 409);
-        const saved = (await save(current, true)).data;
+        const current = (await call()).data.ruleWorkflows;
+        await saveRules(current.revision, {}, false, 409);
+        const saved = (await saveRules(current.revision)).data;
         assert.equal(saved.configuration.revision, current.revision + 1);
-        await save(current, true, 409);
-        assert.deepEqual((await call()).data.configuration, saved.configuration);
-        assert.deepEqual((await request('DeletionQueue/admin/status', { auth })).data.policy, policy, 'Saving a handler cannot silently rewrite the legacy policy');
+        await saveRules(current.revision, {}, true, 409);
+        assert.deepEqual((await call()).data.ruleWorkflows, saved.configuration);
+        assert.deepEqual((await request('DeletionQueue/admin/status', { auth })).data.policy, policy, 'Saving a rule cannot silently rewrite the legacy policy');
     });
     await cases.run('artwork preset saves isolate edits and reject a stale edit to the same preset', async () => {
         const path = 'DeletionQueue/admin/presentation';
@@ -273,20 +278,19 @@ async function testConsolidatedWorkflowContracts(member) {
         await save(first.id, updatedFirst, null);
         await save(second.id, edited.artworkPresets.find(preset => preset.id === second.id), null);
     });
-    await cases.run('handler priority defaults and bounded administrator configuration round-trip', async () => {
-        const before = (await call()).data.configuration;
-        assert.equal(before.handlers[0].manualPriority, 100); assert.equal(before.handlers[0].automaticPriority, 0);
-        const edited = structuredClone(before);
-        edited.handlers[0].manualPriority = 50; edited.handlers[0].automaticPriority = 200;
-        const save = configuration => call('', { method: 'PUT', body: { commandId: randomUUID(), configuration, confirmChanges: true } });
-        const saved = (await save(edited)).data.configuration;
-        assert.equal(saved.handlers[0].manualPriority, 50); assert.equal(saved.handlers[0].automaticPriority, 200);
-        assert.deepEqual((await call()).data.configuration, saved);
-        const invalid = structuredClone(saved); invalid.handlers[0].manualPriority = 1000001;
-        const denied = await call('', { method: 'PUT', body: { commandId: randomUUID(), configuration: invalid, confirmChanges: true }, expected: 409 });
-        assert.equal(denied.data.code, 'InvalidWorkflowConfiguration');
-        assert.deepEqual((await call()).data.configuration, saved);
-        await save({ ...before, revision: saved.revision });
+    await cases.run('rule-owned priorities round-trip independently and reject out-of-range edits', async () => {
+        const before = (await call()).data.ruleWorkflows;
+        const manual = before.manual[0];
+        assert.equal(manual.requestPriority, 100);
+        const automatic = { ruleId: 'fixture-priority', enabled: true, priority: 200, graph };
+        const saved = (await saveRules(before.revision, { manual: [{ ...manual, requestPriority: 50 }], automatic: [automatic] })).data.configuration;
+        assert.equal(saved.manual.find(rule => rule.id === manual.id).requestPriority, 50);
+        assert.equal(saved.automatic.find(rule => rule.ruleId === automatic.ruleId).priority, 200);
+        assert.deepEqual((await call()).data.ruleWorkflows, saved);
+        const denied = await saveRules(saved.revision, { manual: [{ ...manual, requestPriority: 1000001 }] }, true, 409);
+        assert.equal(denied.data.code, 'InvalidRuleWorkflows');
+        assert.deepEqual((await call()).data.ruleWorkflows, saved);
+        await saveRules(saved.revision, { manual: [manual], removeAutomatic: [automatic.ruleId] });
     });
     await cases.run('typed values round-trip and preview without effects, and incompatible values reject atomically', async () => {
         const typedGraph = { version: 1, nodes: [
@@ -313,24 +317,26 @@ async function testConsolidatedWorkflowContracts(member) {
         await request(path, { auth, method: 'PUT', body: { confirmAutomation: false, configuration: { ...before, revision: saved.revision } } });
     });
     await cases.run('workflow unsupported input rejects atomically', async () => {
-        const before = (await call()).data.configuration;
+        const before = (await call()).data.ruleWorkflows;
         for (const document of ['{"apiKey":"synthetic-not-a-live-key"}', '{"format":"deletion-requests","version":999}', '{"condition":true,"Condition":false}'])
             await call('/import', { method: 'POST', body: { document }, expected: 409 });
-        assert.deepEqual((await call()).data.configuration, before);
+        assert.deepEqual((await call()).data.ruleWorkflows, before);
     });
-    await cases.run('automatic rules persist selected handlers and reject unavailable enabled bindings', async () => {
+    await cases.run('automatic rules can only use their own enabled request workflow', async () => {
         const endpoint = 'DeletionQueue/admin/rules';
         const initial = (await request(endpoint, { auth })).data;
-        assert(initial.handlers.some(h => h.id === handler.id && h.enabled));
-        const rule = { id: 'handler-contract', name: 'Synthetic handler binding', enabled: true, handlerId: handler.id, match: 'all', conditions: [{ field: 'year', operator: 'less', value: 2000 }] };
+        const rule = { id: 'workflow-contract', name: 'Synthetic request rule', enabled: true, handlerId: 'ignored', match: 'all', conditions: [{ field: 'year', operator: 'less', value: 2000 }] };
         const configuration = { ...initial.configuration, enabled: false, filters: [], rules: [rule] };
         const save = (configuration, expected = 200) => request(endpoint, { auth, method: 'PUT', expected, body: { configuration, confirmAutomation: false } });
+        const refused = await save(configuration, 409);
+        assert.equal(refused.data.code, 'RuleWorkflowUnavailable');
+        const workflows = (await call()).data.ruleWorkflows;
+        await saveRules(workflows.revision, { automatic: [{ ruleId: rule.id, enabled: true, priority: 0, graph }] });
         const saved = (await save(configuration)).data;
-        assert.equal(saved.rules[0].handlerId, handler.id);
-        const refused = await save({ ...saved, rules: [{ ...rule, handlerId: 'missing-handler' }] }, 409);
-        assert.equal(refused.data.code, 'WorkflowHandlerUnavailable');
+        await save({ ...saved, rules: [{ ...rule, id: 'different-rule' }] }, 409);
         assert.deepEqual((await request(endpoint, { auth })).data.configuration, saved);
         await save({ ...initial.configuration, revision: saved.revision });
+        assert(!(await call()).data.ruleWorkflows.automatic.some(workflow => workflow.ruleId === rule.id));
     });
     await cases.run('submission review requires native administrator, same origin and an explicit decision', async () => {
         const path = 'DeletionQueue/admin/rule-reviews', id = randomUUID();

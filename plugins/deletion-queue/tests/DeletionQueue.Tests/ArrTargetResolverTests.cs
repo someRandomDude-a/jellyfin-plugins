@@ -310,8 +310,15 @@ public sealed class ArrTargetResolverTests : IDisposable
         [new("signal", "out", "remove", "in")]);
     private void BindHandler(Guid id, WorkflowGraph graph) => runtime.Write(Guid.NewGuid(), "fixture", "HandlerBound", state =>
     {
-        state.RequestWorkflows = new() { Handlers = [new("test", "Fixture handler", true, graph)] };
-        RequestWorkflowRules.Bind(state, QueueRules.Find(state, id), "test", null, DateTimeOffset.UtcNow);
+        var rule = new ManualRule("test", "Fixture rule", true, EntryPointKind.Default, 0, ProposalAuthority.AnyAccessibleItem, graph);
+        state.RuleWorkflows = state.RuleWorkflows! with { Manual = [rule] };
+        var proposal = QueueRules.Find(state, id);
+        var now = DateTimeOffset.UtcNow;
+        var binding = RuleWorkflows.BindingId(RequestContributionKind.Manual, rule.Id);
+        var origin = new RequestContribution("manual-" + owner.Id.ToString("N"), RequestContributionKind.Manual, owner.Id, binding, now)
+            { EntryPointId = rule.Id };
+        RequestWorkflowRules.Bind(state, proposal, binding, rule.Id, now, origin);
+        RequestContributions.Add(state, proposal, origin);
         return true;
     });
 
@@ -352,8 +359,9 @@ public sealed class ArrTargetResolverTests : IDisposable
         {
             var p = QueueRules.Find(state, id);
             p.RequiresAutomaticRuleValidation = true; p.AutomaticRuleId = "missing-rule";
-            RequestContributions.Add(state, p, new("automatic-missing-rule", RequestContributionKind.Automatic, owner.Id, "test", DateTimeOffset.UtcNow) { RuleId = "missing-rule" });
-            RequestContributions.Add(state, p, new("manual-" + owner.Id.ToString("N"), RequestContributionKind.Manual, owner.Id, "test", DateTimeOffset.UtcNow));
+            state.RuleWorkflows = state.RuleWorkflows! with { Automatic = [new("missing-rule", true, 0, RemovalGraph())] };
+            var binding = RuleWorkflows.BindingId(RequestContributionKind.Automatic, "missing-rule");
+            RequestContributions.Add(state, p, new("automatic-missing-rule", RequestContributionKind.Automatic, owner.Id, binding, DateTimeOffset.UtcNow) { RuleId = "missing-rule" });
             return true;
         });
         await new ExecutionCoordinator(runtime, gateway, TimeProvider.System).ExecuteAsync(id, default);
@@ -369,12 +377,13 @@ public sealed class ArrTargetResolverTests : IDisposable
         BindHandler(id, RemovalGraph());
         runtime.Write(Guid.NewGuid(), "fixture", "ManualRoutes", state =>
         {
-            state.RequestWorkflows!.EntryPoints = [
-                new("administrator", "test", EntryPointKind.Property, 1) { Property = "administrator", Authority = ProposalAuthority.AnyAccessibleItem },
-                new("fallback", "test", EntryPointKind.Default, 0) { Authority = ProposalAuthority.AnyAccessibleItem }
-            ];
+            var rule = state.RuleWorkflows!.Manual.Single();
+            state.RuleWorkflows = state.RuleWorkflows with { Manual = [
+                rule with { Id = "administrator", Kind = EntryPointKind.Property, Priority = 1, Property = "administrator" },
+                rule with { Id = "fallback" }
+            ] };
             RequestContributions.Add(state, QueueRules.Find(state, id), new("manual-" + owner.Id.ToString("N"),
-                RequestContributionKind.Manual, owner.Id, "test", DateTimeOffset.UtcNow) { EntryPointId = "administrator" });
+                RequestContributionKind.Manual, owner.Id, RuleWorkflows.BindingId(RequestContributionKind.Manual, "administrator"), DateTimeOffset.UtcNow) { EntryPointId = "administrator" });
             return true;
         });
         var coordinator = new ExecutionCoordinator(runtime, gateway, TimeProvider.System);
@@ -406,7 +415,7 @@ public sealed class ArrTargetResolverTests : IDisposable
         BindHandler(id, RemovalGraph());
         runtime.Write(Guid.NewGuid(), "fixture", "HandlerChanged", state =>
         {
-            state.RequestWorkflows!.Handlers = [new("test", "Edited", !disabled, RemovalGraph(false))];
+            state.RuleWorkflows!.Manual[0] = state.RuleWorkflows.Manual[0] with { Name = "Edited", Enabled = !disabled, Graph = RemovalGraph(false) };
             QueueRules.Find(state, id).Workflow!.Outcome = WorkflowOutcome.Remove;
             return true;
         });
@@ -425,8 +434,9 @@ public sealed class ArrTargetResolverTests : IDisposable
         {
             var graph = RemovalGraph(cosmetic);
             graph = graph with { Nodes = graph.Nodes.Reverse().Select(n => n with { Name = "Renamed", X = 99 }).ToArray() };
-            state.RequestWorkflows!.Handlers = [new("test", "Renamed handler", true, graph)];
-            state.RequestWorkflows.Revision++;
+            var rules = state.RuleWorkflows!;
+            state.RuleWorkflows = rules with { Revision = rules.Revision + 1,
+                Manual = [rules.Manual[0] with { Name = "Renamed rule", Graph = graph }] };
             return true;
         });
         var runner = new ExecutionCoordinator(runtime, gateway, TimeProvider.System);

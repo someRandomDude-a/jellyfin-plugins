@@ -300,7 +300,7 @@
                 const edition = get(preview, 'is4K') ? ' · 4K' : '';
                 message.textContent = `${requestOnly ? 'Request decline for' : 'Request removal of'} ${get(preview, 'title')}${scope}${edition}?`;
                 const handler = get(preview, 'handlerName');
-                if (handler) details.append(node('p', `Handler: ${handler}`, 'dq-hint'));
+                if (handler) details.append(node('p', `Rule: ${handler}`, 'dq-hint'));
                 else if (!requestOnly) explanation(details);
                 if (requestOnly) details.append(node('p', 'Automatic decline is unavailable. Request history is kept.', 'dq-warning'));
                 else if (!get(preview, 'executionAvailable')) details.append(node('p', 'Automatic removal is unavailable for this item.', 'dq-warning'));
@@ -707,7 +707,7 @@
             }
             const olderRequests = node('details');
             olderRequests.append(node('summary', 'Timing for older requests'), hoursRow, personalRows[1],
-                node('p', 'Requests with a handler use its delay and approval rules. Reducing these settings never shortens an existing removal deadline.'));
+                node('p', 'Requests use their rule’s delay and approval settings. Reducing these defaults never shortens an existing removal deadline.'));
             panel.content.append(row, personalRows[0], personalRows[2], olderRequests, button('Save preferences', async () => {
                 if (!hours.checkValidity() || !personalInputs.administratorApprovalDays.checkValidity()) olderRequests.open = true;
                 if (!hours.reportValidity()) return;
@@ -816,6 +816,7 @@
         return ({ NotYourRequest: 'Not your request', ProposalNotPermitted: 'Permission required', TargetUnavailable: 'Item unavailable',
             SeerrNotConfigured: 'Service not configured', NotificationsRequired: 'Notifications required', UpstreamUnavailable: 'Service unavailable',
             TargetEditionUnverified: 'Edition not verified', SeerrTargetNotManaged: 'Item not managed', IntegrityUnavailable: 'Storage unavailable',
+            WorkflowHandlerUnavailable: 'Review the request’s rule', WorkflowHandlerPriorityConflict: 'Review the rules’ shared request priorities',
             HistoricalTargetReviewRequired: 'Review the older request', HistoricalKeepActive: 'Earlier Keep decision still applies' })[code] || 'Verification unavailable';
     }
     function paintStage(control, p) {

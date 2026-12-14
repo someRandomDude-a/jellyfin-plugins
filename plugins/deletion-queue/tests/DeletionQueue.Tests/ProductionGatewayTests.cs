@@ -213,14 +213,12 @@ public sealed class ProductionGatewayTests : IDisposable
     public async Task AutomaticRequestsAttributeVerifiedRequesterWithoutGrantingConsentOrLosingAuthorizerRechecks(bool shared) {
         sharedSeerrEnabled = true;
         if (shared) runtime.Write(Guid.NewGuid(), "fixture", "UseSharedSeerr", state => { state.Seerr = new(); return true; });
-        administrator=true;attributeToRequester=true;var ready=new HubAvailability();ready.Set(true);
-        ruleStore.Write(state => { state.Configuration = new(1, true, owner.Id, Guid.NewGuid(), 24,
-            [new("owned-rule", "Owned rule", true, "all", [new("year", "less", JsonSerializer.SerializeToElement(2000))])]); return true; });
-        var service=new AutomaticRequests(runtime,targets,identity,ready,clock,null,ruleStore,new(rulesProvider));
-        await service.SubmitAsync(Contract.Serialize(new AutomaticRemovalSubmission(Guid.NewGuid(),owner.Id,movie.Id,"owned-rule") { ConfigurationRevision = 1 }),default);
+        attributeToRequester = true;
+        var service = ConfigureHandlerRule();
+        await service.SubmitAsync(ReviewSubmission(), default);
         var p=Assert.Single(runtime.Read().Proposals);Assert.Equal(requester.Id,p.OwnerId);Assert.Equal(requester.Id,p.RequesterId);Assert.Equal(owner.Id,p.AutomaticAuthorizerId);
         Assert.Empty(p.Consents);Assert.Null(p.AdministratorApproval);
-        using var replay = JsonDocument.Parse(await service.SubmitAsync(Contract.Serialize(new AutomaticRemovalSubmission(Guid.NewGuid(),owner.Id,movie.Id,"owned-rule") { ConfigurationRevision = 1 }),default));
+        using var replay = JsonDocument.Parse(await service.SubmitAsync(ReviewSubmission(), default));
         Assert.Equal("already-submitted", replay.RootElement.GetProperty("status").GetString());
         Assert.Equal(p.Revision, Assert.Single(runtime.Read().Proposals).Revision);
         Assert.Empty(ruleStore.Read(s => s.Submitted));
@@ -252,12 +250,11 @@ public sealed class ProductionGatewayTests : IDisposable
     }
     [Fact] public async Task DisabledKnownRequesterCannotBecomeAnAdministratorOwnedAutomaticRequest()
     {
-        administrator = true; attributeToRequester = true;
+        attributeToRequester = true;
+        var service = ConfigureHandlerRule();
         requester.SetPermission(Jellyfin.Database.Implementations.Enums.PermissionKind.IsDisabled, true);
         runtime.Write(Guid.NewGuid(), "fixture", "Authority", state => { state.Policy.Accounts[owner.Id] = ProposalAuthority.AnyAccessibleItem; return true; });
-        var ready = new HubAvailability(); ready.Set(true);
-        await Assert.ThrowsAsync<QueueException>(() => new AutomaticRequests(runtime, targets, identity, ready, clock).SubmitAsync(
-            Contract.Serialize(new AutomaticRemovalSubmission(Guid.NewGuid(), owner.Id, movie.Id, "rule")), default));
+        await Assert.ThrowsAsync<QueueException>(() => service.SubmitAsync(ReviewSubmission(), default));
         Assert.Empty(runtime.Read().Proposals); Assert.Equal(0, deletes);
     }
 
@@ -311,41 +308,43 @@ public sealed class ProductionGatewayTests : IDisposable
         Assert.Equal(0, deletes); Assert.Equal(0, declines);
     }
 
-    private AutomaticRequests ConfigureHandlerRule(string handler = "chosen", bool review = false)
+    private static string RuleBinding(string id = "rule") => DeletionQueue.Core.Workflows.RuleWorkflows.BindingId(DeletionQueue.Core.Workflows.RequestContributionKind.Automatic, id);
+    private static DeletionQueue.Core.Workflows.WorkflowGraph WaitingGraph() => DeletionQueue.Core.Workflows.WorkflowPresets.EmptyHandler();
+    private AutomaticRequests ConfigureHandlerRule(bool review = false, bool missing = false)
     {
         administrator = true;
         var ready = new HubAvailability(); ready.Set(true);
         runtime.Write(Guid.NewGuid(), "fixture", "RequestWorkflowsChanged", state => {
-            state.RequestWorkflows = new() { Handlers = [new("default", "Default", true, DeletionQueue.Core.Workflows.WorkflowPresets.EmptyHandler()),
-                new("chosen", "Chosen handler", true, DeletionQueue.Core.Workflows.WorkflowPresets.EmptyHandler())] }; return true;
+            state.RuleWorkflows = state.RuleWorkflows! with { Automatic = missing ? [] : [new("rule", true, 0, WaitingGraph())] };
+            return true;
         });
         ruleStore.Write(state => { state.Configuration = new(4, true, owner.Id, Guid.NewGuid(), 24,
-            [new("rule", "Rule", true, "all", [new("year", "less", JsonSerializer.SerializeToElement(2000))]) { HandlerId = handler, ReviewBeforeSubmission = review }]); return true; });
+             [new("rule", "Rule", true, "all", [new("year", "less", JsonSerializer.SerializeToElement(2000))]) { HandlerId = "published", ReviewBeforeSubmission = review }]); return true; });
         return new(runtime, targets, identity, ready, clock, null, ruleStore, new(rulesProvider));
     }
 
-    [Fact] public async Task AutomaticIntakeRetainsPriorHandlerStateWhenTheSameRuleSelectsAnotherHandler()
+    [Fact] public async Task ChangingAFormerHandlerReferenceCannotRebindAnExistingRuleRequest()
     {
         var service = ConfigureHandlerRule();
         string Submission(long revision) => Contract.Serialize(new AutomaticRemovalSubmission(Guid.NewGuid(), owner.Id, movie.Id, "rule") { ConfigurationRevision = revision });
         await service.SubmitAsync(Submission(4), default);
         var proposal = Assert.Single(runtime.Read().Proposals);
-        Assert.Equal("chosen", proposal.Workflow!.HandlerId); Assert.Empty(proposal.Consents); Assert.Null(proposal.AdministratorApproval); Assert.Null(proposal.Claim);
+        Assert.Equal(RuleBinding(), proposal.Workflow!.HandlerId); Assert.Empty(proposal.Consents); Assert.Null(proposal.AdministratorApproval); Assert.Null(proposal.Claim);
         ruleStore.Write(state => { state.Configuration = state.Configuration with { Revision = 5, Rules = [state.Configuration.Rules[0] with { HandlerId = "default" }] }; return true; });
         await service.SubmitAsync(Submission(5), default);
         var changed = Assert.Single(runtime.Read().Proposals);
-        Assert.Equal("default", changed.Workflow!.HandlerId);
-        Assert.Equal("chosen", changed.RetainedHandlers["chosen"].HandlerId);
-        Assert.Single(changed.Contributions); Assert.Equal("default", changed.Contributions[0].HandlerId);
+        Assert.Equal(RuleBinding(), changed.Workflow!.HandlerId);
+        Assert.Empty(changed.RetainedHandlers);
+        Assert.Single(changed.Contributions); Assert.Equal(RuleBinding(), changed.Contributions[0].HandlerId);
         Assert.Empty(changed.Consents); Assert.Null(changed.AdministratorApproval); Assert.Null(changed.Claim); Assert.Equal(0, deletes);
     }
 
-    [Theory] [InlineData("missing", false)] [InlineData("chosen", true)]
-    public async Task AutomaticIntakeRejectsMissingOrDisabledHandlerWithoutCommittingARequest(string handler, bool disable)
+    [Theory] [InlineData(false)] [InlineData(true)]
+    public async Task AutomaticIntakeRejectsMissingOrDisabledRuleWorkflowWithoutCommittingARequest(bool disable)
     {
-        var service = ConfigureHandlerRule(handler);
+        var service = ConfigureHandlerRule(missing: !disable);
         if (disable) runtime.Write(Guid.NewGuid(), "fixture", "RequestWorkflowsChanged", state => {
-            state.RequestWorkflows!.Handlers = state.RequestWorkflows.Handlers.Select(h => h.Id == handler ? h with { Enabled = false } : h).ToArray(); return true;
+            state.RuleWorkflows!.Automatic[0] = state.RuleWorkflows.Automatic[0] with { Enabled = false }; return true;
         });
         var body = new AutomaticRemovalSubmission(Guid.NewGuid(), owner.Id, movie.Id, "rule") { ConfigurationRevision = 4 };
         Assert.Equal("WorkflowHandlerUnavailable", (await Assert.ThrowsAsync<QueueException>(() => service.SubmitAsync(Contract.Serialize(body), default))).Code);
@@ -363,12 +362,12 @@ public sealed class ProductionGatewayTests : IDisposable
     }
 
     [Theory] [InlineData("missing")] [InlineData("disabled")]
-    public void RuleSaveUsesAnActionableConflictForUnavailableHandlersAndPreservesTheSavedConfiguration(string handler)
+    public void RuleSaveUsesAnActionableConflictForUnavailableWorkflowsAndPreservesTheSavedConfiguration(string ruleId)
     {
         _ = ConfigureHandlerRule();
         runtime.Write(Guid.NewGuid(), "fixture", "RequestWorkflowsChanged", state => {
-            state.RequestWorkflows!.Handlers = [.. state.RequestWorkflows.Handlers,
-                new("disabled", "Disabled", false, DeletionQueue.Core.Workflows.WorkflowPresets.EmptyHandler())]; return true;
+            state.RuleWorkflows = state.RuleWorkflows! with { Automatic = [.. state.RuleWorkflows.Automatic,
+                new("disabled", false, 0, WaitingGraph())] }; return true;
         });
         var users = Fake<IUserManager>((m, _) => m.Name switch {
             "GetUserById" => owner,
@@ -379,8 +378,8 @@ public sealed class ProductionGatewayTests : IDisposable
             new("Jellyfin-UserId", owner.Id.ToString("D")), new("Jellyfin-IsApiKey", "false")], "fixture")) };
         var controller = new Jellyfin.Plugin.AutomaticDeletionRequests.RuleController(ruleStore, null!, users, null!, null!, runtime) { ControllerContext = new() { HttpContext = http } };
         var before = ruleStore.Read(s => s.Configuration);
-        var draft = before with { Enabled = false, Rules = [before.Rules[0] with { HandlerId = handler }] };
-        Assert.Equal("WorkflowHandlerUnavailable", Assert.Throws<QueueException>(() => controller.Save(new(draft, false))).Code);
+        var draft = before with { Enabled = false, Rules = [before.Rules[0] with { Id = ruleId }] };
+        Assert.Equal("RuleWorkflowUnavailable", Assert.Throws<QueueException>(() => controller.Save(new(draft, false))).Code);
         Assert.Equal(JsonSerializer.Serialize(before), JsonSerializer.Serialize(ruleStore.Read(s => s.Configuration)));
         Assert.Empty(runtime.Read().Proposals);
     }
@@ -397,7 +396,7 @@ public sealed class ProductionGatewayTests : IDisposable
         await service.SubmitAsync(ReviewSubmission(), default); Assert.Single(runtime.Read().AutomaticSubmissionReviews);
         await service.ReviewAsync(review.Id, owner.Id, Guid.NewGuid(), review.Revision, AutomaticSubmissionReviewRules.Snapshot(review), true, default);
         var state = runtime.Read(); var p = Assert.Single(state.Proposals);
-        Assert.Equal("chosen", p.Workflow!.HandlerId); Assert.Empty(p.Consents); Assert.Null(p.AdministratorApproval); Assert.Null(p.Claim); Assert.Equal(0, deletes);
+        Assert.Equal(RuleBinding(), p.Workflow!.HandlerId); Assert.Empty(p.Consents); Assert.Null(p.AdministratorApproval); Assert.Null(p.Claim); Assert.Equal(0, deletes);
         var decided = Assert.Single(state.AutomaticSubmissionReviews);
         Assert.Equal("submitted", decided.Status); Assert.Equal(owner.Id, decided.DecidedBy); Assert.Equal(p.Id, decided.ProposalId); Assert.Equal(1, ruleChecks);
         await service.SubmitAsync(ReviewSubmission(), default);
@@ -429,6 +428,10 @@ public sealed class ProductionGatewayTests : IDisposable
         using var refused = JsonDocument.Parse(await service.SubmitAsync(ReviewSubmission(), default));
         Assert.Equal("declined", refused.RootElement.GetProperty("status").GetString());
         ruleStore.Write(s => { s.Configuration = s.Configuration with { Rules = [.. s.Configuration.Rules, s.Configuration.Rules[0] with { Id = "another-rule" }] }; return true; });
+        runtime.Write(Guid.NewGuid(), "fixture", "AnotherWorkflow", state => {
+            state.RuleWorkflows = state.RuleWorkflows! with { Automatic = [.. state.RuleWorkflows.Automatic, new("another-rule", true, 0, WaitingGraph())] };
+            return true;
+        });
         using var anotherRule = JsonDocument.Parse(await service.SubmitAsync(Contract.Serialize(new AutomaticRemovalSubmission(Guid.NewGuid(), owner.Id, movie.Id, "another-rule") { ConfigurationRevision = 4 }), default));
         Assert.Equal("declined", anotherRule.RootElement.GetProperty("status").GetString());
         Assert.Empty(runtime.Read().Proposals); Assert.Equal(0, deletes);
@@ -483,10 +486,9 @@ public sealed class ProductionGatewayTests : IDisposable
     [InlineData(1, 2)] [InlineData(2, 2)] [InlineData(3, 2)]
     public async Task AutomaticPermissionRevocationBlocksEveryExecutionBoundary(int revokeAt, int revokeKind)
     {
-        administrator = true; attributeToRequester = true;
-        var ready = new HubAvailability(); ready.Set(true);
-        await new AutomaticRequests(runtime, targets, identity, ready, clock).SubmitAsync(
-            Contract.Serialize(new AutomaticRemovalSubmission(Guid.NewGuid(), owner.Id, movie.Id, "rule")), default);
+        attributeToRequester = true;
+        var service = ConfigureHandlerRule();
+        await service.SubmitAsync(ReviewSubmission(), default);
         var id = Assert.Single(runtime.Read().Proposals).Id;
         runtime.Write(Guid.NewGuid(), "fixture", "Evaluate", state => { QueueRules.Evaluate(state, QueueRules.Find(state, id), QueueRulesTests.Good with { AutomaticRuleVerified = true }, clock.Now); return true; });
         Due();
@@ -505,14 +507,13 @@ public sealed class ProductionGatewayTests : IDisposable
     }
     [Fact] public async Task AutomaticIntakeRechecksAuthorizerQueuePermissionAfterMetadataReads()
     {
-        administrator = true; attributeToRequester = true;
+        attributeToRequester = true;
+        var service = ConfigureHandlerRule();
         seerrUserReadAction = () => runtime.Write(Guid.NewGuid(), "fixture", "RevokeAuthorizer", state => {
             var policy = new HubPolicyPatch().Apply(state.Policy); policy.Accounts[owner.Id] = ProposalAuthority.Denied;
             QueueRules.UpdatePolicy(state, policy, state.Policy.Revision); return true;
         });
-        var ready = new HubAvailability(); ready.Set(true);
-        await Assert.ThrowsAsync<QueueException>(() => new AutomaticRequests(runtime, targets, identity, ready, clock).SubmitAsync(
-            Contract.Serialize(new AutomaticRemovalSubmission(Guid.NewGuid(), owner.Id, movie.Id, "rule")), default));
+        await Assert.ThrowsAsync<QueueException>(() => service.SubmitAsync(ReviewSubmission(), default));
         Assert.Empty(runtime.Read().Proposals); Assert.Equal(0, deletes);
     }
 
@@ -609,7 +610,7 @@ public sealed class ProductionGatewayTests : IDisposable
         {
             state.Seerr = new();
             state.Policy.DefaultAuthority = ProposalAuthority.AnyAccessibleItem;
-            state.RequestWorkflows = DeletionQueue.Core.Workflows.WorkflowPresets.FromPolicy(new() { DefaultAuthority = ProposalAuthority.OwnRequests });
+            state.RuleWorkflows!.Manual[0] = state.RuleWorkflows.Manual[0] with { Authority = ProposalAuthority.OwnRequests };
             return true;
         });
         var controller = new Jellyfin.Plugin.DeletionQueue.Api.QueueController(runtime, identity, targets, null!, null!, clock, null!)

@@ -52,7 +52,8 @@ internal sealed record UserProgress(string Label, string Help, DateTimeOffset? S
                 : p.Status == ProposalStatus.Ready ? "The handler is ready. The scheduled task will check again before attempting removal."
                 : p.Reason == "WorkflowPending" ? "The configured handler is waiting for its conditions."
                 : Reason(p.Reason);
-            var handler = state.RequestWorkflows?.Handlers.SingleOrDefault(h => h.Id == workflow.HandlerId);
+            var handler = Workflows.RequestWorkflowRules.Resolve(state, workflow.HandlerId,
+                Workflows.RequestContributions.Selection(state, p).Origin);
             return new(workflowLabel, workflowHelp, null, [
                 new("requested", "Requested", "complete", p.CreatedAt),
                 new("workflow", handler is null ? "Handler unavailable" : "Handler: " + handler.Name, "current", workflow.EvaluatedAt),

@@ -44,6 +44,110 @@ public sealed class RequestContributionTests
     }
 
     [Fact]
+    public void PublishedSharedWorkflowBecomesIndependentRuleWorkflows()
+    {
+        var (state, proposal) = Fixture();
+        state.Schema = 3;
+        state.RequestWorkflows!.EntryPoints =
+        [
+            new("default", "manual", EntryPointKind.Default, 0) { Authority = ProposalAuthority.AnyAccessibleItem },
+            new("denied", "automatic", EntryPointKind.Users, 1) { Users = [QueueRulesTests.Viewer.Id] }
+        ];
+        state.RequestWorkflows.Handlers[1] = state.RequestWorkflows.Handlers[1] with { Enabled = false };
+        RequestContributions.Add(state, proposal, Manual(proposal));
+        RequestContributions.Add(state, proposal, Automatic(proposal, "inactive", "manual"));
+        proposal.Workflow!.Runtime.DelayStarts["published-delay"] = Now;
+        proposal.Consents[proposal.OwnerId] = new(Answer.No, "published-answer", Now);
+        var binding = proposal.Workflow;
+
+        QueueMigrations.UpgradeToV4(state, [("inactive", "manual"), ("missing", "removed-before-upgrade")]);
+
+        Assert.Equal(4, state.Schema);
+        Assert.Same(binding, proposal.Workflow);
+        Assert.Equal(Now, binding.Runtime.DelayStarts["published-delay"]);
+        Assert.Equal("published-answer", proposal.Consents[proposal.OwnerId].Snapshot);
+        Assert.Equal("manual", RequestContributions.Selection(state, proposal).Origin!.HandlerId);
+        Assert.Throws<QueueException>(() => RequestWorkflowRules.ManualEntry(state, QueueRulesTests.Viewer));
+        Assert.False(state.RuleWorkflows!.Automatic.Single(rule => rule.RuleId == "missing").Enabled);
+        var auto = proposal.Contributions.Single(origin => origin.RuleId == "inactive");
+        Assert.NotEqual(binding.HandlerId, auto.HandlerId);
+
+        state.RuleWorkflows.Automatic[0] = state.RuleWorkflows.Automatic[0] with { Graph = Graph(WorkflowNodeKind.Cancel) };
+        var manual = RequestContributions.Selection(state, proposal).Origin!;
+        Assert.Equal(WorkflowNodeKind.Wait, RequestWorkflowRules.Resolve(state, manual.HandlerId, manual)!.Graph.Nodes[^1].Kind);
+        Assert.Equal(WorkflowNodeKind.Cancel, RequestWorkflowRules.Resolve(state, auto.HandlerId, auto)!.Graph.Nodes[^1].Kind);
+    }
+
+    [Fact]
+    public void SharedPublishedGraphsFitTheAuthenticatedJournalAndRetainReviewAndClaimHistoryAfterRestart()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "dq-shared-graph-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var (seed, request) = Fixture();
+            var graph = Graph() with
+            {
+                Nodes = [.. Graph().Nodes, .. Enumerable.Range(0, 120).Select(index =>
+                    new WorkflowNode($"value-{index}", WorkflowNodeKind.Literal) { FactType = WorkflowValueKind.Text, Text = new string('v', 800) })]
+            };
+            seed.RequestWorkflows!.Handlers[0] = seed.RequestWorkflows.Handlers[0] with { Graph = graph };
+            seed.RequestWorkflows.EntryPoints = Enumerable.Range(0, 100).Select(index =>
+                new ManualEntryPoint($"route-{index}", "manual", EntryPointKind.Default, index) { Authority = ProposalAuthority.AnyAccessibleItem }).ToArray();
+            var inventory = Enumerable.Range(0, 50).Select(index => ($"rule-{index}", "manual")).ToArray();
+            var review = new AutomaticSubmissionReview { RuleId = "rule-0", RuleRevision = 8, HandlerId = "manual",
+                ActorId = request.OwnerId, OwnerId = request.OwnerId, Target = request.Target, CreatedAt = Now };
+            var snapshot = AutomaticSubmissionReviewRules.Snapshot(review);
+            request.Consents[request.OwnerId] = new(Answer.Yes, "published-consent", Now);
+            request.AdministratorApproval = new(QueueRulesTests.Viewer.Id, "published-approval", Now);
+            request.Status = ProposalStatus.Uncertain;
+            request.Claim = new(Guid.NewGuid(), Now, request.Target.Fingerprint, request.Revision);
+            using (var store = new AuthenticatedStore(directory))
+            {
+                store.Write(Guid.NewGuid(), "fixture", "PublishedV2", state => { state.Schema = 2; return true; });
+                store.Write(Guid.NewGuid(), "fixture", "PublishedV3", state =>
+                {
+                    state.RequestWorkflows = seed.RequestWorkflows;
+                    state.Proposals.Add(request);
+                    state.AutomaticSubmissionReviews.Add(review);
+                    QueueMigrations.UpgradeToV3(state);
+                    return true;
+                });
+                Assert.Throws<IOException>(() => store.Write<bool>(Guid.NewGuid(), "fixture", "InterruptedMigration", state =>
+                {
+                    QueueMigrations.UpgradeToV4(state, inventory);
+                    throw new IOException("Synthetic pre-commit interruption");
+                }));
+            }
+            using (var retry = new AuthenticatedStore(directory))
+            {
+                Assert.Equal(3, retry.Read().Schema);
+                Assert.Equal(snapshot, AutomaticSubmissionReviewRules.Snapshot(retry.Read().AutomaticSubmissionReviews.Single()));
+                retry.Write(Guid.NewGuid(), "fixture", "RuleOwnershipV4", state => { QueueMigrations.UpgradeToV4(state, inventory); return true; });
+            }
+            using var reopened = new AuthenticatedStore(directory);
+            var migrated = reopened.Read();
+            Assert.Equal(4, migrated.Schema);
+            var workflows = Assert.IsType<RuleWorkflows>(migrated.RuleWorkflows);
+            Assert.Equal(100, workflows.Manual.Length);
+            Assert.Equal(50, workflows.Automatic.Length);
+            Assert.All(workflows.Manual, rule => Assert.Null(rule.Graph));
+            Assert.All(workflows.Automatic, rule => Assert.Null(rule.Graph));
+            var migratedReview = Assert.Single(migrated.AutomaticSubmissionReviews);
+            Assert.Equal(review.Id, migratedReview.Id);
+            Assert.Equal("pending", migratedReview.Status);
+            Assert.Equal(WorkflowGraphRules.ExecutionFingerprint(graph), migratedReview.WorkflowExecutionFingerprint);
+            Assert.Equal("SnapshotChanged", Assert.Throws<QueueException>(() =>
+                AutomaticSubmissionReviewRules.Require(migrated, review.Id, review.Revision, snapshot)).Code);
+            var retained = Assert.Single(migrated.Proposals);
+            Assert.Equal(request.Claim, retained.Claim);
+            Assert.Equal(request.AdministratorApproval, retained.AdministratorApproval);
+            Assert.Equal(request.Consents[request.OwnerId], retained.Consents[request.OwnerId]);
+            Assert.Single(reopened.History(), entry => entry.Kind == "RuleOwnershipV4");
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    }
+
+    [Fact]
     public void HigherPriorityAutomaticHandlerCanGovernButConflictingTiesCannot()
     {
         var (s, p) = Fixture();
@@ -96,10 +200,26 @@ public sealed class RequestContributionTests
     {
         var (state, p) = Fixture();
         RequestContributions.Add(state, p, Automatic(p));
+        p.Workflow!.Runtime.DelayStarts["delay"] = Now;
+        p.Workflow.Runtime.PulseLatches.Add("pulse");
+        p.Workflow.PresentationNodes = ["overlay"];
+        p.Workflow.ArtworkValues = new() { ["overlay"] = new() { ["status"] = "Pending" } };
+        var presentation = new RulePresentationIntent("rule", p.Target.JellyfinItemId, p.OwnerId, Guid.NewGuid(),
+            7, 0, [new(WorkflowActionKind.AddToCollection, "leaving-soon")]);
+        state.Presentation.RulePresentation = new()
+        {
+            [$"rule:{p.Target.JellyfinItemId:N}"] = presentation,
+            [$"other:{p.Target.JellyfinItemId:N}"] = presentation with { RuleId = "other" }
+        };
         var missed = new Dictionary<string, (bool, int)> { ["rule"] = (false, 30) };
         RequestContributions.ObserveRules(state, p, p.Revision, 7, missed, Now);
         Assert.Equal("AutomaticRuleVerificationRequired", p.Reason);
         Assert.Equal(Now, Assert.Single(p.Contributions).NoMatchSince);
+        Assert.Empty(p.Workflow.Runtime.DelayStarts);
+        Assert.Empty(p.Workflow.Runtime.PulseLatches);
+        Assert.Null(p.Workflow.PresentationNodes);
+        Assert.Null(p.Workflow.ArtworkValues);
+        Assert.Equal("other", Assert.Single(state.Presentation.RulePresentation).Value.RuleId);
         state = System.Text.Json.JsonSerializer.Deserialize<QueueState>(System.Text.Json.JsonSerializer.Serialize(state))!;
         p = Assert.Single(state.Proposals);
         RequestWorkflowRules.Validate(p);
@@ -127,6 +247,7 @@ public sealed class RequestContributionTests
         var (state, p) = Fixture();
         RequestContributions.Add(state, p, Manual(p));
         RequestContributions.Add(state, p, Automatic(p));
+        p.Workflow!.Runtime.DelayStarts["manual-delay"] = Now;
         void Observe(bool match, int days, long version = 1) =>
             RequestContributions.ObserveRules(state, p, p.Revision, version,
                 new Dictionary<string, (bool, int)> { ["rule"] = (match, 2) }, Now.AddDays(days));
@@ -140,6 +261,7 @@ public sealed class RequestContributionTests
         Assert.False(p.Contributions.Single(c => c.RuleId == "rule").Active);
         Assert.False(p.Terminal);
         Assert.Equal(RequestContributionKind.Manual, RequestContributions.Selection(state, p).Origin!.Kind);
+        Assert.Equal(Now, p.Workflow.Runtime.DelayStarts["manual-delay"]);
         Assert.False(RequestContributions.CanReplaceReceipt(p, "rule"));
     }
 

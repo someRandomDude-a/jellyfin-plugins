@@ -12,7 +12,7 @@
 #deletionQueueAdmin .dq-summary-card span{font-size:.88em;}
 #deletionQueueAdmin .dq-summary-card:hover{border-color:var(--jf-palette-primary-main,currentColor);}
 #deletionQueueAdmin .dq-overview-actions{margin-block:.6rem;}
-#deletionQueueAdmin .ar-wiring-overview h3{margin-block:.8rem .35rem;}
+#deletionQueueAdmin .ar-wiring-overview h2{margin-block:.8rem .35rem;}
 #deletionQueueAdmin [data-workspace-nav]{margin-block:.55rem 1rem;}
 #deletionQueueAdmin :is([data-workspace-tab],.ar-rule legend,[data-handler-title],[data-entry-id] legend){scroll-margin-block:4rem 1rem;}
 #deletionQueueAdmin .dq-section-heading,#deletionQueueAdmin .dq-setup-notice{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;justify-content:space-between;}
@@ -199,19 +199,13 @@
 #deletionQueueAdmin .ar-rule{min-width:0;border:1px solid var(--dq-line);border-radius:.7rem;padding:1rem;margin-block:1rem;}
 #deletionQueueAdmin .ar-rule legend{font-weight:700;padding-inline:.5rem;}
 #deletionQueueAdmin .ar-circuit{position:relative;border:1px solid var(--dq-line);border-radius:.6rem;overflow:hidden;margin-block:1rem;}
-#deletionQueueAdmin .ar-wiring{border:1px solid var(--dq-line);border-radius:.75rem;overflow:hidden;margin-block:.5rem 1rem;}
-#deletionQueueAdmin .ar-wiring-content{min-width:34rem;}
-#deletionQueueAdmin :is(.ar-wiring-columns,.ar-wiring-stage){display:grid;grid-template-columns:minmax(0,28fr) 8fr minmax(0,28fr) 8fr minmax(0,28fr);}
-#deletionQueueAdmin .ar-wiring-columns{position:sticky;top:0;z-index:1;background:var(--jf-palette-background-paper,var(--theme-background-color,Canvas));border-block-end:1px solid var(--dq-line);}
-#deletionQueueAdmin .ar-wiring-columns h4{margin:.65rem .25rem;}
-#deletionQueueAdmin .ar-wiring-columns h4:nth-child(2){grid-column:3;}
-#deletionQueueAdmin .ar-wiring-columns h4:nth-child(3){grid-column:5;}
-#deletionQueueAdmin .ar-wiring-viewport{max-height:clamp(10rem,30dvh,19rem);overflow:auto;padding-inline:.6rem;scrollbar-gutter:stable;}
-#deletionQueueAdmin .ar-wiring-stage{grid-template-rows:repeat(var(--ar-wiring-rows),minmax(6.5rem,auto));row-gap:.65rem;position:relative;}
+#deletionQueueAdmin .ar-wiring{container-type:inline-size;margin-block:.5rem 1rem;}
+#deletionQueueAdmin .ar-wiring-stage{display:grid;grid-template-columns:minmax(0,45fr) 10fr minmax(0,45fr);row-gap:.65rem;position:relative;}
+#deletionQueueAdmin .ar-wiring-stage h3{grid-row:1;margin:.25rem 0 .1rem;}
 #deletionQueueAdmin .ar-wiring-stage svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;}
 #deletionQueueAdmin .ar-wiring-stage path{fill:none;stroke:var(--jf-palette-primary-main,currentColor);stroke-width:2;opacity:.8;}
 #deletionQueueAdmin .ar-wiring-stage path[data-selected=true]{stroke-width:3.5;opacity:1;}
-#deletionQueueAdmin .ar-wiring-card{position:relative;align-self:center;display:grid;gap:.2rem;justify-items:start;text-align:start;min-width:0;padding:.45rem .55rem;color:inherit;font:inherit;background:var(--jf-palette-background-paper,Canvas);border:1px solid var(--dq-line);border-radius:.5rem;cursor:pointer;overflow-wrap:anywhere;}
+#deletionQueueAdmin .ar-wiring-card{position:relative;grid-row:var(--ar-wiring-row);display:grid;align-content:center;gap:.2rem;justify-items:start;text-align:start;min-width:0;min-block-size:3rem;padding:.45rem .55rem;color:inherit;font:inherit;background:var(--jf-palette-background-paper,Canvas);border:1px solid var(--dq-line);border-radius:.5rem;cursor:pointer;overflow-wrap:anywhere;}
 #deletionQueueAdmin .ar-wiring-card:hover{border-color:var(--jf-palette-primary-main,currentColor);}
 #deletionQueueAdmin .ar-wiring-card[aria-pressed=true]{border-color:var(--jf-palette-primary-main,currentColor);box-shadow:inset 0 0 0 1px var(--jf-palette-primary-main,currentColor);background:var(--dq-surface);}
 #deletionQueueAdmin .ar-rule legend .dq-preview-badge{margin-inline-start:.6rem;}
@@ -220,8 +214,18 @@
 #deletionQueueAdmin .ar-wiring-card :is(.ar-wiring-detail,.ar-wiring-state){font-size:.8em;}
 #deletionQueueAdmin .ar-wiring-stage [data-kind=filter]{grid-column:1;}
 #deletionQueueAdmin .ar-wiring-stage :is([data-kind=rule],[data-kind=entry]){grid-column:3;}
-#deletionQueueAdmin .ar-wiring-stage [data-kind=handler]{grid-column:5;}
-#deletionQueueAdmin .ar-wiring-empty{grid-row:1;align-self:center;overflow-wrap:anywhere;}
+#deletionQueueAdmin .ar-wiring-empty{grid-row:2;margin:0;align-self:center;overflow-wrap:anywhere;}
+#deletionQueueAdmin .ar-wiring-destinations{font-size:.8em;}
+#deletionQueueAdmin .ar-wiring > details{margin-block-start:.75rem;}
+@container (width > 32rem){
+    #deletionQueueAdmin .ar-wiring-destinations{position:absolute;inline-size:1px;block-size:1px;clip-path:inset(50%);overflow:hidden;}
+}
+@container (max-width:32rem){
+    #deletionQueueAdmin .ar-wiring-stage{grid-template-columns:minmax(0,1fr);}
+    #deletionQueueAdmin .ar-wiring-stage :is([data-kind=filter],[data-kind=rule],[data-kind=entry]){grid-area:auto;}
+    #deletionQueueAdmin .ar-wiring-stage svg{display:none;}
+    #deletionQueueAdmin .ar-wiring-stage h3[data-kind=rule]{margin-block-start:.5rem;}
+}
 #deletionQueueAdmin .ar-circuit-tools,#deletionQueueAdmin .ar-test{display:flex;flex-wrap:wrap;gap:.5rem;padding:.7rem;align-items:center;}
 #deletionQueueAdmin .ar-circuit button{color:inherit;background:var(--ar-canvas-surface);font:inherit;border:1px solid var(--dq-line);border-radius:.3rem;padding:.4rem .65rem;cursor:pointer;}
 #deletionQueueAdmin .ar-circuit-layout{display:grid;grid-template-columns:minmax(0,1fr);}

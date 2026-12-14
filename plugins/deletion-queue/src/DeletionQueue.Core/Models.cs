@@ -139,6 +139,8 @@ public sealed class QueueState
     public SeerrSettings Seerr { get; set; } = new();
     public ArrSettings Arr { get; set; } = new();
     public Workflows.WorkflowConfiguration? RequestWorkflows { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Workflows.RuleWorkflows? RuleWorkflows { get; set; }
     public List<AutomaticSubmissionReview> AutomaticSubmissionReviews { get; set; } = [];
     public Dictionary<Guid, Preferences> Preferences { get; set; } = [];
     public List<Proposal> Proposals { get; set; } = [];

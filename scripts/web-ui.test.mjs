@@ -32,7 +32,7 @@ async function consolidatedRules(t, respond) {
         if(call.method==='PUT'){configuration=structuredClone({...call.body.configuration,revision:configuration.revision+1});return configuration;}
         if(call.path.endsWith('/import')) return JSON.parse(call.body.document);
         if(call.path.endsWith('/media/testable'))return {items:[],previewOnly:true};
-        return {configuration:structuredClone(configuration),libraries:[{id:scope,name:'Synthetic movies'}],collections:[{id:'22222222-2222-2222-2222-222222222222',name:'Synthetic collection'}],handlers:[{id:'default',name:'Default',enabled:true},{id:'chosen',name:'Chosen handler',enabled:true}],queueAvailable:true,status:'Integrated rules'};
+        return {configuration:structuredClone(configuration),libraries:[{id:scope,name:'Synthetic movies'}],collections:[{id:'22222222-2222-2222-2222-222222222222',name:'Synthetic collection'}],ruleWorkflows:configuration.rules.map(rule=>({ruleId:rule.id,enabled:true})),queueAvailable:true,status:'Integrated rules'};
     }};
     for(const path of [
         'plugins/deletion-queue/src/Jellyfin.Plugin.DeletionQueue/Web/rules.js',
@@ -49,7 +49,7 @@ automaticTest('default wiring follows saved library routes, opens the correct ed
     w.eval(await source('plugins/deletion-queue/src/Jellyfin.Plugin.DeletionQueue/Web/workspace.js'));
     const overview=d.querySelector('.ar-wiring-overview'),library=overview.querySelector('button[data-kind=filter]'),rule=overview.querySelector('button[data-kind=rule]');
     assert(!overview.closest('details'));assert.match(library.textContent,/Synthetic movies/);
-    assert.match(rule.textContent,/Default/);
+    assert.match(rule.textContent,/Removal request/);
     assert(calls.every(c=>c.method==='GET'));
     library.click();assert.match(d.querySelector('.ar-rule legend').textContent,/Library.*Library input/);
     d.querySelector('[aria-label="Disconnect Saved rule"]').click();
@@ -264,17 +264,17 @@ automaticTest('library and collection test selection stays read-only and retains
     const call=f.calls.filter(c=>c.path.endsWith('/media/testable')).at(-1);assert.equal(call.body.collectionId,'22222222-2222-2222-2222-222222222222');assert.deepEqual(call.body.filter,before.filters[0]);
     assert.deepEqual(JSON.parse(f.d.querySelector('#arRules').value),before);assert(!f.calls.some(c=>c.method==='PUT'||c.path.endsWith('/run')));
 });
-automaticTest('rule handler changes are draft-only, block Run now until saved and survive disabled native import',async t=>{
+automaticTest('a rule opens its own workflow and imported rules stay disabled',async t=>{
     const f=await consolidatedRules(t);await f.edit();
-    const label=[...f.d.querySelectorAll('label')].find(e=>e.textContent==='Request handler'),handler=f.d.getElementById(label.htmlFor);
-    handler.value='chosen';handler.dispatchEvent(new f.w.Event('change'));
-    assert.equal(JSON.parse(f.d.querySelector('#arRules').value).rules[0].handlerId,'chosen');
-    f.button('Run now').click();await turn();assert(!f.calls.some(c=>c.path.endsWith('/run')));assert.match(f.d.querySelector('[data-run-status]').textContent,/Save draft changes/);
-    f.d.querySelector('#arForm').dispatchEvent(new f.w.Event('submit',{cancelable:true}));await turn();await turn();
-    assert.equal(f.calls.find(c=>c.method==='PUT').body.configuration.rules[0].handlerId,'chosen');
+    let editor;
+    f.d.querySelector('#deletionQueueAdmin').addEventListener('dq-edit-automatic-workflow', event=>{editor=event.detail;});
+    f.button('Edit request workflow').click(); await turn();
+    assert.equal(editor.id, JSON.parse(f.d.querySelector('#arRules').value).rules[0].id);
+    assert(editor.host.isConnected);
+    assert(!f.calls.some(c=>c.method==='PUT'||c.path.endsWith('/run')));
     f.d.querySelector('[data-workspace-panel=rules]').hidden=false;
     const draft=JSON.parse(f.d.querySelector('#arRules').value);f.d.querySelector('#arRules').value=JSON.stringify(draft);f.button('Replace draft').click();await turn();
-    const imported=JSON.parse(f.d.querySelector('#arRules').value).rules[0];assert.equal(imported.handlerId,'chosen');assert.equal(imported.enabled,false);
+    const imported=JSON.parse(f.d.querySelector('#arRules').value).rules[0];assert.equal(imported.enabled,false);
     assert(!f.calls.some(c=>c.path.endsWith('/run')));
 });
 automaticTest('submission-review mode is saved with the rule and Run now refuses an unsaved change',async t=>{
@@ -312,7 +312,7 @@ automaticTest('pending submission review sends one confirmed revision/snapshot d
     assert.equal(decisions[0].path,'DeletionQueue/admin/rule-reviews/'+review.id);
     assert.deepEqual(Object.keys(decisions[0].body).sort(),['commandId','revision','snapshot','submit']);
     assert.equal(decisions[0].body.revision,3);assert.equal(decisions[0].body.snapshot,review.snapshot);assert.equal(decisions[0].body.submit,true);
-    finish({proposalId:'33333333-3333-3333-3333-333333333333'});await turn();assert.match(f.d.body.textContent,/Request created.*safeguards still apply/);
+    finish({proposalId:'33333333-3333-3333-3333-333333333333'});await turn();assert.match(f.d.body.textContent,/Request created.*Removal still requires/);
     assert(!f.calls.some(c=>/execute|arr\//.test(c.path)));
 });
 automaticTest('retained submission-review controls cannot decide across a native session switch',async t=>{
