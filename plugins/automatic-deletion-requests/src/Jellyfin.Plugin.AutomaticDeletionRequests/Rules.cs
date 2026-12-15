@@ -123,6 +123,8 @@ public static class RuleEngine
         } catch (Exception e) when (e is InvalidOperationException or FormatException or OverflowException) { return null; }
     }
     public static IEnumerable<Condition> GetConditions(Rule rule) => rule.Circuit is null ? rule.Conditions : CircuitRules.Conditions(rule.Circuit);
+    internal static IEnumerable<Condition> ConnectedConditions(Rule rule, bool presentation = false) =>
+        rule.Circuit is { } circuit ? CircuitRules.ConnectedConditions(circuit, presentation) : rule.Conditions;
     public static bool? TestCondition(Condition c, IReadOnlyDictionary<string, JsonElement> evidence, DateTimeOffset now) {
         try {
             if (c.UsersField is { } usersField)

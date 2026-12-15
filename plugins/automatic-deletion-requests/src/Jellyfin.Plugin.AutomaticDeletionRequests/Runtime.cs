@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using DeletionQueue.Core.Workflows;
+using Jellyfin.Plugin.DeletionQueue;
 
 namespace Jellyfin.Plugin.AutomaticDeletionRequests;
 
@@ -61,11 +62,15 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
 {
     private sealed record EvidencePlan(string[] Fields, string[] UserFields, bool NeedsSeerr)
     {
+        public bool DependsOn(MetadataChange change) =>
+            Fields.Any(field => JellyfinMetadata.ChangedBy(field, change)) ||
+            UserFields.Length > 0 && (change & (MetadataChange.Playback | MetadataChange.EpisodeStructure)) != 0;
+
         public static EvidencePlan From(IEnumerable<Condition> conditions, RuleCircuit? circuit = null)
         {
             var selected = conditions.ToArray();
-            var fields = MetadataEvidence.Fields(selected).Concat(circuit?.Nodes
-                .SelectMany(node => node.ArtworkFields ?? []).OfType<string>() ?? []).Distinct(StringComparer.Ordinal).ToArray();
+            var fields = MetadataEvidence.Fields(selected).Concat(circuit is null ? [] : CircuitRules.ArtworkMetadata(circuit))
+                .Distinct(StringComparer.Ordinal).ToArray();
             return new(fields, selected.Select(c => c.UsersField).OfType<string>().Distinct().ToArray(),
                 fields.Any(f => f.StartsWith("seerr.", StringComparison.Ordinal)));
         }
@@ -129,6 +134,17 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
     private static LibraryFilter[] Routes(Configuration config, Rule rule) => config.Filters is null
         ? [new("legacy","Library",rule.LibraryId ?? config.LibraryId,new("scope","All items",false,"all",[new("title","contains",JsonSerializer.SerializeToElement(""))]),[rule.Id])]
         : config.Filters.Where(f=>f.Outputs.Contains(rule.Id)).ToArray();
+
+    internal static bool DependsOnMetadata(Configuration configuration, Rule rule, MetadataChange change, bool presentation = false)
+    {
+        if (!configuration.Enabled || !rule.Enabled) return false;
+        var conditions = ConnectedConditions(rule, configuration.Filters is null ? [] : Routes(configuration, rule), presentation);
+        var plan = EvidencePlan.From(conditions, presentation ? rule.Circuit : null);
+        return plan.DependsOn(change);
+    }
+
+    private static IEnumerable<Condition> ConnectedConditions(Rule rule, LibraryFilter[] routes, bool presentation) =>
+        RuleEngine.ConnectedConditions(rule, presentation).Concat(routes.SelectMany(filter => RuleEngine.ConnectedConditions(filter.Predicate)));
     public async Task<object> TestAsync(Rule rule, Guid itemId, Guid libraryId, CancellationToken ct, LibraryFilter[]? filters=null,Guid? authorizer=null) {
         RuleEngine.Validate(new(0,false,Guid.Empty,Guid.Empty,24,[rule]) { Filters=filters?.Select(f=>f with{Outputs=f.Outputs.Where(id=>id==rule.Id).ToArray()}).ToArray() });
         if(itemId==Guid.Empty || libraryId==Guid.Empty)throw new InvalidOperationException("Select media and a library");
@@ -219,17 +235,22 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
     }
 
     internal async Task<global::DeletionQueue.Core.RulePresentationAction[]?> RecheckPresentationAsync(
-        global::DeletionQueue.Core.RulePresentationIntent intent, global::DeletionQueue.Core.MediaPresentationSettings settings, CancellationToken ct)
+        global::DeletionQueue.Core.RulePresentationIntent intent, global::DeletionQueue.Core.MediaPresentationSettings settings,
+        CancellationToken ct, MetadataChange change = MetadataChange.None)
     {
         var (evaluation, actions) = await EvaluateItemAsync(new(intent.ActorId, intent.ItemId, intent.RuleId)
         {
             ConfigurationRevision = intent.RuleRevision
-        }, settings, ct);
+        }, settings, ct, change);
         return evaluation == false ? [] : actions;
     }
 
+    internal async Task<bool?> RecheckMatchAsync(AutomaticRuleCheck request, MetadataChange change, CancellationToken ct) =>
+        (await EvaluateItemAsync(request, null, ct, change)).Evaluation;
+
     private async Task<(bool? Evaluation, global::DeletionQueue.Core.RulePresentationAction[]? Actions)> EvaluateItemAsync(
-        AutomaticRuleCheck request, global::DeletionQueue.Core.MediaPresentationSettings? settings, CancellationToken ct)
+        AutomaticRuleCheck request, global::DeletionQueue.Core.MediaPresentationSettings? settings, CancellationToken ct,
+        MetadataChange change = MetadataChange.None)
     {
         AutomationOwnership.RequireSingleOwner();
         if (!await gate.WaitAsync(0, ct)) throw new InvalidOperationException("Rule evaluation is already running; no duplicate work was queued");
@@ -245,13 +266,20 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
             var kinds = RuleTargets.Kinds(rule.TargetScope);
             var memberships=routes.Select(f=>f.LibraryId).Distinct().ToDictionary(id=>id,id=>library.GetItemList(new InternalItemsQuery { ParentId=id,Recursive=true,ItemIds=[request.ItemId],IncludeItemTypes=kinds,Limit=2 }).FirstOrDefault(i=>i.Id==request.ItemId));
             var item = memberships.Values.FirstOrDefault(i => i is not null);
-            if (item is null)
-                return (
+             if (item is null)
+             {
+                 if (change != MetadataChange.None) return (null, null);
+                 return (
                     store.Read(s => s.Configuration.Enabled && s.Configuration.Revision == snapshot.Revision) &&
                     NativeAccess.Administrator(users, snapshot.ActorId) && (request.ConfigurationRevision is null || settings is not null)
-                        ? false : null, null);
-            var plan = EvidencePlan.From(RuleEngine.GetConditions(rule).Concat(routes.SelectMany(f => RuleEngine.GetConditions(f.Predicate))),
-                settings is null ? null : rule.Circuit);
+                         ? false : null, null);
+             }
+             var applicableRoutes = routes.Where(route => memberships[route.LibraryId] is not null).ToArray();
+             var plan = EvidencePlan.From(ConnectedConditions(rule, applicableRoutes, settings is not null),
+                 settings is null ? null : rule.Circuit);
+             if (change != MetadataChange.None && !EvidencePlan.From(
+                 ConnectedConditions(rule, snapshot.Filters is null ? [] : applicableRoutes, settings is not null),
+                 settings is null ? null : rule.Circuit).DependsOn(change)) return (null, null);
             var evidence = await FactsAsync(item,plan,ct);
             if (plan.NeedsSeerr) {
                 try {
@@ -263,9 +291,9 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
             var now = DateTimeOffset.UtcNow;
             AddScopedPlayback(item, plan, evidence, now, ct);
             bool? scoped = false;
-            foreach (var route in routes)
+             foreach (var route in applicableRoutes)
             {
-                var result = memberships[route.LibraryId] is not null ? RuleEngine.Evaluate(route.Predicate, evidence, now) : false;
+                 var result = RuleEngine.Evaluate(route.Predicate, evidence, now);
                 if (result == true) { scoped = true; break; }
                 if (result is null) scoped = null;
             }
@@ -325,7 +353,9 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
                  var presentationBlocks = circuit?.Nodes.Where(CircuitRules.Presentation).ToArray() ?? [];
                  var hasPresentation = presentationBlocks.Length > 0;
                  var usableBlocks = settings is null ? [] : presentationBlocks.Where(node => PresentationAvailable(node, settings)).ToArray();
-                var plan = EvidencePlan.From(RuleEngine.GetConditions(rule).Concat(routes.SelectMany(f => RuleEngine.GetConditions(f.Predicate))), circuit);
+                 var plan = EvidencePlan.From(preview
+                     ? RuleEngine.GetConditions(rule).Concat(routes.SelectMany(f => RuleEngine.GetConditions(f.Predicate)))
+                     : ConnectedConditions(rule, routes, presentation: true), circuit);
                 var scopes = routes.Select(f => f.LibraryId).Distinct().Order().ToArray();
                  var legacyReceipts = submittedReceipts.GetValueOrDefault(rule.Id);
                 var latestByItem = new Dictionary<Guid, global::DeletionQueue.Core.Proposal>();

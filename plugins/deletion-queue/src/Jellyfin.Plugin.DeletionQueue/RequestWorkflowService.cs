@@ -50,16 +50,17 @@ public sealed class RequestWorkflowService(LiveIdentity identity, TargetResolver
             facts["consent.satisfied"] = WorkflowValue.Bool(viewers.All(v => eligibleViewers.Contains(v.UserId) && proposal.Consents.TryGetValue(v.UserId, out var answer) && answer.Answer == Answer.Yes && answer.Snapshot == QueueRules.Snapshot(state, proposal.Target, v.UserId)));
         }
         var activeGraph = graph ?? Handler(state, proposal)?.Graph;
-        if (playback is not null && activeGraph is not null)
+        WorkflowNode[] activeNodes = activeGraph is null ? [] : preview ? activeGraph.Nodes.ToArray() : ConnectedNodes(activeGraph).ToArray();
+        if (playback is not null)
             foreach (var (field, value) in playback.ReadUserLists(proposal.Target.JellyfinItemId,
-                activeGraph.Nodes.Where(n => n.Kind == WorkflowNodeKind.Fact && n.FactType == WorkflowValueKind.Users).Select(n => n.Field)))
+                activeNodes.Where(n => n.Kind == WorkflowNodeKind.Fact && n.FactType == WorkflowValueKind.Users).Select(n => n.Field)))
                 facts[field] = value;
-        var eligible = activeGraph?.Nodes.Where(n => n.Kind == WorkflowNodeKind.Users).SelectMany(n => n.Users).Distinct()
-            .Where(u => identity.Account(u).Enabled && targets.Accessible(u, proposal.Target)).ToHashSet() ?? [];
+        var eligible = activeNodes.Where(n => n.Kind == WorkflowNodeKind.Users).SelectMany(n => n.Users).Distinct()
+            .Where(u => identity.Account(u).Enabled && targets.Accessible(u, proposal.Target)).ToHashSet();
         var context = new WorkflowContext(proposal.Id, proposal.Target.Fingerprint, now)
         { Preview = preview, Facts = facts, ActiveAndUnclaimed = Mutable(proposal), EligibleRecipients = eligible };
-        if (playback is null || activeGraph?.Nodes.Any(WorkflowConditions.IsMediaLastPlayed) != true) return context;
-        var candidates = eligible.Concat(activeGraph.Nodes.Where(n => n.Kind == WorkflowNodeKind.Fact && n.FactType == WorkflowValueKind.Users)
+        if (playback is null || !activeNodes.Any(WorkflowConditions.IsMediaLastPlayed)) return context;
+        var candidates = eligible.Concat(activeNodes.Where(n => n.Kind == WorkflowNodeKind.Fact && n.FactType == WorkflowValueKind.Users)
             .SelectMany(n => facts.GetValueOrDefault(n.Field ?? "")?.Users ?? []));
         return context with { MediaLastPlayed = playback.Read(proposal.Target.JellyfinItemId, candidates, now) };
     }
@@ -67,6 +68,36 @@ public sealed class RequestWorkflowService(LiveIdentity identity, TargetResolver
     public RequestHandler? Handler(QueueState state, Proposal proposal) => proposal.Workflow is { } binding &&
         RequestWorkflowRules.Resolve(state, binding.HandlerId, RequestContributions.Selection(state, proposal).Origin) is { Enabled: true } workflow
             ? workflow : null;
+
+    internal bool DependsOnMetadata(QueueState state, Proposal proposal, MetadataChange change) =>
+        Handler(state, proposal) is { } workflow && DependsOnMetadata(workflow.Graph, change);
+
+    internal static bool DependsOnMetadata(WorkflowGraph graph, MetadataChange change) =>
+        ConnectedNodes(graph).Any(node =>
+            (change & MetadataChange.Playback) != 0 &&
+                (WorkflowConditions.IsMediaLastPlayed(node) || node.Kind == WorkflowNodeKind.Fact &&
+                    node.Field is "activity.playbackClear" or "activity.inactive" or "request.requiredUsers" or "consent.satisfied" or
+                        "media.anyEpisodeSeenBy" or "media.allEpisodesSeenBy") ||
+            (change & MetadataChange.UserRating) != 0 && node.Kind == WorkflowNodeKind.Fact &&
+                node.Field is "media.favoritedBy" or "media.watchlistedBy" ||
+            (change & MetadataChange.EpisodeStructure) != 0 &&
+                (WorkflowConditions.IsMediaLastPlayed(node) || node.Kind == WorkflowNodeKind.Fact &&
+                    node.Field is "media.anyEpisodeSeenBy" or "media.allEpisodesSeenBy"));
+
+    private static IEnumerable<WorkflowNode> ConnectedNodes(WorkflowGraph graph)
+    {
+        var inputs = graph.Wires.ToLookup(wire => wire.To, wire => wire.From, StringComparer.Ordinal);
+        var nodes = graph.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Stack<string>(graph.Nodes.Where(node => node.Kind is WorkflowNodeKind.Consent or WorkflowNodeKind.Notification or
+            WorkflowNodeKind.Remove or WorkflowNodeKind.Cancel or WorkflowNodeKind.Wait or WorkflowNodeKind.Action).Select(node => node.Id));
+        while (pending.TryPop(out var id))
+        {
+            if (!seen.Add(id) || !nodes.TryGetValue(id, out var node)) continue;
+            yield return node;
+            foreach (var input in inputs[id]) pending.Push(input);
+        }
+    }
 
     public void Evaluate(QueueState state, Proposal proposal)
     {

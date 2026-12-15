@@ -7,6 +7,12 @@ using System.Threading.Channels;
 
 namespace Jellyfin.Plugin.DeletionQueue;
 
+[Flags]
+internal enum MetadataChange
+{
+    None = 0, Playback = 1, UserRating = 2, ResumePosition = 4, ItemDetails = 8, EpisodeDetails = 16, EpisodeStructure = 32
+}
+
 public sealed class QueueRuntime : IDisposable, IStateStore
 {
     // Provider opt-in is separate and defaults off, including migrated connections.
@@ -25,8 +31,65 @@ public sealed class QueueRuntime : IDisposable, IStateStore
     public void MarkCollectorStopped(){Interlocked.Exchange(ref collectorStarted,0);MarkCollectorFailed();}
     public void AcknowledgeCollectorGap(long generation)=>Interlocked.Exchange(ref collectorAcknowledged,generation);
     private readonly Channel<bool> reevaluations=Channel.CreateBounded<bool>(new BoundedChannelOptions(1){FullMode=BoundedChannelFullMode.DropWrite,SingleReader=true});
+    private readonly object reevaluationLock = new();
+    private const int MetadataCapacity = 512;
+    private const int MetadataBatchSize = 32;
+    private readonly Dictionary<Guid, MetadataChange> metadataChanges = [];
+    private readonly Queue<Guid> metadataOrder = [];
+    private bool fullReevaluation;
     internal ChannelReader<bool> Reevaluations=>reevaluations.Reader;
-    public void RequestReevaluation()=>reevaluations.Writer.TryWrite(true);
+    public void RequestReevaluation()
+    {
+        lock (reevaluationLock)
+        {
+            fullReevaluation = true;
+            metadataChanges.Clear();
+            metadataOrder.Clear();
+            reevaluations.Writer.TryWrite(true);
+        }
+    }
+    internal void RequestMetadataReevaluation(IEnumerable<KeyValuePair<Guid, MetadataChange>> changes)
+    {
+        lock (reevaluationLock)
+        {
+            if (fullReevaluation) return;
+            // Leave excess targets to the existing deadline fallback, without
+            // converting a burst of metadata events into a full work pass.
+            foreach (var (target, change) in changes)
+            {
+                if (target == Guid.Empty || change == MetadataChange.None) continue;
+                if (metadataChanges.TryGetValue(target, out var previous)) metadataChanges[target] = previous | change;
+                else if (metadataChanges.Count < MetadataCapacity)
+                {
+                    metadataChanges.Add(target, change);
+                    metadataOrder.Enqueue(target);
+                }
+            }
+            if (metadataChanges.Count > 0) reevaluations.Writer.TryWrite(true);
+        }
+    }
+    internal Dictionary<Guid, MetadataChange>? TakeReevaluation()
+    {
+        lock (reevaluationLock)
+        {
+            reevaluations.Reader.TryRead(out _);
+            if (!fullReevaluation && metadataChanges.Count > 0)
+            {
+                var targets = new Dictionary<Guid, MetadataChange>(MetadataBatchSize);
+                while (targets.Count < MetadataBatchSize && metadataOrder.TryDequeue(out var target))
+                {
+                    metadataChanges.Remove(target, out var change);
+                    targets.Add(target, change);
+                }
+                if (metadataChanges.Count > 0) reevaluations.Writer.TryWrite(true);
+                return targets;
+            }
+            fullReevaluation = false;
+            metadataChanges.Clear();
+            metadataOrder.Clear();
+            return null;
+        }
+    }
     public bool ReevaluationPending=>reevaluations.Reader.TryPeek(out _);
     private readonly Channel<bool> hubChanges = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
         { FullMode = BoundedChannelFullMode.DropWrite, SingleReader = true });
@@ -93,7 +156,10 @@ public sealed class QueueRuntime : IDisposable, IStateStore
 
     public QueueState Read() => Guard(nameof(Read), () => RequireStore().Read());
     public IReadOnlyList<JournalEntry> History() => Guard(nameof(History), () => RequireStore().History());
-    public T Write<T>(Guid command, string actor, string kind, Func<QueueState, T> update) {
+    public T Write<T>(Guid command, string actor, string kind, Func<QueueState, T> update) =>
+        Write(command, actor, kind, update, null);
+
+    internal T Write<T>(Guid command, string actor, string kind, Func<QueueState, T> update, KeyValuePair<Guid, MetadataChange>[]? changes) {
         var reevaluate = false;
         var wakeHub = false;
         var committed=Guard(nameof(Write), () => RequireStore().Write(command, actor, kind, state =>
@@ -112,10 +178,8 @@ public sealed class QueueRuntime : IDisposable, IStateStore
                      "ProposalCreatedOrJoined" or "NotificationAction" or "WorkflowNotificationAction" or
                      "RequestWorkflowsChanged" or "OwnerUndo" or "AdministratorRequestDenied" or
                        "ArrConnectionChanged" or "MediaPresentationConfigured" or "RulePresentationQueued" ||
-                  (kind is "ActivityCaptured" or "PlaybackStoppedCaptured" or "WorkflowInboxObserved") &&
-                      state.Proposals.Any(p => !revisions.TryGetValue(p.Id, out var revision) || p.Revision != revision) ||
-                  (kind is "ActivityCaptured" or "PlaybackStoppedCaptured") &&
-                      state.Presentation.RulePresentation is { Count: > 0 };
+                    kind == "WorkflowInboxObserved" &&
+                        state.Proposals.Any(p => !revisions.TryGetValue(p.Id, out var revision) || p.Revision != revision);
             state.Hub.NotificationMode = NotificationMode.Auto;
             // Notices and proposal changes commit together, including policy/coverage/deadline changes.
             // Progress/stop events still invalidate consent and block execution,
@@ -138,6 +202,7 @@ public sealed class QueueRuntime : IDisposable, IStateStore
             return result;
         }));
         if (reevaluate) RequestReevaluation();
+        else if (changes is not null) RequestMetadataReevaluation(changes);
         if (wakeHub) hubChanges.Writer.TryWrite(true);
         return committed;
     }

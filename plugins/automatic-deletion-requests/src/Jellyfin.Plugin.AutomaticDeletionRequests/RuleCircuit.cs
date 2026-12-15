@@ -202,6 +202,29 @@ public static class CircuitRules
         Require(Conditions(circuit).Any());
     }
     public static IEnumerable<Condition> Conditions(RuleCircuit circuit) => circuit.Nodes.SelectMany(n => n.Kind == "condition" ? new[] { Effective(circuit,n) } : n.Kind == "custom" ? Conditions(n.Circuit!) : Array.Empty<Condition>());
+
+    private static IEnumerable<CircuitNode> ConnectedNodes(RuleCircuit circuit, bool presentation)
+    {
+        var nodes = circuit.Nodes.ToDictionary(node => node.Id);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Stack<string>(circuit.Nodes
+            .Where(node => node.Kind == "delete" || presentation && Presentation(node)).Select(node => node.Id));
+        while (pending.TryPop(out var id))
+        {
+            if (!seen.Add(id) || !nodes.TryGetValue(id, out var node)) continue;
+            yield return node;
+            foreach (var source in node.Inputs) pending.Push(source);
+        }
+    }
+
+    internal static IEnumerable<Condition> ConnectedConditions(RuleCircuit circuit, bool presentation) =>
+        ConnectedNodes(circuit, presentation).SelectMany(node => node.Kind == "condition" ? [Effective(circuit, node)] :
+            node.Circuit is { } nested ? ConnectedConditions(nested, false) : []);
+
+    internal static IEnumerable<string> ArtworkMetadata(RuleCircuit circuit) => circuit.Nodes
+        .Where(node => node.Kind == "artwork" && node.Inputs[0].Length > 0)
+        .SelectMany(node => node.ArtworkFields?.Where((_, index) => node.Inputs[index + 1].Length > 0) ?? [])
+        .OfType<string>();
     public static bool Evaluate(RuleCircuit circuit, Func<Condition, bool> compare)
     {
         var map = circuit.Nodes.ToDictionary(n => n.Id); var cache = new Dictionary<string, bool>();

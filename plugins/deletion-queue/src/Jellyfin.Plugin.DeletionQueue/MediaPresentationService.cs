@@ -6,6 +6,7 @@ using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Collections;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
+using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Model.Entities;
@@ -244,12 +245,12 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
         return true;
     }
 
-    internal void RefreshRulePresentation(RulePresentationIntent observed, RulePresentationAction[] actions)
+    internal bool RefreshRulePresentation(RulePresentationIntent observed, RulePresentationAction[] actions)
     {
         var key = $"{observed.RuleId}:{observed.ItemId:N}";
         var updated = observed with { Actions = actions };
-        if (actions.Length != 0 && SameRuleIntent(runtime.Read(), updated)) return;
-        runtime.Write(Guid.NewGuid(), "media-presentation", "RulePresentationRechecked", state =>
+        if (actions.Length != 0 && SameRuleIntent(runtime.Read(), updated)) return false;
+        return runtime.Write(Guid.NewGuid(), "media-presentation", "RulePresentationRechecked", state =>
         {
             if (!SameRuleIntent(state, observed) || state.Policy.Suspended ||
                 state.Presentation.Settings.Revision != observed.PresetRevision ||
@@ -323,7 +324,14 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
         !(proposal.Claim is null && proposal.Contributions.Any(origin => origin.Active && origin.NoMatchSince is not null) &&
           RequestContributions.Selection(state, proposal).Origin is null);
 
-    public async Task SyncAsync(CancellationToken ct, bool syncCollections = true, bool syncArtwork = true, int maximumChanges = 20, Action? authorize = null)
+    public Task SyncAsync(CancellationToken ct, bool syncCollections = true, bool syncArtwork = true, int maximumChanges = 20, Action? authorize = null) =>
+        SyncCoreAsync(ct, syncCollections, syncArtwork, maximumChanges, authorize, null);
+
+    internal Task SyncScopedAsync(CancellationToken ct, IReadOnlySet<Guid> targets) =>
+        SyncCoreAsync(ct, true, true, 20, null, targets);
+
+    private async Task SyncCoreAsync(CancellationToken ct, bool syncCollections, bool syncArtwork, int maximumChanges,
+        Action? authorize, IReadOnlySet<Guid>? targets)
     {
         if (maximumChanges is < 1 or > 1000) throw new QueueException("InvalidPresentationBudget");
         await gate.WaitAsync(ct);
@@ -341,14 +349,19 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
                 Status = "ready";
                 return;
             }
-            var ruleIntents = ActiveRuleIntents(state).GroupBy(intent => intent.ItemId).ToDictionary(group => group.Key, group => group.ToArray());
-            var requests = state.Proposals.Where(p => VisibleInPresentation(state, p))
+            var ruleIntents = ActiveRuleIntents(state).Where(intent => targets is null || targets.Contains(intent.ItemId))
+                .GroupBy(intent => intent.ItemId).ToDictionary(group => group.Key, group => group.ToArray());
+            var visible = state.Proposals.Where(p => VisibleInPresentation(state, p)).ToArray();
+            var allRequestItems = visible.Select(p => p.Target.JellyfinItemId).ToHashSet();
+            var seriesRequests = targets is null ? null : visible.Where(p => p.Target.Kind == MediaKind.Series)
+                .Select(p => p.Target.JellyfinItemId).ToHashSet();
+            var requests = visible.Where(p => targets is null || targets.Contains(p.Target.JellyfinItemId))
                 .GroupBy(p => p.Target.JellyfinItemId).ToDictionary(g => g.Key, g => g.ToArray());
             var presentation = requests.Values.SelectMany(group => group).ToDictionary(p => p.Id, p => {
                 var handler = ActiveHandler(state, p);
                 return (Handler: handler, Actions: PresentationActions(state, p, handler));
             });
-            try { if (syncCollections) await SyncCollectionAsync(state, requests, presentation.ToDictionary(pair => pair.Key, pair => pair.Value.Actions), ruleIntents, ct); }
+            try { if (syncCollections) await SyncCollectionAsync(state, requests, presentation.ToDictionary(pair => pair.Key, pair => pair.Value.Actions), ruleIntents, ct, targets); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception) { Status = "Collection unavailable; artwork restoration remains active"; if (!syncArtwork) throw; }
             if (!syncArtwork) { if (Status == "syncing") Status = "ready"; return; }
@@ -427,13 +440,26 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
                 if (proposals.Any(p => p.Target.Kind == MediaKind.Series)) {
                     var children = library.GetItemList(new InternalItemsQuery { ParentId = id, Recursive = true, IncludeItemTypes = [BaseItemKind.Season, BaseItemKind.Episode], Limit = 1001 });
                     if (children.Count > 1000) { Status = "Series artwork scope exceeds 1000 items; no descendant artwork changed"; continue; }
-                    foreach (var child in children) if (!requests.ContainsKey(child.Id)) wanted.TryAdd(child.Id, plan);
+                    foreach (var child in children) if (!allRequestItems.Contains(child.Id)) wanted.TryAdd(child.Id, plan);
                 }
             }
             var changed = 0;
             foreach (var (key, receipt) in runtime.Read().Presentation.Artwork) {
                 ct.ThrowIfCancellationRequested();
                 if (wanted.ContainsKey(receipt.ItemId) || receipt.Status is "restored" or "conflict" or "missing") continue;
+                if (targets is not null)
+                {
+                    if (!targets.Contains(receipt.ItemId)) continue;
+                    // A complete pass reconciles inherited series artwork when a
+                    // child no longer has an independent presentation plan.
+                    var series = library.GetItemById(receipt.ItemId) switch
+                    {
+                        Episode episode => episode.SeriesId,
+                        Season season => season.SeriesId,
+                        _ => Guid.Empty
+                    };
+                    if (seriesRequests!.Contains(series)) continue;
+                }
                 if (changed >= maximumChanges) { Status = "More artwork restoration pending"; break; }
                 renderedArtwork.Remove(key);
                 await RestoreSafelyAsync(key, receipt, ct); changed++;
@@ -466,13 +492,13 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
         settings.CollectionPresets?.FirstOrDefault(p => p.Id == preset)?.CollectionId;
 
     private async Task SyncCollectionAsync(QueueState state, Dictionary<Guid, Proposal[]> requests, Dictionary<Guid, WorkflowNode[]> actionsByRequest,
-        Dictionary<Guid, RulePresentationIntent[]> ruleIntents, CancellationToken ct)
+        Dictionary<Guid, RulePresentationIntent[]> ruleIntents, CancellationToken ct, IReadOnlySet<Guid>? targets)
     {
         var settings = state.Presentation.Settings;
         Guid? selected = null;
         if (settings.CollectionEnabled && !state.Policy.Suspended) {
             selected = settings.CollectionId ?? runtime.Read().Presentation.CreatedCollectionId;
-            if (selected is null) {
+            if (selected is null && targets is null) {
                 var token = runtime.Read().Presentation.CreationToken;
                 if (token == Guid.Empty) { token = Guid.NewGuid(); Change("CollectionCreationPrepared", s => s.CreationToken = token); }
                 var candidates = library.GetItemList(new InternalItemsQuery { IncludeItemTypes = [BaseItemKind.BoxSet], Recursive = true, Limit = 1001 });
@@ -482,7 +508,7 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
                 var created = found.SingleOrDefault() ?? await collections.CreateCollectionAsync(new CollectionCreationOptions { Name = settings.CollectionName, ProviderIds = new() { ["DeletionQueue"] = token.ToString("N") }, ItemIdList = [] });
                 selected = created.Id; Change("CollectionCreated", s => s.CreatedCollectionId = created.Id);
             }
-            if (library.GetItemById(selected.Value) is not BoxSet) { Status = "Default collection unavailable"; selected = null; }
+            if (selected is { } id && library.GetItemById(id) is not BoxSet) { Status = "Default collection unavailable"; selected = null; }
         }
         var wanted = new HashSet<(Guid Collection, Guid Item)>();
         if (selected is { } defaultId)
@@ -505,10 +531,12 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
             }
         wanted.ExceptWith(removals);
         var changes = 0;
+        var maximumChanges = targets is null ? 1000 : 20;
         foreach (var (collection, owned) in state.Presentation.AddedMembers) foreach (var id in owned.ToArray()) {
             ct.ThrowIfCancellationRequested();
+            if (targets is not null && !targets.Contains(id)) continue;
             if (wanted.Contains((collection, id))) continue;
-            if (changes++ >= 1000) { Status = "More collection changes pending"; return; }
+            if (changes++ >= maximumChanges) { Status = "More collection changes pending"; return; }
             if (library.GetItemById(collection) is BoxSet) await collections.RemoveFromCollectionAsync(collection, [id]);
             Change("CollectionMembershipRestored", s => s.AddedMembers[collection].Remove(id));
         }
@@ -517,7 +545,7 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
             if (library.GetItemById(collection) is not BoxSet box) { Status = "A workflow collection is unavailable"; continue; }
             if (library.GetItemById(id) is null) continue;
             if (box.ContainsLinkedChildByItemId(id)) continue;
-            if (changes++ >= 1000) { Status = "More collection changes pending"; return; }
+            if (changes++ >= maximumChanges) { Status = "More collection changes pending"; return; }
             // Durable intent precedes the native write; recovery only owns these additions.
             var pending = ruleIntents.GetValueOrDefault(id) ?? [];
             ChangeCollectionMembership(state, selected, collection, id, pending);
