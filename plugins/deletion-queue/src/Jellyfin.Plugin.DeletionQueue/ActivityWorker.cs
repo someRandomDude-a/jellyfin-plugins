@@ -54,23 +54,27 @@ public sealed class ActivityWorker(QueueRuntime runtime, TargetResolver resolver
             {
                 // Bounded batch prevents playback traffic starving coverage checks or shutdown.
                 var processed = 0;
-                for (; processed < 64 && !stoppingToken.IsCancellationRequested && events.Reader.TryRead(out var captured); processed++)
-                {
-                    try{
-                        var key = resolver.ActivityKey(captured.Item);
-                        if (key is null)
-                        {
-                            runtime.MarkCollectorFailed();
-                            // Presentation-only rules can match media with no removal-provider ID.
-                             if (captured.Changes is { } changes) runtime.RequestMetadataReevaluation(changes);
-                            continue;
+                 for (; processed < 64 && !stoppingToken.IsCancellationRequested && events.Reader.TryRead(out var captured); processed++)
+                 {
+                     var signal = false;
+                     try{
+                         string? key;
+                         try { key = resolver.ActivityKey(captured.Item); }
+                         catch (QueueException error) when (error.Code == "ActivityTargetUnverified") { key = null; }
+                         if (key is null)
+                         {
+                             runtime.MarkCollectorFailed();
+                             // Presentation-only rules can match media with no removal-provider ID.
+                             signal = true;
+                             continue;
                         }
                          var kind = captured.Notify ? "ActivityCaptured" : captured.Stopped ? "PlaybackStoppedCaptured" : "PlaybackProgressCaptured";
                          runtime.Write(Guid.NewGuid(), "jellyfin-activity", kind, state =>
                         {
                             foreach (var user in captured.Users) QueueRules.RecordActivity(state, user, key, captured.Session, captured.Stopped, captured.At);
                             return true;
-                          }, captured.Changes);
+                         });
+                         signal = true;
                      }
                      catch
                      {
@@ -79,7 +83,11 @@ public sealed class ActivityWorker(QueueRuntime runtime, TargetResolver resolver
                          if (!runtime.Available) throw;
                          if (wasHealthy) logger.LogWarning("Activity processing was incomplete; fresh playback verification is required.");
                      }
-                    finally{fence.Captured();}
+                     finally
+                     {
+                         fence.Captured();
+                         if (signal && captured.Changes is { } changes) runtime.RequestMetadataReevaluation(changes);
+                     }
                 }
                 stoppingToken.ThrowIfCancellationRequested();
                 if (Stopwatch.GetTimestamp() >= nextTick)

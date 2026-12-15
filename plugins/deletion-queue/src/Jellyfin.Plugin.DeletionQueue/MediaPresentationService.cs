@@ -437,7 +437,7 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
                 var plan = new ArtworkPlan(style.Portrait, style.Landscape, date, proposals.All(p => p.Target.Is4K),
                     handlerNames.Length == 1 ? handlerNames[0] : "Multiple rules", status, id, proposals) { RuleIntents = rulePlans };
                 wanted[id] = plan;
-                if (proposals.Any(p => p.Target.Kind == MediaKind.Series)) {
+                if (targets is null && proposals.Any(p => p.Target.Kind == MediaKind.Series)) {
                     var children = library.GetItemList(new InternalItemsQuery { ParentId = id, Recursive = true, IncludeItemTypes = [BaseItemKind.Season, BaseItemKind.Episode], Limit = 1001 });
                     if (children.Count > 1000) { Status = "Series artwork scope exceeds 1000 items; no descendant artwork changed"; continue; }
                     foreach (var child in children) if (!allRequestItems.Contains(child.Id)) wanted.TryAdd(child.Id, plan);

@@ -125,10 +125,11 @@ public sealed class RemovalMaintenanceService(QueueRuntime runtime, SeerrExecuti
                                   }
                         }
                     }
-                     var evaluateWorkflow = changes is null || workflows?.DependsOnMetadata(snapshot, proposal, change) == true;
-                     if (!evaluateWorkflow && !legacyRuleChanged &&
-                         !(RequestContributions.Selection(snapshot, proposal).Origin?.RuleId is { } selected &&
-                             checkedRules.Contains(selected))) continue;
+                     if (changes is not null &&
+                         (proposal.Workflow is not null
+                             ? workflows?.DependsOnMetadata(snapshot, proposal, change) != true
+                             : !legacyRuleChanged && !(proposal.AutomaticRuleId is { } selected && checkedRules.Contains(selected))))
+                         continue;
                      // Eligibility always uses a new native playback/session scan, target resolution,
                     // live rule check, current consent and administrator/policy evidence.
                     using var verificationBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -155,7 +156,7 @@ public sealed class RemovalMaintenanceService(QueueRuntime runtime, SeerrExecuti
                              throw new QueueException("RevisionChanged");
                         var before = (current.Status, current.Reason, current.NotBefore, current.EligibleSince, current.DelayFloorHours);
                          QueueRules.Evaluate(state, current, preflight.Evidence, clock.GetUtcNow());
-                          if (evaluateWorkflow) workflows?.Evaluate(state, current);
+                          workflows?.Evaluate(state, current);
                         if (before != (current.Status, current.Reason, current.NotBefore, current.EligibleSince, current.DelayFloorHours)) current.Revision++;
                         return true;
                      });

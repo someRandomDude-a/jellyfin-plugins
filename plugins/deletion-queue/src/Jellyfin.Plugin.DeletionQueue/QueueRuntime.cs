@@ -156,10 +156,7 @@ public sealed class QueueRuntime : IDisposable, IStateStore
 
     public QueueState Read() => Guard(nameof(Read), () => RequireStore().Read());
     public IReadOnlyList<JournalEntry> History() => Guard(nameof(History), () => RequireStore().History());
-    public T Write<T>(Guid command, string actor, string kind, Func<QueueState, T> update) =>
-        Write(command, actor, kind, update, null);
-
-    internal T Write<T>(Guid command, string actor, string kind, Func<QueueState, T> update, KeyValuePair<Guid, MetadataChange>[]? changes) {
+    public T Write<T>(Guid command, string actor, string kind, Func<QueueState, T> update) {
         var reevaluate = false;
         var wakeHub = false;
         var committed=Guard(nameof(Write), () => RequireStore().Write(command, actor, kind, state =>
@@ -202,7 +199,6 @@ public sealed class QueueRuntime : IDisposable, IStateStore
             return result;
         }));
         if (reevaluate) RequestReevaluation();
-        else if (changes is not null) RequestMetadataReevaluation(changes);
         if (wakeHub) hubChanges.Writer.TryWrite(true);
         return committed;
     }
