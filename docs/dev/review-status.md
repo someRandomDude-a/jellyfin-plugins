@@ -7,6 +7,44 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 
 ## Current suite
 
+### v1.2.2 candidate: bounded metadata reevaluation
+
+- Existing requests and rule-owned presentation use native playback, resume,
+  user-rating, item metadata and episode changes to wake connected inputs on
+  the affected media. Episode events stay within that episode, its season
+  and its series. Jellyfin item updates identify the item and update reason,
+  but do not provide a changed-property list. Time, off-host metadata and
+  changes without a matching native signal still use the existing fallback.
+- The worker merges repeated changes for up to 512 distinct targets, drains
+  up to 32 in order per pass, and uses a ten-second pass budget and a 250 ms
+  pause between event batches. Work beyond those limits is covered by the
+  existing one-minute fallback for unresolved requests and presentation. The
+  daily task still owns discovery and removal. Metadata events cannot
+  dispatch removal or clear a durable claim.
+- No stored version changed.
+
+### Published v1.2.1: rule authoring and JSON exchange (2026-12-14 UTC)
+
+- [v1.2.1](https://github.com/someRandomDude-a/jellyfin-plugins/releases/tag/v1.2.1)
+  is tagged at `06ae90e5bef3d4d1d8c3c6ca2459d44a69b33523`. The merged tree
+  matched the [tested PR head](https://github.com/someRandomDude-a/jellyfin-plugins/actions/runs/49279764361).
+  The first dispatch stopped at source verification because an existing tag
+  did not match. The [successful protected run](https://github.com/someRandomDude-a/jellyfin-plugins/actions/runs/49283518291)
+  validated the release set, published it and updated all three catalogs.
+  All 63 downloaded assets matched GitHub SHA-256 digests. The 15 ZIPs matched
+  their SHA-256 companions, and all three public catalogs matched the download
+  URLs, MD5 checksums and target ABI. GitHub reports the release as mutable.
+- The Automatic Rules guides, import feedback and exports use rule-owned
+  workflow terminology. JSON exchanges group import, export and format help.
+  New automatic-rule exports omit the legacy handler ID; legacy import remains
+  disabled and draft-only. No persisted format changed.
+- All 138 focused JavaScript checks passed. The standalone Linux x64
+  installation on Jellyfin 12.4 passed native authorization, disabled exchange,
+  and confirmation/revision checks. Installed Chromium opened the grouped
+  automatic-rule exchange and rendered the revised guide with highlighted JSON.
+  Manual Light/Dark and narrow-width
+  acceptance is tracked in the [UI checklist](ui-checklist.md#deletion-requests-authoring-review).
+
 ### Published v1.2.0: rule-owned workflows and playback (2026-12-14 UTC)
 
 - [v1.2.0](https://github.com/someRandomDude-a/jellyfin-plugins/releases/tag/v1.2.0)

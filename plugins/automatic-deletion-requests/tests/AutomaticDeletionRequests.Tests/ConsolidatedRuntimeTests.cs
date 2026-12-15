@@ -2,12 +2,14 @@ using System.Reflection;
 using System.Text.Json;
 using AccountHub.Api;
 using DeletionQueue.Core;
+using DeletionQueue.Core.Workflows;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.AutomaticDeletionRequests;
 using Jellyfin.Plugin.DeletionQueue;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
+using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Dto;
@@ -67,6 +69,7 @@ public sealed class ConsolidatedRuntimeTests
         public Func<Task<string>> ReadMetadata = () => throw new InvalidOperationException("Synthetic metadata failure");
         public string SubmissionResponse = "{}";
         public int Submissions;
+        public int NativeUserDataReads;
         public bool LoseResponseAfterCommit;
         public SessionInfo[] Playing = [];
         private readonly QueueState history = new();
@@ -108,9 +111,12 @@ public sealed class ConsolidatedRuntimeTests
                 [new("year", "less", JsonSerializer.SerializeToElement(2000)), new("seerr.ownRequest", "not-equals", JsonSerializer.SerializeToElement(false))]);
             Store.Write(s => { s.Configuration = new(1, true, Actor.Id, Scope, 24, [rule]); return true; });
             var sessions = Fake<ISessionManager>((m, _) => m.Name == "get_Sessions" ? Playing : throw new NotSupportedException(m.Name));
-            var data = Fake<IUserDataManager>((m, _) => m.Name == "GetUserData"
-                ? new UserItemData { Key = "fixture", Played = true, LastPlayedDate = DateTime.UtcNow.AddDays(-20) }
-                : throw new NotSupportedException(m.Name));
+            var data = Fake<IUserDataManager>((m, _) =>
+            {
+                if (m.Name != "GetUserData") throw new NotSupportedException(m.Name);
+                NativeUserDataReads++;
+                return new UserItemData { Key = "fixture", Played = true, LastPlayedDate = DateTime.UtcNow.AddDays(-20) };
+            });
             Runner = new(Store, library, users, new(provider), native: new(library, users, data, livePlayback: new(sessions)),
                 submissionHistory: new(() => history));
         }
@@ -200,6 +206,123 @@ public sealed class ConsolidatedRuntimeTests
 
         fixture.Administrator = false;
         Assert.Null(await fixture.Runner.RecheckPresentationAsync(intent, settings, default));
+    }
+
+    [Fact]
+    public void MetadataDependencyFollowsConnectedRuleAndLibraryOutputs()
+    {
+        var lastPlayed = new Condition("jellyfin.lastPlayedAt", "older-days", JsonSerializer.SerializeToElement(14));
+        var added = new Condition("added", "older-days", JsonSerializer.SerializeToElement(90));
+        var circuit = new RuleCircuit(3,
+        [
+            new("metadata", "metadata", 0, 0, []) { Source = "jellyfin" },
+            new("age", "condition", 0, 0, ["metadata"]) { Condition = added },
+            new("last-played", "condition", 0, 0, ["metadata"]) { Condition = lastPlayed },
+            new("result", "delete", 0, 0, ["age"]),
+            new("collection", "add-collection", 0, 0, ["last-played"]) { CollectionId = Guid.NewGuid() }
+        ]);
+        var rule = new Rule("rule", "Old media", true, "all", [lastPlayed]) { Circuit = circuit };
+        var config = new Configuration(1, true, Guid.NewGuid(), Guid.NewGuid(), 24, [rule]);
+        Assert.False(RuleRunner.DependsOnMetadata(config, rule, MetadataChange.Playback));
+        Assert.True(RuleRunner.DependsOnMetadata(config, rule, MetadataChange.Playback, presentation: true));
+        Assert.False(RuleRunner.DependsOnMetadata(config, rule, MetadataChange.UserRating, presentation: true));
+
+        var predicate = new Rule("scope", "Playback filter", true, "all", [lastPlayed]);
+        var route = new LibraryFilter("library", "Library", config.LibraryId, predicate, [rule.Id]);
+        Assert.True(RuleRunner.DependsOnMetadata(config with { Filters = [route] }, rule, MetadataChange.Playback));
+        Assert.False(RuleRunner.DependsOnMetadata(config with { Filters = [route with { Outputs = [] }] }, rule, MetadataChange.Playback));
+    }
+
+    [Fact]
+    public void MetadataDependencyFollowsConnectedRequestWorkflowAndExactSeason()
+    {
+        var episode = new Episode { Id = Guid.NewGuid(), SeasonId = Guid.NewGuid(), SeriesId = Guid.NewGuid() };
+        var changes = ActivityWorker.MetadataTargets(episode, MetadataChange.Playback | MetadataChange.UserRating).ToDictionary();
+        Assert.Equal(3, changes.Count);
+        Assert.Equal(MetadataChange.Playback | MetadataChange.UserRating, changes[episode.Id]);
+        Assert.Equal(MetadataChange.Playback, changes[episode.SeasonId]);
+        Assert.Equal(MetadataChange.Playback, changes[episode.SeriesId]);
+        Assert.Equal(new KeyValuePair<Guid, MetadataChange>(episode.Id, MetadataChange.UserRating),
+            Assert.Single(ActivityWorker.MetadataTargets(episode, MetadataChange.UserRating)));
+        var graph = new WorkflowGraph(1,
+        [
+            new("last-played", WorkflowNodeKind.Condition) { Field = "media.lastPlayedByUser", InputType = WorkflowValueKind.UserDates },
+            new("wait", WorkflowNodeKind.Wait),
+            new("favorites", WorkflowNodeKind.Fact) { Field = "media.favoritedBy", FactType = WorkflowValueKind.Users },
+            new("consent", WorkflowNodeKind.Consent)
+        ], []);
+        Assert.False(RequestWorkflowService.DependsOnMetadata(graph, MetadataChange.Playback));
+        Assert.False(RequestWorkflowService.DependsOnMetadata(graph, MetadataChange.UserRating));
+        var playback = graph with { Wires = [new("last-played", "out", "wait", "in")] };
+        Assert.True(RequestWorkflowService.DependsOnMetadata(playback, MetadataChange.Playback));
+        Assert.False(RequestWorkflowService.DependsOnMetadata(playback, MetadataChange.UserRating));
+        var favorites = graph with { Wires = [new("favorites", "users", "consent", "users")] };
+        Assert.True(RequestWorkflowService.DependsOnMetadata(favorites, MetadataChange.UserRating));
+        Assert.False(RequestWorkflowService.DependsOnMetadata(favorites, MetadataChange.Playback));
+        Assert.False(RequestWorkflowService.DependsOnMetadata(playback, MetadataChange.ResumePosition));
+    }
+
+    [Fact]
+    public async Task LiveRecheckSkipsDisconnectedEvidenceAndUsesWiredArtworkMetadata()
+    {
+        using var fixture = new RuleFixture("all");
+        var history = new Condition("jellyfin.lastPlayedAt", "older-days", JsonSerializer.SerializeToElement(14));
+        var circuit = new RuleCircuit(3,
+        [
+            new("native", "metadata", 0, 0, []) { Source = "jellyfin" },
+            new("old", "condition", 0, 0, ["native"]) { Condition = history },
+            new("always", "value", 0, 0, []) { ValueType = "boolean", Value = JsonSerializer.SerializeToElement(true) },
+            new("remove", "delete", 0, 0, ["always"]),
+            new("overlay", "artwork", 0, 0, ["always", "native"])
+            {
+                PresetId = "pending",
+                ArtworkInputs = [new("played", WorkflowValueKind.Date)],
+                ArtworkFields = [history.Field]
+            }
+        ]);
+        var rule = fixture.Store.Write(state =>
+        {
+            var edited = state.Configuration.Rules[0] with { Circuit = circuit };
+            state.Configuration = state.Configuration with { Rules = [edited] };
+            return edited;
+        });
+        var configuration = fixture.Store.Read(state => state.Configuration);
+        Assert.True(RuleRunner.DependsOnMetadata(configuration, rule, MetadataChange.Playback, presentation: true));
+        Assert.False(RuleRunner.DependsOnMetadata(configuration, rule, MetadataChange.ItemDetails, presentation: true));
+        var request = new AutomaticRuleCheck(fixture.Actor.Id, fixture.Item.Id, rule.Id);
+        Assert.Null(await fixture.Runner.RecheckMatchAsync(request, MetadataChange.Playback, default));
+        Assert.True(await fixture.ValidateAsync());
+        Assert.Equal(0, fixture.NativeUserDataReads);
+        var preview = JsonSerializer.SerializeToElement(await fixture.Runner.TestAsync(rule, fixture.Item.Id, fixture.Scope, default));
+        Assert.True(preview.GetProperty("evidence").TryGetProperty(history.Field, out _));
+        Assert.True(fixture.NativeUserDataReads > 0);
+    }
+
+    [Fact]
+    public void MetadataQueueCoalescesByTargetAndDrainsBoundedBatchesInOrder()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "metadata-queue-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var queue = new QueueRuntime(Fake<IApplicationPaths>((_, _) => root), NullLogger<QueueRuntime>.Instance, TimeProvider.System);
+            var ids = Enumerable.Range(0, 600).Select(_ => Guid.NewGuid()).ToArray();
+            queue.RequestMetadataReevaluation(ids.Select(id => KeyValuePair.Create(id, MetadataChange.Playback)));
+            queue.RequestMetadataReevaluation([KeyValuePair.Create(ids[100], MetadataChange.UserRating)]);
+            var drained = new Dictionary<Guid, MetadataChange>();
+            var first = queue.TakeReevaluation()!;
+            Assert.Equal(ids.Take(32), first.Keys);
+            var newest = Guid.NewGuid();
+            queue.RequestMetadataReevaluation([KeyValuePair.Create(newest, MetadataChange.ItemDetails)]);
+            foreach (var pair in first) drained.Add(pair.Key, pair.Value);
+            while (queue.TakeReevaluation() is { } batch)
+            {
+                Assert.InRange(batch.Count, 1, 32);
+                foreach (var pair in batch) drained.Add(pair.Key, pair.Value);
+            }
+            Assert.Equal(ids.Take(512).Append(newest), drained.Keys);
+            Assert.Equal(MetadataChange.Playback | MetadataChange.UserRating, drained[ids[100]]);
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
 
     [Fact]

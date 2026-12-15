@@ -1,8 +1,30 @@
 # Published upgrade path
 
+## v1.2.2 candidate: metadata reevaluation
+
+The verified published baseline is v1.2.1. Metadata events, queue limits and
+connected-input evaluation change only runtime behavior. No migration or
+consolidation is needed; all persisted versions below remain unchanged.
+
+## v1.2.1 rule authoring
+
+The current published anchor is **v1.2.1**,
+`06ae90e5bef3d4d1d8c3c6ca2459d44a69b33523`. This patch changes documentation,
+the Deletion Requests authoring UI and the fields emitted in automatic-rule
+exports. It adds no persisted migration: Queue state stays at `4`, SQLite journal
+and authenticated checkpoint stay at `1`, rule-owned workflows stay at `1`,
+automatic submission reviews retain support for versions `1` and `2`, and the
+automatic-rule store stays at `2`. Account Hub core and Notifications delivery
+retain `202612090001_InvitationLinkLifetime` and revision `3`.
+
+Automatic-rule exchange still accepts the published native document versions.
+New exports omit the legacy handler ID; published files carrying it can still
+be imported as disabled drafts. Workflow blocks are exchanged separately in
+each rule. These draft operations are separate from upgrading installed storage.
+
 ## v1.2.0 rule-owned workflows
 
-The current published anchor is **v1.2.0**,
+The v1.2.0 published source is
 `1b526fb96a33954b6c92680f1ee2fc6bc7911812`. The tag and release assets were
 verified after publication. The preceding published source was **v1.1.1**,
 `84e0d1239922cf57051f191ec84b476612a4f0aa`.

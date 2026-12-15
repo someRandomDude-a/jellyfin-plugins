@@ -12,7 +12,33 @@ namespace Jellyfin.Plugin.AutomaticDeletionRequests;
 
 public sealed class JellyfinMetadata(ILibraryManager library,IUserManager users,IUserDataManager userData,IMediaSourceManager? mediaSources=null,MediaBrowser.Controller.Persistence.ILinkedChildrenService? links=null,LivePlaybackDates? livePlayback=null)
 {
-    private static readonly string[] WatchFields=["playCount","lastPlayedAt","viewedEpisodes","allEpisodesSeenBy","anyEpisodeSeenBy","watchers","watchedByAll","unwatchedByAll","partiallyWatchedBy","resumePositionMinutes","lastViewedAt","seenSinceAddedBy","allEpisodesSeenSinceAddedBy","completedWatchCount","newestWatchedEpisodeAt"];
+    private static readonly HashSet<string> WatchFields = new(
+        new[] { "playCount", "lastPlayedAt", "viewedEpisodes", "allEpisodesSeenBy", "anyEpisodeSeenBy", "watchers",
+            "watchedByAll", "unwatchedByAll", "partiallyWatchedBy", "resumePositionMinutes", "lastViewedAt",
+            "seenSinceAddedBy", "allEpisodesSeenSinceAddedBy", "completedWatchCount", "newestWatchedEpisodeAt" }
+            .Select(field => "jellyfin." + field), StringComparer.Ordinal);
+    private static readonly HashSet<string> StreamFields = new(
+        new[] { "videoCodecs", "audioCodecs", "audioLanguages", "subtitleLanguages", "videoRanges",
+            "maxVideoWidth", "maxVideoHeight", "maxAudioChannels" }.Select(field => "jellyfin." + field), StringComparer.Ordinal);
+
+    internal static bool ChangedBy(string field, MetadataChange change)
+    {
+        if ((change & MetadataChange.ResumePosition) != 0 &&
+            field is "jellyfin.resumePositionMinutes" or "jellyfin.partiallyWatchedBy" or "jellyfin.watchers" or "jellyfin.unwatchedByAll")
+            return true;
+        if ((change & (MetadataChange.Playback | MetadataChange.EpisodeStructure)) != 0 &&
+            (field == "jellyfin.seenBy" || WatchFields.Contains(field)))
+            return true;
+        if (field is "jellyfin.favoritedBy" or "jellyfin.watchlistedBy") return (change & MetadataChange.UserRating) != 0;
+        if ((change & (MetadataChange.EpisodeDetails | MetadataChange.EpisodeStructure)) != 0 &&
+            (StreamFields.Contains(field) || field is "jellyfin.episodeCount" or "jellyfin.lastEpisodeAdded" or "jellyfin.lastEpisodeAired"
+                or "jellyfin.newestWatchedEpisodeAt"))
+            return true;
+        // Jellyfin supplies an item and update reason but no property diff.
+        return (change & MetadataChange.ItemDetails) != 0 && MetadataCatalog.Find(field)?.Source == "jellyfin" &&
+            !WatchFields.Contains(field) && field is not ("kind" or "jellyfin.seenBy") &&
+            !field.StartsWith("jellyfin.collectionSibling", StringComparison.Ordinal);
+    }
     public Dictionary<string,JsonElement> Read(BaseItem item,IEnumerable<string> fields,CancellationToken ct,Series? parent=null) {
         var wanted=fields.ToHashSet();var facts=new Dictionary<string,JsonElement>();
         if(wanted.Any(f=>f.StartsWith("jellyfin.collectionSibling",StringComparison.Ordinal)))foreach(var fact in ReadSiblings(item,ct))facts[fact.Key]=fact.Value;
@@ -29,9 +55,9 @@ public sealed class JellyfinMetadata(ILibraryManager library,IUserManager users,
             var containers=parents.Select(id=>library.GetItemById(id)??throw new InvalidOperationException("Membership metadata unavailable")).ToArray();
             Put(field,containers.Select(c=>c.Name).ToArray());Put(field=="collections"?"collectionIds":"playlistIds",parents.Select(id=>id.ToString("D")).ToArray());
         }
-        var watch=WatchFields.Any(f=>wanted.Contains("jellyfin."+f)) || item is Season && wanted.Contains("jellyfin.seenBy");
+        var watch=wanted.Overlaps(WatchFields) || item is Season && wanted.Contains("jellyfin.seenBy");
         var interest = wanted.Overlaps(["jellyfin.seenBy", "jellyfin.favoritedBy", "jellyfin.watchlistedBy"]);
-        var streams=new[]{"videoCodecs","audioCodecs","audioLanguages","subtitleLanguages","videoRanges","maxVideoWidth","maxVideoHeight","maxAudioChannels"}.Any(f=>wanted.Contains("jellyfin."+f));
+        var streams=wanted.Overlaps(StreamFields);
         var episodes=item is Series or Season&&(watch||streams||new[]{"episodeCount","lastEpisodeAdded","lastEpisodeAired"}.Any(f=>wanted.Contains("jellyfin."+f)));
         if(!watch&&!interest&&!episodes&&!streams)return facts;
         var started=Stopwatch.GetTimestamp();

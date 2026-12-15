@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Threading.Channels;
 using DeletionQueue.Core;
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
@@ -12,9 +13,11 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.DeletionQueue;
 
 public sealed class ActivityWorker(QueueRuntime runtime, TargetResolver resolver, LiveIdentity identity,
-    ISessionManager sessions, IUserDataManager userData, TimeProvider clock, ILogger<ActivityWorker> logger, ActivityFence fence) : BackgroundService
+    ISessionManager sessions, IUserDataManager userData, TimeProvider clock, ILogger<ActivityWorker> logger, ActivityFence fence,
+    ILibraryManager? library = null) : BackgroundService
 {
-    private sealed record Captured(Guid Item, Guid[] Users, string? Session, bool Stopped, DateTimeOffset At, bool Notify);
+    private sealed record Captured(Guid Item, Guid[] Users, string? Session, bool Stopped, DateTimeOffset At, bool Notify,
+        KeyValuePair<Guid, MetadataChange>[]? Changes = null);
     private readonly Channel<Captured> events = Channel.CreateBounded<Captured>(new BoundedChannelOptions(256)
     { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
     private readonly Dictionary<string, (long Position, DateTimeOffset At)> progress = [];
@@ -33,6 +36,12 @@ public sealed class ActivityWorker(QueueRuntime runtime, TargetResolver resolver
             sessions.PlaybackProgress += Playback;
             sessions.PlaybackStopped += Stopped;
             userData.UserDataSaved += Interaction;
+            if (library is not null)
+            {
+                library.ItemUpdated += ItemUpdated;
+                library.ItemAdded += EpisodeStructureChanged;
+                library.ItemRemoved += EpisodeStructureChanged;
+            }
             runtime.Write(Guid.NewGuid(), "collector", "CollectionStarted", state =>
             {
                 QueueRules.BreakCoverage(state, "RestartWarmup", clock.GetUtcNow());
@@ -45,24 +54,27 @@ public sealed class ActivityWorker(QueueRuntime runtime, TargetResolver resolver
             {
                 // Bounded batch prevents playback traffic starving coverage checks or shutdown.
                 var processed = 0;
-                for (; processed < 64 && !stoppingToken.IsCancellationRequested && events.Reader.TryRead(out var captured); processed++)
-                {
-                    try{
-                        var key = resolver.ActivityKey(captured.Item);
-                        if (key is null)
-                        {
-                            runtime.MarkCollectorFailed();
-                            // Presentation-only rules can match media with no removal-provider ID.
-                            if (captured.Session is not null && (captured.Notify || captured.Stopped))
-                                runtime.RequestReevaluation();
-                            continue;
+                 for (; processed < 64 && !stoppingToken.IsCancellationRequested && events.Reader.TryRead(out var captured); processed++)
+                 {
+                     var signal = false;
+                     try{
+                         string? key;
+                         try { key = resolver.ActivityKey(captured.Item); }
+                         catch (QueueException error) when (error.Code == "ActivityTargetUnverified") { key = null; }
+                         if (key is null)
+                         {
+                             runtime.MarkCollectorFailed();
+                             // Presentation-only rules can match media with no removal-provider ID.
+                             signal = true;
+                             continue;
                         }
                          var kind = captured.Notify ? "ActivityCaptured" : captured.Stopped ? "PlaybackStoppedCaptured" : "PlaybackProgressCaptured";
                          runtime.Write(Guid.NewGuid(), "jellyfin-activity", kind, state =>
                         {
                             foreach (var user in captured.Users) QueueRules.RecordActivity(state, user, key, captured.Session, captured.Stopped, captured.At);
                             return true;
-                        });
+                         });
+                         signal = true;
                      }
                      catch
                      {
@@ -71,7 +83,11 @@ public sealed class ActivityWorker(QueueRuntime runtime, TargetResolver resolver
                          if (!runtime.Available) throw;
                          if (wasHealthy) logger.LogWarning("Activity processing was incomplete; fresh playback verification is required.");
                      }
-                    finally{fence.Captured();}
+                     finally
+                     {
+                         fence.Captured();
+                         if (signal && captured.Changes is { } changes) runtime.RequestMetadataReevaluation(changes);
+                     }
                 }
                 stoppingToken.ThrowIfCancellationRequested();
                 if (Stopwatch.GetTimestamp() >= nextTick)
@@ -116,6 +132,12 @@ public sealed class ActivityWorker(QueueRuntime runtime, TargetResolver resolver
             try { sessions.PlaybackProgress -= Playback; } catch (Exception) { }
             try { sessions.PlaybackStopped -= Stopped; } catch (Exception) { }
             try { userData.UserDataSaved -= Interaction; } catch (Exception) { }
+            if (library is not null)
+            {
+                library.ItemUpdated -= ItemUpdated;
+                library.ItemAdded -= EpisodeStructureChanged;
+                library.ItemRemoved -= EpisodeStructureChanged;
+            }
             events.Writer.TryComplete();
             while (events.Reader.TryRead(out _)) fence.Captured();
         }
@@ -182,7 +204,8 @@ public sealed class ActivityWorker(QueueRuntime runtime, TargetResolver resolver
                 else { if (progress.Count >= 1024 && !progress.ContainsKey(session)) { runtime.MarkCollectorFailed(); return; } progress[session] = (position, now); }
             }
             fence.Capturing();
-            if (!events.Writer.TryWrite(new Captured(e.Item.Id, users, session, stopped, now, force && !stopped))) { fence.Captured(); runtime.MarkCollectorFailed(); }
+             if (!events.Writer.TryWrite(new Captured(e.Item.Id, users, session, stopped, now, force && !stopped,
+                  force ? MetadataTargets(e.Item, MetadataChange.Playback | MetadataChange.ResumePosition) : null))) { fence.Captured(); runtime.MarkCollectorFailed(); }
         }
         catch (Exception) { runtime.MarkCollectorFailed(); }
     }
@@ -191,17 +214,59 @@ public sealed class ActivityWorker(QueueRuntime runtime, TargetResolver resolver
         try
         {
             if (e.Item is not (Movie or Series or Episode or Season)) return;
-            if (e.SaveReason is UserDataSaveReason.PlaybackStart or UserDataSaveReason.PlaybackFinished)
-            {
+             if (e.SaveReason is UserDataSaveReason.PlaybackStart or UserDataSaveReason.PlaybackFinished or UserDataSaveReason.PlaybackProgress)
+             {
                 // A native user-data save can arrive even if the session report
                 // cannot be attributed to a removal-provider activity key.
-                runtime.RequestReevaluation();
+                  var playbackChange = e.SaveReason == UserDataSaveReason.PlaybackProgress
+                      ? MetadataChange.ResumePosition : MetadataChange.Playback | MetadataChange.ResumePosition;
+                  runtime.RequestMetadataReevaluation(MetadataTargets(e.Item, playbackChange));
                 return;
             }
-            if (e.SaveReason is not (UserDataSaveReason.TogglePlayed or UserDataSaveReason.UpdateUserRating or UserDataSaveReason.UpdateUserData)) return;
-            fence.Capturing();
-            if (!events.Writer.TryWrite(new Captured(e.Item.Id, [e.UserId], null, false, clock.GetUtcNow(), true))) { fence.Captured(); runtime.MarkCollectorFailed(); }
+             var change = e.SaveReason switch
+             {
+                  UserDataSaveReason.TogglePlayed => MetadataChange.Playback | MetadataChange.ResumePosition,
+                 UserDataSaveReason.UpdateUserRating => MetadataChange.UserRating,
+                  UserDataSaveReason.UpdateUserData or UserDataSaveReason.Import =>
+                      MetadataChange.Playback | MetadataChange.ResumePosition | MetadataChange.UserRating,
+                 _ => MetadataChange.None
+             };
+             if (change == MetadataChange.None) return;
+             if (e.SaveReason == UserDataSaveReason.Import)
+             {
+                 runtime.RequestMetadataReevaluation(MetadataTargets(e.Item, change));
+                 return;
+             }
+             fence.Capturing();
+             if (!events.Writer.TryWrite(new Captured(e.Item.Id, [e.UserId], null, false, clock.GetUtcNow(), true,
+                  MetadataTargets(e.Item, change)))) { fence.Captured(); runtime.MarkCollectorFailed(); }
         }
         catch (Exception) { runtime.MarkCollectorFailed(); }
+    }
+
+    private void ItemUpdated(object? sender, ItemChangeEventArgs e)
+    {
+        const ItemUpdateType details = ItemUpdateType.MetadataEdit | ItemUpdateType.MetadataImport | ItemUpdateType.MetadataDownload;
+        if ((e.UpdateReason & details) == 0 || e.Item is not (Movie or Series or Season or Episode)) return;
+        runtime.RequestMetadataReevaluation(MetadataTargets(e.Item, MetadataChange.ItemDetails));
+    }
+
+    private void EpisodeStructureChanged(object? sender, ItemChangeEventArgs e)
+    {
+        if (e.Item is Episode episode)
+            runtime.RequestMetadataReevaluation(MetadataTargets(episode, MetadataChange.EpisodeStructure));
+    }
+
+    internal static KeyValuePair<Guid, MetadataChange>[] MetadataTargets(BaseItem item, MetadataChange change)
+    {
+        var inherited = change & (MetadataChange.Playback | MetadataChange.ResumePosition | MetadataChange.EpisodeStructure);
+        if (item is Episode && (change & MetadataChange.ItemDetails) != 0) inherited |= MetadataChange.EpisodeDetails;
+        if (inherited == MetadataChange.None) return [new(item.Id, change)];
+        return item switch
+        {
+            Episode episode => [new(item.Id, change), new(episode.SeasonId, inherited), new(episode.SeriesId, inherited)],
+            Season season => [new(item.Id, change), new(season.SeriesId, inherited)],
+            _ => [new(item.Id, change)]
+        };
     }
 }
