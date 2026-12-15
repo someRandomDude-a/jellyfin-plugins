@@ -1,27 +1,27 @@
 {
   "AccountHub": {
-    "version": "1.2.1.0",
+    "version": "1.2.2.0",
     "targetAbi": "12.4.0.0",
-    "releaseUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/tag/v1.2.1"
+    "releaseUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/tag/v1.2.2"
   },
   "Notifications": {
-    "version": "1.2.1.0",
+    "version": "1.2.2.0",
     "targetAbi": "12.4.0.0",
-    "releaseUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/tag/v1.2.1"
+    "releaseUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/tag/v1.2.2"
   },
   "DiscordBridge": {
-    "version": "1.2.1.0",
+    "version": "1.2.2.0",
     "targetAbi": "12.4.0.0",
-    "releaseUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/tag/v1.2.1"
+    "releaseUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/tag/v1.2.2"
   },
   "DeletionQueue": {
-    "version": "1.2.1.0",
+    "version": "1.2.2.0",
     "targetAbi": "12.4.0.0",
-    "releaseUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/tag/v1.2.1"
+    "releaseUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/tag/v1.2.2"
   },
   "PrivateSyncPlay": {
-    "version": "1.2.1.0",
+    "version": "1.2.2.0",
     "targetAbi": "12.4.0.0",
-    "releaseUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/tag/v1.2.1"
+    "releaseUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/tag/v1.2.2"
   }
 }

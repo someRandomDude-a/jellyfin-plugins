@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.2.2.0",
+        "timestamp": "2026-12-15T11:05:53.4909241Z",
+        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.2.2/Notifications-1.2.2.0-linux-arm64.zip",
+        "targetAbi": "12.4.0.0",
+        "changelog": "See the GitHub release notes for changes and compatibility.",
+        "checksum": "33aff7e433737f32547b8a780a4326fe"
+      },
+      {
         "changelog": "See the GitHub release notes for changes and compatibility.",
         "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.2.1/Notifications-1.2.1.0-linux-arm64.zip",
         "checksum": "f8cc4834918939c945d6899289d045b1",
@@ -153,6 +161,14 @@
     "owner": "someRandomDude-a",
     "category": "General",
     "versions": [
+      {
+        "version": "1.2.2.0",
+        "timestamp": "2026-12-15T11:06:03.3566395Z",
+        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.2.2/AccountHub-1.2.2.0-linux-arm64.zip",
+        "targetAbi": "12.4.0.0",
+        "changelog": "See the GitHub release notes for changes and compatibility.",
+        "checksum": "b66327068015b642f61db11c5029617c"
+      },
       {
         "changelog": "See the GitHub release notes for changes and compatibility.",
         "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.2.1/AccountHub-1.2.1.0-linux-arm64.zip",
@@ -316,6 +332,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.2.2.0",
+        "timestamp": "2026-12-15T11:06:07.2018387Z",
+        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.2.2/DiscordBridge-1.2.2.0-linux-arm64.zip",
+        "targetAbi": "12.4.0.0",
+        "changelog": "See the GitHub release notes for changes and compatibility.",
+        "checksum": "55192c741721d38cc9fc78d1854bceb1"
+      },
+      {
         "changelog": "See the GitHub release notes for changes and compatibility.",
         "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.2.1/DiscordBridge-1.2.1.0-linux-arm64.zip",
         "checksum": "0fb931c9f562b814b70ab93233f7c59a",
@@ -478,6 +502,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.2.2.0",
+        "timestamp": "2026-12-15T11:06:10.3359007Z",
+        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.2.2/PrivateSyncPlay-1.2.2.0-linux-arm64.zip",
+        "targetAbi": "12.4.0.0",
+        "changelog": "See the GitHub release notes for changes and compatibility.",
+        "checksum": "58a4c80b743cd79d37122986d3349010"
+      },
+      {
         "changelog": "See the GitHub release notes for changes and compatibility.",
         "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.2.1/PrivateSyncPlay-1.2.1.0-linux-arm64.zip",
         "checksum": "9b4f00a0542b00664468ca3e9694081f",
@@ -639,6 +671,14 @@
     "owner": "someRandomDude-a",
     "category": "General",
     "versions": [
+      {
+        "version": "1.2.2.0",
+        "timestamp": "2026-12-15T11:06:18.2550849Z",
+        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.2.2/DeletionQueue-1.2.2.0-linux-arm64.zip",
+        "targetAbi": "12.4.0.0",
+        "changelog": "See the GitHub release notes for changes and compatibility.",
+        "checksum": "3cfa5e8c9067e74a0cf33108c0ee78c5"
+      },
       {
         "changelog": "See the GitHub release notes for changes and compatibility.",
         "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v1.2.1/DeletionQueue-1.2.1.0-linux-arm64.zip",
