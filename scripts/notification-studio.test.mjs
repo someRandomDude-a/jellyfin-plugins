@@ -4,6 +4,43 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 const { JSDOM } = createRequire(new URL('../plugins/private-syncplay/package.json', import.meta.url))('jsdom');
 const notificationFixtureId = (epoch, index) => 'fixture-' + epoch + '-' + index;
+test('bell survives toolbar replacement without refetching and clears on a session change outside the toolbar', async t => {
+    const dom = new JSDOM('<header><button class="headerUserButton"></button></header><main></main>',
+        { runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://fixture.test/web/' });
+    t.after(() => dom.window.close());
+    const w = dom.window, d = w.document, reads = [];
+    const frame = async () => {
+        await new Promise(resolve => w.requestAnimationFrame(() => w.requestAnimationFrame(resolve)));
+        await new Promise(setImmediate);
+    };
+    let user = 'first';
+    w.WebSocket = undefined;
+    w.ApiClient = { accessToken: () => user, getCurrentUserId: () => user, getUrl: path => new URL(path, w.location).href };
+    w.fetch = async url => {
+        const inbox = url.includes('notifications?');
+        if (inbox) reads.push(user);
+        const data = inbox ? { notifications: [], hasMore: false } : { count: user === 'first' ? 3 : 0 };
+        return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, data }) };
+    };
+    d.querySelector('button').getClientRects = () => [{}];
+    w.eval(await readFile(new URL('../modules/notifications/src/AccountHub.Notifications/Web/bell.js', import.meta.url), 'utf8'));
+    await frame();
+    const original = d.querySelector('[data-notifications-bell]');
+    assert.match(original.ariaLabel, /3 unread/);
+    const next = d.createElement('header');
+    next.innerHTML = '<button aria-controls="app-user-menu"></button>';
+    next.firstChild.getClientRects = () => [{}];
+    d.body.prepend(next);
+    await frame();
+    assert.equal(original.parentNode, next);
+    assert.deepEqual(reads, ['first']);
+    user = 'second';
+    d.querySelector('main').textContent = 'New session';
+    await frame();
+    assert.equal(original.isConnected, false);
+    assert.match(next.querySelector('[data-notifications-bell]').ariaLabel, /0 unread/);
+    assert.deepEqual(reads, ['first', 'second']);
+});
 test('opening the real bell retains old selected rows until its new inbox response arrives',async()=>{
     const dom=new JSDOM('<div data-notifications-bootstrap data-notifications-api="Notifications/api/v1/"></div><header><button class="headerUserButton">User</button></header>',{runScripts:'outside-only',pretendToBeVisual:true,url:'https://fixture.test/web/'}),w=dom.window;
     const settle=async()=>{for(let i=0;i<8;i++)await new Promise(setImmediate);};

@@ -9,6 +9,15 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 
 ### Suite usability and notification audit (2026-12-16 UTC)
 
+- Installed Chromium with locally captured GlassFin 01.14.3 and Purple
+  Stained Glass CSS (external subresources blocked): Inbox, Deletion Requests,
+  Watch parties and My invitations opened and closed at 390 and 1280 CSS pixels.
+  The Watch parties icon now has its own 24-pixel SVG instead of inheriting
+  avatar sizing. In 60 animation frames with unrelated text updates, notification
+  header queries fell from 30 to zero at both widths; idle samples went from
+  one to zero. Neither sample issued plugin HTTP requests. This measures DOM
+  queries and requests, not CPU, server storage or physical-device performance.
+  A browser-model regression covers toolbar replacement and account switching.
 - Follow-up: removed repeated invitation headings, redundant rule shortcuts
   and unavailable paging controls. Account actions use short visible labels
   with the target in the accessible name. Clearing errors requires selection

@@ -23,7 +23,7 @@
         return mark(button, approving ? '✓' : '×', approving ? 'success' : 'error');
     }
     function statusBadge(state) {
-        const label = {active:'Active',pending_approval:'Awaiting approval',denied:'Denied',expired:'Expired',revoked:'Revoked',archived:'Archived',disabled:'Disabled'}[state] || 'Unavailable';
+        const label = {active:'Active',pending_approval:'Awaiting approval',redeemed:'Fully used',denied:'Denied',expired:'Expired',revoked:'Revoked',archived:'Archived',disabled:'Disabled'}[state] || 'Unavailable';
         const tone = {active:'success',pending_approval:'warning',denied:'error'}[state] || 'neutral';
         return mark(element('span', label, 'hubInviteBadge'), {success:'✓',warning:'◷',error:'×',neutral:'–'}[tone], tone);
     }

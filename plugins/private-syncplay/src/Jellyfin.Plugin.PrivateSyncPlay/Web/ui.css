@@ -105,6 +105,8 @@ html:has(.privateSyncPlayWorkspace[open]) { overflow: hidden; overscroll-behavio
 .privateSyncPlayWorkspace .privateSyncPlayFieldGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5em .65em; align-items: start; }
 .privateSyncPlayWorkspace .privateSyncPlayCreateGrid { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
 .privateSyncPlayCreateGrid > :only-child { grid-column: 1 / -1; }
+.privateSyncPlayLauncher:has(> svg) { min-inline-size: 2.75rem; min-block-size: 2.75rem; }
+.privateSyncPlayCreateGrid > :only-child { grid-column: 1 / -1; }
 .privateSyncPlayCreateActions { justify-content: space-between; margin-block-start: .65em; }
 .privateSyncPlayWorkspace .privateSyncPlayCreateActions > .inputContainer { flex: 0 1 9em; }
 .privateSyncPlayWorkspace .privateSyncPlayShareCode input { font-variant-numeric: tabular-nums; letter-spacing: .12em; }
@@ -233,6 +235,7 @@ html:has(.privateSyncPlayWorkspace[open]) { overflow: hidden; overscroll-behavio
 .privateSyncPlaySavedLink { display: flex; align-items: center; justify-content: space-between; gap: .5em; border-block-end: 1px solid var(--psp-line); padding: .2em 0; }
 .privateSyncPlaySavedLink span { min-inline-size: 0; overflow-wrap: anywhere; }
 @media (max-width: 30em) {
+    .privateSyncPlayWorkspace .privateSyncPlayCreateGrid { grid-template-columns: minmax(0, 1fr); }
     .privateSyncPlayWorkspace .dialogContentInner { padding-inline: .85em; }
     .privateSyncPlayWorkspace .formDialogHeader { padding-inline-start: .85em; }
     .privateSyncPlayWorkspace :is(.privateSyncPlayCode, .privateSyncPlayInviteRow, .privateSyncPlayFooter) > .emby-button { min-block-size: 2.75rem; }

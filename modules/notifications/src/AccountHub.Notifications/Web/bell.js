@@ -1377,7 +1377,8 @@
             const link = element('a', 'DeletionQueue local notices'); link.href = fallback.href; body.append(link);
         }
     }
-    function mount() {
+    const userButtonSelector = '.headerUserButton, [aria-controls="app-user-menu"]';
+    function mount(checkHeader = true) {
         if (forbidden() || !client()?.accessToken?.() || !client()?.getCurrentUserId?.()) { clear(true); return false; }
         const nextIdentity = url('notifications') + ':' + client().getCurrentUserId(), nextToken=client().accessToken();
         if (identity !== nextIdentity || sessionToken !== nextToken) { clear(identity !== nextIdentity); paused = false; identity = nextIdentity;sessionToken=nextToken;pendingReads.clear();confirmedReads.clear();readAllPending=false;readAllNotice='';preferenceNotice='';preferenceWrite=undefined;
@@ -1386,7 +1387,9 @@
                 void request('notifications/push').then(async config=>{if(started!==generation||token!==client().accessToken())return;deviceConfig=config;if(pendingDeviceCleanup()){scheduleDeviceCleanup();return;}const registration=await window.navigator.serviceWorker.getRegistration(scope);if(registration?.scope===scope){const subscription=await registration.pushManager.getSubscription();if(subscription){const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(subscription.endpoint)))].map(v=>v.toString(16).padStart(2,'0')).join('');if(started!==generation||token!==client().accessToken())return;if(!config.enabled||!config.devices?.includes(hash)){await subscription.unsubscribe();await registration.unregister();}}}firstVisitPushChoice();}).catch(()=>{});
             }
         }
-        const anchor = [...document.querySelectorAll('.headerUserButton, [aria-controls="app-user-menu"]')].find(node => node.getClientRects().length && !node.closest('.videoOsdBottom'));
+        if (!checkHeader && button?.isConnected && panel?.isConnected) return true;
+        const anchor = [...document.querySelectorAll(userButtonSelector)].find(node => node.getClientRects().length && !node.closest('.videoOsdBottom'));
+        if (panel && !panel.isConnected && document.body) document.body.append(panel);
         if (button?.isConnected) {
             if (anchor?.parentElement && button.parentElement !== anchor.parentElement) anchor.parentElement.insertBefore(button, anchor);
             return true;
@@ -1564,10 +1567,18 @@
     window.addEventListener('hashchange', () => { clear(); resume(); });
     document.addEventListener('visibilitychange', () => { if (document.hidden) clearTimeout(timer); else resume(); });
     // Coalesce DOM remounts without network traffic on every mutation.
-    let scheduled = false;
-    new MutationObserver(() => {
+    let scheduled = false, headerChanged = false;
+    new MutationObserver(records => {
+        // Still check the session on every batch, but only force layout for toolbar changes.
+        headerChanged ||= records.some(record => [...record.addedNodes, ...record.removedNodes]
+            .some(node => node.matches?.(userButtonSelector) || node.querySelector?.(userButtonSelector)));
         if (scheduled) return; scheduled = true;
-        requestAnimationFrame(() => { scheduled = false; if (mount() && !timer && !inFlight) poll(); });
+        requestAnimationFrame(() => {
+            scheduled = false;
+            const checkHeader = headerChanged;
+            headerChanged = false;
+            if (mount(checkHeader) && !timer && !inFlight && !paused) poll();
+        });
     }).observe(document.documentElement, { subtree: true, childList: true });
     poll();
 })();

@@ -13,6 +13,10 @@ Backend changes also need this handoff when they alter frontend behaviour.
 
 ## Suite settings and notices
 
+- **Toolbar:** Check Home and Account Hub with and without a profile picture.
+  Watch parties should fit beside the native buttons, including with GlassFin
+  and Purple Stained Glass. On a phone, check that the party name uses the
+  available width. Switch accounts and check the bell shows only the new inbox.
 - **Account Hub:** In Access templates, create a draft and choose **Import from user**.
   Search for a member. Each row should show one name and **Import**; a screen
   reader should identify the source. Check the changes before saving or discard

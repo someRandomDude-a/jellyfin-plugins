@@ -256,6 +256,7 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
     async function people() {
         const signal = active.signal, selected = new Map(), search = field('Search users', ''), toolbar = make('form');
         const bulk = make('div'), count = make('span'), list = make('div');
+        list.classList.add('hubPeopleList');
         toolbar.className = 'hubToolbar hubPeopleSearch'; bulk.className = 'hubActions hubPeopleBulk'; count.setAttribute('role','status');
         search.input.type = 'search'; search.input.maxLength = 128;
         const edit = button('Edit selected access', async () => {

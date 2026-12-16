@@ -20,7 +20,7 @@ function commandId() {
     const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
     return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
 }
-const statusLabels = {active:['Active','success'], pending_approval:['Awaiting approval','warning'], denied:['Denied','error'], expired:['Expired','neutral'], revoked:['Revoked','neutral'], archived:['Archived','neutral'], disabled:['Disabled','neutral']};
+const statusLabels = {active:['Active','success'], pending_approval:['Awaiting approval','warning'], redeemed:['Fully used','neutral'], denied:['Denied','error'], expired:['Expired','neutral'], revoked:['Revoked','neutral'], archived:['Archived','neutral'], disabled:['Disabled','neutral']};
 function mark(node, symbol, tone) {
     const icon = el('span', '', 'hubInviteGlyph');
     icon.dataset.symbol = symbol;

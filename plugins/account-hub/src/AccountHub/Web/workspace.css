@@ -21,13 +21,15 @@
 .accountHubPage .hubLinkState span { font-size: 1.15em; line-height: 1; font-weight: 700; }
 .accountHubPage .hubLinkState [data-linked="true"] { color: color-mix(in srgb, var(--jf-palette-success-main, currentColor) 65%, currentColor); }
 .accountHubPage .hubLinkState [data-linked="false"] { color: color-mix(in srgb, var(--jf-palette-error-main, currentColor) 65%, currentColor); }
-@media (min-width: 56.01rem) {
-    .accountHubPage .hubPeopleTable table { table-layout: fixed; min-inline-size: 50rem; }
-    .accountHubPage .hubPeopleTable th:nth-child(1) { width: 2rem; }
+.accountHubPage .hubPeopleList { container: hub-people / inline-size; }
+@container hub-people (width >= 68rem) {
+    .accountHubPage .hubPeopleTable table { table-layout: fixed; }
+    .accountHubPage .hubPeopleTable th { box-sizing: border-box; }
+    .accountHubPage .hubPeopleTable th:nth-child(1) { width: 3.5rem; }
     .accountHubPage .hubPeopleTable th:nth-child(2) { width: 13%; }
-    .accountHubPage .hubPeopleTable th:nth-child(3) { width: 8rem; }
-    .accountHubPage .hubPeopleTable th:nth-child(4) { width: 6rem; }
-    .accountHubPage .hubPeopleTable th:nth-child(6) { width: 8rem; }
+    .accountHubPage .hubPeopleTable th:nth-child(3) { width: 10rem; }
+    .accountHubPage .hubPeopleTable th:nth-child(4) { width: 7rem; }
+    .accountHubPage .hubPeopleTable th:nth-child(6) { width: 10rem; }
     .accountHubPage .hubPeopleTable th:nth-child(7) { width: 17rem; }
 }
 .accountHubPage .hubPeopleTable thead .checkboxLabel { position: absolute; clip-path: inset(50%); }
@@ -88,7 +90,7 @@ dialog.dialog.accountHubDialog.hubConfirmationDialog { width: min(30em, calc(100
     .accountHubPublic .hubPublicAccounts dd { margin-block-end: .75rem; }
     .accountHubPublic form button { width: 100%; margin-inline: 0; }
 }
-@media (max-width: 56rem) {
+@container hub-people (width < 68rem) {
     .accountHubPage .hubPeopleTable { border: 0; overflow: visible; }
     .accountHubPage .hubPeopleTable :is(table, thead, tbody, thead tr) { display: block; }
     .accountHubPage .hubPeopleTable th { background: none; border: 0; padding: .4rem 0; }
