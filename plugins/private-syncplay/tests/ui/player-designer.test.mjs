@@ -57,10 +57,22 @@ test('preview channel cannot select or move unknown controls',async()=>{
         assert(!p.fixture.messages.at(-1).policy.controls.some(c=>c.id==='evil'));
     }finally{p.close();}
 });
+test('designer blocks a pending save when the native session changes during the configuration read',async()=>{
+    const p=await designer();try{
+        p.d.getElementById('pspFeature-subtitles').click();
+        let resolve;
+        p.w.ApiClient.getPluginConfiguration=()=>new Promise(done=>{resolve=done;});
+        const saving=p.submit();
+        p.w.ApiClient.accessToken=()=> 'different-session';
+        resolve(clone(p.fixture.config));await saving;
+        assert.equal(p.fixture.writes.length,0);assert(!p.d.querySelector('iframe'));
+        assert.match(p.d.querySelector('form').textContent,/Account changed/);
+    }finally{p.close();}
+});
 test('designer saves only its settings merged into the latest server config, retains failed drafts, and supports discard',async()=>{
     const p=await designer();try{
         p.d.getElementById('pspFeature-subtitles').click();p.fixture.config.MaxViewers=22;
-        p.fixture.fail=true;await p.submit();assert(p.d.getElementById('pspPlayerResult').textContent.includes('Save failed'));
+        p.fixture.fail=true;await p.submit();assert(p.d.getElementById('pspPlayerResult').textContent.includes('Save unconfirmed'));
         assert.equal(p.d.querySelector('fieldset').disabled,false);p.fixture.fail=false;await p.submit();
         assert.equal(p.fixture.config.MaxViewers,22);assert.equal(p.fixture.config.Users[0].GuestInvites,'Deny');
         assert(!p.fixture.config.GuestPlayer.Features.includes('subtitles'));assert.equal(p.fixture.config.EnableGuestInvites,false);

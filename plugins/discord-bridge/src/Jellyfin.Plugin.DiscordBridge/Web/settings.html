@@ -365,7 +365,7 @@
         const hints={disabled:'Bot is off.',starting:'Bot is starting…',connecting:'Connecting to Discord…',connected:'Connected to Discord.',token_required:'Enter a bot token and save.',command_registration_failed:'Slash commands are unavailable. Check the bot’s Discord permissions.',unavailable:'Could not connect. Check the saved bot settings.'};
        get('BotState').textContent = hints[data.state] || '';
        if(data.botUsername||data.instanceCode){const details=document.createElement('details'),summary=document.createElement('summary'),info=document.createElement('dl');summary.textContent='Bot details';for(const [key,value] of [['Bot',data.botUsername],['Bot ID',data.botId],['Server reference',data.instanceCode]])if(value){const name=document.createElement('dt'),field=document.createElement('dd');name.textContent=key;field.textContent=value;info.append(name,field);}details.append(summary,info);health.append(details);}
-        settingsLoaded = true; save.disabled = false; form.inert = false; get('LoadStatus').textContent = '';
+         settingsLoaded = true; save.disabled = false; form.inert = false; form.hidden = false; get('LoadStatus').textContent = '';
        if (editor.open) void previewEmbed();
         } catch (e) { if (epoch === loadEpoch && e.name !== 'AbortError') { get('LoadStatus').textContent = e.message; get('Retry').hidden = false; } }
        finally { if (epoch === loadEpoch) loading = false; }
@@ -407,6 +407,12 @@
     };
     get('Enabled').addEventListener('change', () => { get('Guild').required = get('Enabled').checked; });
        const leave = () => { ++loadEpoch; active?.abort(); clearPreview(); clearEmbedUndo(); settingsLoaded = loading = false; sessionToken = undefined; embedInput.value = ''; get('Token').value = get('Proof').value = get('Confirm').value = ''; save.disabled = true; permissionUsers = []; permissionActions = []; permissions = { defaults: {}, users: {} }; savedPermissions = copy(permissions); get('PermissionRows').replaceChildren(); get('PermissionUser').replaceChildren(); };
+     root.addEventListener('suite-session-changed', () => {
+         leave(); clearConnectionTest(); form.inert = true; form.hidden = true;
+         get('DependencyHealth').replaceChildren(); get('LibraryHealth').replaceChildren();
+         get('LoadStatus').textContent = 'Account changed. Reload Discord Bridge.';
+         get('Retry').hidden = false;
+     });
      root.addEventListener('suite-diagnostics-show', () => {
          if (get('Token').value || get('Proof').value) status.textContent = 'Unsaved credentials were cleared. Enter them again to save.';
           get('Token').value = get('Proof').value = get('Confirm').value = '';

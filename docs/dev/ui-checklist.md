@@ -13,6 +13,11 @@ Backend changes also need this handoff when they alter frontend behaviour.
 
 ## Suite settings and notices
 
+- **Account changes:** With a disposable administrator, edit a watch party
+  override or guest player layout. Switch accounts and return to the page.
+  Check that a previous draft cannot be saved under the new login. In
+  Discord Bridge and Notifications, enter dummy credentials and open
+  Diagnostics. Check they are cleared and the settings explain why.
 - **Toolbar:** Check Home and Account Hub with and without a profile picture.
   Watch parties should fit beside the native buttons, including with GlassFin
   and Purple Stained Glass. On a phone, check that the party name uses the

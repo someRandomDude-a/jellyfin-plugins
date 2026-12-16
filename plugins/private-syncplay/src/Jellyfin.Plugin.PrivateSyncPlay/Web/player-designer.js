@@ -9,6 +9,20 @@
     const copy = x => JSON.parse(JSON.stringify(x));
     let UI, catalog = [], draft, saved, history = [], future = [], current, port, frame, feedback, panel, list, inspector;
     let undoButton, redoButton, removeButton, discardButton, saveButton, canvasStatus, readyTimer, featureInputs = new Map(), dirty = false, saving = false, editing = true, channelReady = false;
+    let session = ApiClient.accessToken?.(), expired = false;
+    const accountId = ApiClient.getCurrentUserId?.();
+    function currentSession() {
+        if (expired) return false;
+        if (page.isConnected && session === ApiClient.accessToken?.() && accountId === ApiClient.getCurrentUserId?.()) return true;
+        expired = true; session = draft = saved = null; history = []; future = [];
+        clearTimeout(readyTimer); port?.close(); channelReady = false;
+        if (frame) frame.onload = null;
+        frame = null; form.replaceChildren();
+        const alert = document.createElement('p'); alert.setAttribute('role','alert');
+        alert.textContent = 'Account changed. Reload the player designer.'; form.append(alert);
+        return false;
+    }
+    page.addEventListener('suite-session-changed', currentSession);
     function loadScript(name) {
         return new Promise((resolve, reject) => {
             const script = document.createElement('script'); script.src = ApiClient.getUrl('PrivateSyncPlay/assets/' + name);
@@ -77,6 +91,7 @@
         UI.message(feedback, dirty ? 'Unsaved changes.' : '');
     }
     function connect() {
+        if (!currentSession()) return;
         if (frame.getAttribute('src') === 'about:blank') return;
         port?.close(); channelReady = false;
         clearTimeout(readyTimer);
@@ -84,6 +99,7 @@
         readyTimer = setTimeout(() => { if (!channelReady) UI.message(canvasStatus,'Could not load the preview. Reopen the designer to try again.',true); },10000);
         const channel = new MessageChannel(); port = channel.port1;
         port.onmessage = event => {
+            if (!currentSession()) return;
             const data = event.data;
             if (data?.type === 'ready') { channelReady = true; clearTimeout(readyTimer); UI.message(canvasStatus,''); preview(); }
             if (data?.type !== 'select' || !editing || saving) return;
@@ -98,7 +114,9 @@
     async function load() {
         try {
             if (!window.PrivateSyncPlayUI) await loadScript('ui.js'); UI = window.PrivateSyncPlayUI;
+            if (!currentSession()) return;
             const [config, available] = await Promise.all([ApiClient.getPluginConfiguration(id), ApiClient.ajax({type:'GET', url:ApiClient.getUrl('PrivateSyncPlay/PlayerDesigner/Catalog'), dataType:'json'})]);
+            if (!currentSession()) return;
             const normalize = x => Array.isArray(x) ? x.map(normalize) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k,v]) => [k[0].toLowerCase()+k.slice(1),normalize(v)])) : x;
             catalog = normalize(available).controls; saved = clean(config.GuestPlayer || defaults()); draft = copy(saved);
             form.replaceChildren(); panel = UI.element('fieldset', null, form, 'privateSyncPlaySettingsEditor');
@@ -149,18 +167,22 @@
         } catch { form.replaceChildren(); const text = document.createElement('p'); text.setAttribute('role','alert'); text.textContent = 'Could not load the player designer. An administrator account and the active plugin are required. Reload to retry.'; form.append(text); }
     }
     form.addEventListener('submit', async event => {
-        event.preventDefault(); if (!draft || !dirty || saving) return;
+        event.preventDefault(); if (!currentSession() || !draft || !dirty || saving) return;
         saving = true; panel.disabled = true;
         try {
             // Do not overwrite permissions edited on another settings page while the designer was open.
-            const latest = await ApiClient.getPluginConfiguration(id); latest.GuestPlayer = copy(draft);
-            await ApiClient.updatePluginConfiguration(id, latest); saved = copy(draft); history = []; future = []; sync();
+            const latest = await ApiClient.getPluginConfiguration(id);
+            if (!currentSession()) return;
+            latest.GuestPlayer = copy(draft);
+            await ApiClient.updatePluginConfiguration(id, latest);
+            if (!currentSession()) return;
+            saved = copy(draft); history = []; future = []; sync();
             UI.message(feedback,'Guest player saved.');
-        } catch { UI.message(feedback,'Save failed. Your layout is still available here; check permissions and try again.',true); }
+        } catch { if (currentSession()) UI.message(feedback,'Save unconfirmed. Check the saved layout before trying again.',true); }
         finally { saving = false; panel.disabled = false; }
     });
     page.addEventListener('viewbeforehide', () => { clearTimeout(readyTimer); port?.close(); channelReady = false; if (frame) frame.src = 'about:blank'; });
-    page.addEventListener('viewshow', () => { if (frame && !channelReady) { frame.src = ApiClient.getUrl('PrivateSyncPlay/PlayerPreview'); } });
+    page.addEventListener('viewshow', () => { if (currentSession() && frame && !channelReady) { frame.src = ApiClient.getUrl('PrivateSyncPlay/PlayerPreview'); } });
     window.addEventListener('pagehide', () => { clearTimeout(readyTimer); port?.close(); });
     void load();
 })();

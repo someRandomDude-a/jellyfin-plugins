@@ -26,7 +26,7 @@
             const request = async (path, method = 'GET', body) => {
                 if (signal.aborted) throw new DOMException('View changed', 'AbortError');
                 if (session() !== token) { hide(); throw new DOMException('Session changed', 'AbortError'); }
-                const response = await ApiClient.ajax({ url: ApiClient.getUrl('Notifications/api/v1/' + path), type: method, contentType: 'application/json', dataType: 'json', data: body === undefined ? undefined : JSON.stringify(body) }).catch(error=>{if(!signal.aborted)window.SuiteAdminUI?.reportError?.(page,error);throw error;});
+                const response = await ApiClient.ajax({ url: ApiClient.getUrl('Notifications/api/v1/' + path), type: method, contentType: 'application/json', dataType: 'json', data: body === undefined ? undefined : JSON.stringify(body) }).catch(error=>{if(!signal.aborted&&session()===token)window.SuiteAdminUI?.reportError?.(page,error);throw error;});
                 if (signal.aborted) throw new DOMException('View changed', 'AbortError');
                 if (session() !== token) { hide(); throw new DOMException('Session changed', 'AbortError'); }
                 if (!response.ok) throw new Error(window.SuiteAdminUI?.failure?.(response,null,'Notification settings unavailable. Check authorization and storage.')||'Notification settings unavailable.');
@@ -49,6 +49,11 @@
     }
     function hide() { generation++; controller?.abort(); controller = null; dispose?.(); dispose = null; auditDispose?.(); auditDispose = null; const audit = page.querySelector('[data-audit-disclosure]'); audit.open = false; audit.hidden = true; loading = false; }
     retry.addEventListener('click', show);
+    page.addEventListener('suite-session-changed', () => {
+        hide();
+        page.querySelector('[data-status]').textContent = 'Account changed. Reload notification settings.';
+        retry.hidden = false;
+    });
     page.addEventListener('viewshow', show);
     for (const name of ['viewhide', 'viewdestroy']) page.addEventListener(name, hide);
     show();

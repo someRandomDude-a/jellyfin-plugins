@@ -228,6 +228,7 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
     const button = (text, fn) => { const value = make('button', text); value.onclick = action(fn);value.dataset.tone=/^(Disable|Revoke|Unlink|Delete|Remove)/.test(text)?'danger':/^(Save|Apply|Enable|Create)/.test(text)?'success':'neutral'; return value; };
     async function command(operation, payload) { const result = await request('commands/' + operation, 'POST', { revision: state.revision, commandId: uuid(), payload }, true); state = await request('workspace'); status.textContent = resultSummary(result); return result; }
     async function show(name = selectedTab, focus, showInvitationSettings = false) {
+        if (client.accessToken() !== sessionToken) { hidden(); status.textContent = 'Account changed. Reload Accounts.'; return; }
         const scroll = name === selectedTab && !focus ? window.SuiteAdminUI?.preserveScroll?.(content) : null;
         cleanup?.(); cleanup = undefined; active.abort(); active = new AbortController(); generation++; selectedTab = name; content.replaceChildren(); status.classList.remove('hubError'); status.textContent = 'Loading…';
         const view = generation;
@@ -718,6 +719,10 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
     window.addEventListener('suite-notification-reopen', onReopen);
     root.addEventListener('viewshow', () => { visible = true; route(true); });
     root.addEventListener('viewhide', () => { routedHash = null; hidden(); });
+    root.addEventListener('suite-session-changed', () => {
+        hidden(); state = undefined; dependencies = []; tabs.hidden = true;
+        status.textContent = 'Account changed. Reload Accounts.';
+    });
     root.addEventListener('viewdestroy', () => {
         window.removeEventListener('hashchange', onHash); window.removeEventListener('suite-notification-reopen', onReopen); hidden();
     });

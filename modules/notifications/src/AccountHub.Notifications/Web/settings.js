@@ -100,6 +100,13 @@
                         fields.destination.input.value = route.channel === 'webhook' ? route.destination : '';
                 }
             };
+            const clearDraftCredentials = () => {
+                const changed = routes.some(({route,fields}) => fields.secret.input.value ||
+                    (fields.channel.value() === 'webhook' && fields.destination.input.value !== (route.channel === 'webhook' ? route.destination : '')));
+                eraseSecrets();
+                if (changed) status.textContent = 'Unsaved webhook credentials cleared. Enter them again before saving.';
+            };
+            diagnostics?.addEventListener('suite-diagnostics-show', clearDraftCredentials);
             const newRoute = async channel => {
                 if (channel === 'discord' && !discordAvailable) return;
                 await loadTypes().catch(() => {});
@@ -294,7 +301,7 @@
             editor.replaceChildren(catalogPanel, pushPanel, libraryPanel, routesPanel);
             if (!diagnostics) editor.append(deliveryPanel);
             root.replaceChildren(editor);
-            const cleanup = () => { if (disposed) return; disposed = true; signal?.removeEventListener('abort', cleanup); for (const close of studios) close(); studios.length = 0; eraseSecrets(); deliveryPanel.remove(); root.replaceChildren(); root.removeAttribute('aria-busy'); };
+            const cleanup = () => { if (disposed) return; disposed = true; signal?.removeEventListener('abort', cleanup); diagnostics?.removeEventListener('suite-diagnostics-show',clearDraftCredentials); for (const close of studios) close(); studios.length = 0; eraseSecrets(); deliveryPanel.remove(); root.replaceChildren(); root.removeAttribute('aria-busy'); };
             signal?.addEventListener('abort', cleanup, { once: true });
             if (signal?.aborted) cleanup();
             try { await loadSettings(); }

@@ -486,6 +486,21 @@
     function mount() {
         for (const root of document.querySelectorAll('.suiteAdmin')) {
             if (mounted.has(root)) continue; mounted.add(root);
+            let session=window.ApiClient?.accessToken?.();
+            const checkSession=()=>{
+                const next=window.ApiClient?.accessToken?.();
+                if(session===next)return;
+                session=next;
+                root.querySelector('.suiteRequestError')?.remove();
+                root.dispatchEvent(new Event('suite-session-changed'));
+            };
+            window.addEventListener('focus',checkSession);
+            window.addEventListener('storage',checkSession);
+            root.addEventListener('viewshow',checkSession,true);
+            root.addEventListener('viewdestroy',()=>{
+                window.removeEventListener('focus',checkSession);
+                window.removeEventListener('storage',checkSession);
+            },{once:true});
             localTabs(root);
             const viewers=new WeakMap(),formatted=new WeakMap(),parts=new Set(),editPreviews=new Set();
             function showJson(pre){
