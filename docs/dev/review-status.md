@@ -7,7 +7,18 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 
 ## Current suite
 
-### v1.3.1 candidate
+### Published v1.3.1 (2026-12-16 UTC)
+
+- [v1.3.1](https://github.com/someRandomDude-a/jellyfin-plugins/releases/tag/v1.3.1)
+  is tagged at `0134eb606936a83cb8ad34063eac41b069f43384`.
+  [Release validation and publication](https://github.com/someRandomDude-a/jellyfin-plugins/actions/runs/49911911230)
+  passed. Verified 63 assets and all five current entries in each public
+  catalog (Linux x64, Linux ARM64 and Windows x64). Queue state remains `4`,
+  rule-owned workflows `1`, automatic rules `2` and Diagnostics `1`.
+- Installed Jellyfin 12.4 Linux x64 checks with all five plugins and no native
+  Security passed for access controls, session revocation, invitation signup,
+  Diagnostics, consent and approval scope, and draft navigation. Session-switch
+  tests also cover stale guest player saves and administrator credential cleanup.
 
 - In a synthetic jsdom catalog with 100 notification types, the catalog
   contained 407 elements on opening instead of 5,507, and 458 after opening
