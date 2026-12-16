@@ -222,7 +222,7 @@
         editor.disabled = true;
          UI.element('legend', 'Watch party settings', editor, 'privateSyncPlayVisuallyHidden');
          function disclosure(label) { var section = UI.element('details', null, editor, 'suiteCard'); UI.element('summary', label, section); return section; }
-         function checks(keys,parent) { keys.forEach(function (key) { var input = UI.field(bools[key], 'checkbox', config[key], parent, key); input.setAttribute('data-help',helpText[key]); input.onchange = function () { markDirty(false); }; }); }
+         function checks(keys,parent) { keys.forEach(function (key) { var input = UI.field(bools[key], 'switch', config[key], parent, key); input.setAttribute('data-help',helpText[key]); input.onchange = function () { markDirty(false); }; }); }
          checks(['EnablePrivateGroups','AllowPublicGroups','AllowAdministratorPartyBrowsing'],editor);
          UI.select('Default creation mode', ['Public','Private'], enumValue(config.DefaultMode,['Public','Private']), editor, 'DefaultMode').onchange = function () { markDirty(false); };
          checks(['EnableGuestInvites','DefaultGuestPermission'],editor);

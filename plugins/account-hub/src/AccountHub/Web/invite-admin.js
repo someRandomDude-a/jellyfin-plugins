@@ -254,7 +254,11 @@
             defaultsPanel.append(element('summary','Invitation defaults'));
              function labelControl(text,input,help){const wrap=element('div','',input.tagName==='SELECT'?'selectContainer':'inputContainer'),label=element('label',text,input.tagName==='SELECT'?'selectLabel':'inputLabel');input.id='invite-default-'+newId();label.htmlFor=input.id;input.labelElement=label;if(help)wrap.dataset.help=help;wrap.append(label,input);defaultsPanel.append(wrap);}
              labelControl('Default template',defaultGroup,'Used by /invite unless a template is selected. Templates never copy administrator access, passwords or 2FA.');creators.multiple=true;creators.size=5;labelControl('Discord invite creators',creators,'Only selected users with a confirmed Discord link to an enabled Jellyfin account can use /invite.');
-            allowDiscord.type='checkbox';allowDiscord.className='emby-checkbox';allowDiscord.setAttribute('is','emby-checkbox');const allowLabel=element('label','', 'emby-checkbox-label'),outline=element('span','', 'checkboxOutline');outline.append(element('span','', 'material-icons checkboxIcon checkboxIcon-checked check'));allowLabel.append(allowDiscord,element('span','Allow selected linked users to create signup invitations in Discord','checkboxLabel'),outline);defaultsPanel.append(allowLabel);
+            allowDiscord.type = 'checkbox';
+            allowDiscord.setAttribute('role', 'switch');
+            const allowLabel = element('label');
+            allowLabel.append(allowDiscord, element('span', 'Allow selected linked users to create signup invitations in Discord'));
+            defaultsPanel.append(allowLabel);
             const expiry=element('input','', 'emby-input'),daily=element('input','', 'emby-input'),defaultUses=element('input','', 'emby-input'),maxUses=element('input','', 'emby-input'),maxExpiry=element('input','', 'emby-input');
             for(const input of [expiry,daily,defaultUses,maxUses,maxExpiry]){input.type='number';input.required=true;input.setAttribute('is','emby-input');}
             expiry.min=maxExpiry.min='15';expiry.max=maxExpiry.max='43200';daily.min=defaultUses.min=maxUses.min='1';daily.max='20';defaultUses.max=maxUses.max='100';

@@ -66,7 +66,19 @@
         <p id="dqConnectionResult" role="status" aria-live="polite"></p><p id="dqEnhancedStatus" role="status" aria-live="polite"></p>
       </form></section></div>
       <div data-connection-exchange></div>
-      <details class="dq-settings-card" id="dqDeliverySettings"><summary>Request notifications and audit</summary><p id="dqHubStatus" class="dq-page-status" role="status"></p><form id="dqHubSettings"><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="dqHubEnabled" /><span>Send request notices to Notifications</span></label><p data-help-for="#dqHubEnabled">Turning this off also pauses workflow inbox notices and shared audit. New requests still require Notifications to be available.</p><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="dqPublishAudit" /><span>Publish redacted audit summaries</span></label><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="dqDeviceBell" /><span>Show local notification bell</span></label><div class="inputContainer"><label for="dqHubFallback">Wait before local notification fallback (minutes)</label><input is="emby-input" id="dqHubFallback" type="number" min="1" max="1440" required /></div><p data-help-for="#dqHubFallback">Applies to eligible request notices. Workflow inbox notices wait for shared delivery.</p><button is="emby-button" type="submit" class="raised button-submit">Save delivery settings</button></form></details>
+      <details class="dq-settings-card" id="dqDeliverySettings">
+        <summary>Request notifications and audit</summary>
+        <p id="dqHubStatus" class="dq-page-status" role="status"></p>
+        <form id="dqHubSettings">
+          <div class="checkboxContainer"><label><input role="switch" type="checkbox" id="dqHubEnabled" /><span>Send request notices to Notifications</span></label></div>
+          <p data-help-for="#dqHubEnabled">Turning this off also pauses workflow inbox notices and shared audit. New requests still require Notifications to be available.</p>
+          <div class="checkboxContainer"><label><input role="switch" type="checkbox" id="dqPublishAudit" /><span>Publish redacted audit summaries</span></label></div>
+          <div class="checkboxContainer"><label><input role="switch" type="checkbox" id="dqDeviceBell" /><span>Show a local bell when the shared inbox is unavailable</span></label></div>
+          <div class="inputContainer"><label for="dqHubFallback">Wait before local notification fallback (minutes)</label><input is="emby-input" id="dqHubFallback" type="number" min="1" max="1440" required /></div>
+          <p data-help-for="#dqHubFallback">Applies to eligible request notices. Workflow inbox notices wait for shared delivery.</p>
+          <button is="emby-button" type="submit" class="raised button-submit">Save delivery settings</button>
+        </form>
+      </details>
     </section>
     <section data-workspace-panel="presentation" hidden><section id="dqPresentation"><h2>Artwork</h2><p class="dq-page-status" data-presentation-status role="status"></p><div data-presentation-editor></div></section></section>
     <section data-workspace-panel="diagnostics" hidden><details class="dq-settings-card"><summary>Removal and playback checks</summary><div id="dqCoverage" class="suiteTableWrap"></div></details><details class="dq-settings-card" id="dqJournalDisclosure"><summary>Request history journal</summary><button is="emby-button" type="button" id="dqRefreshJournal" class="button-flat">Refresh journal</button><p id="dqJournalStatus" role="status"></p><div id="dqJournal" class="suiteTableWrap"></div></details>

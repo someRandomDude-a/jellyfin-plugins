@@ -140,6 +140,21 @@
 .accountHubInbox summary { cursor: pointer; }
 .accountHubInbox .notificationExcerpt { color: var(--notification-muted); font-size: .86em; line-height: 1.35; overflow-wrap: anywhere; white-space: pre-wrap; }
 :where(.accountHubInbox, .notificationToast) .notificationQuickActions { display: flex; flex-wrap: wrap; gap: .35rem; margin-block-start: .35rem; }
+:where(.accountHubInbox, .notificationToast) .notificationSeverity {
+    --notice-severity: var(--jf-palette-error-main, var(--theme-error-color, #d64c62));
+    grid-column: 1 / -1;
+    justify-self: start;
+    display: inline-block;
+    inline-size: fit-content;
+    border-inline-start: .22em solid var(--notice-severity);
+    background: color-mix(in srgb, var(--notice-severity) 14%, transparent);
+    padding: .15em .5em;
+    border-radius: .2em;
+    font-size: .8em;
+}
+:where(.accountHubInbox, .notificationToast) .notificationSeverity[data-severity=warning] {
+    --notice-severity: var(--jf-palette-warning-main, var(--theme-warning-color, #c6982d));
+}
 .accountHubInbox .notificationDetailText { white-space: pre-line; overflow-wrap: anywhere; }
 .accountHubInbox section[data-invitation-state="warning"] { --invitation-tint: var(--jf-palette-warning-main, currentColor); }
 .accountHubInbox section[data-invitation-state="success"] { --invitation-tint: var(--jf-palette-success-main, currentColor); }

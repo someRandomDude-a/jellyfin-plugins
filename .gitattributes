@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Shell fixtures are bind-mounted into Linux containers from Windows checkouts.
+*.sh text eol=lf

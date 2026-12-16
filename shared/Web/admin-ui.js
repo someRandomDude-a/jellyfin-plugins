@@ -24,14 +24,54 @@
     .suiteAdmin .checkboxContainer:has(> .suiteHelp) { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .35rem; }
     .suiteAdmin .checkboxContainer:has(> .suiteHelp) > label { flex: 1 1 10em; min-inline-size: 0; }
     .suiteAdmin .checkboxContainer:has(> .suiteHelp) > .fieldDescription { flex: 1 1 100%; }
+    :is(.suiteAdmin, .accountHubDialog) label:has(> input[type=checkbox][role=switch]) {
+        display: inline-flex; align-items: center; gap: .65em; min-block-size: 2.5em; cursor: pointer;
+    }
+    :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch] {
+        appearance: none; position: relative; display: inline-block; flex: none; margin: 0;
+        inline-size: 2.55em; block-size: 1.4em; border: 1px solid currentColor;
+        border-radius: 2em; background: transparent; color: inherit; cursor: inherit;
+    }
+    :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch]::before {
+        content: ''; position: absolute; inset-block-start: 50%; inset-inline-start: .2em;
+        inline-size: .85em; block-size: .85em; translate: 0 -50%; border-radius: 50%; background: currentColor;
+    }
+    :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch]:checked {
+        background: color-mix(in srgb, var(--suite-accent, currentColor) 25%, transparent);
+    }
+    :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch]:checked::before { inset-inline-start: calc(100% - 1.05em); }
+    :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch]:focus-visible { outline: 2px solid var(--suite-accent, currentColor); outline-offset: 3px; }
+    :is(.suiteAdmin, .accountHubDialog) label:has(> input[type=checkbox][role=switch]:disabled) { opacity: .65; cursor: default; }
+    @media (forced-colors: active) {
+        :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch] { appearance: auto; inline-size: 1.25em; }
+        :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch]::before { content: none; }
+    }
     .suiteAdmin .hubGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: .5rem 1.5rem; }
     .suiteAdmin button.raised { border-radius: .45rem; margin: .25rem; min-width: 0; padding: .55em .9em; font-size: .9em; }
     .suiteAdmin [role=status]:empty, .suiteAdmin [role=alert]:empty { display: none; }
     .suiteAdmin [role=status], .suiteAdmin [role=alert] { overflow-wrap: anywhere; }
+    .suiteAdmin :is([role=status], [role=alert])[data-tone]:not(:empty) {
+        border-inline-start: .22em solid var(--suite-state); padding-inline-start: .65em;
+    }
     .suiteAdmin .suiteSectionTabs { display: flex; flex-wrap: wrap; gap: .125rem .35rem; min-inline-size: 0; margin-block: 0 1.25rem; border-block-end: 1px solid var(--suite-line); }
     .suiteAdmin .suiteSectionTabs > button { flex: 0 1 auto; inline-size: auto; min-inline-size: 0; min-block-size: 2.75rem; margin: 0; padding: .5em .75em; border-radius: .45rem .45rem 0 0; font: inherit; text-transform: none; white-space: normal; }
     .suiteAdmin .suiteSectionTabs > [aria-selected=true] { box-shadow: inset 0 -2px var(--suite-accent); background: var(--suite-surface); }
     .suiteAdmin .suiteSectionTabs > :focus-visible { outline-offset: -3px; }
+    .suiteAdmin .suiteSectionTabs > button { overflow-wrap: anywhere; }
+    .suiteAdmin .suiteSectionTabs > [aria-selected=true] { font-weight: 600; }
+    .suiteAdmin :is(.hubGrid > *, .inputContainer, .selectContainer) { min-inline-size: 0; }
+    .suiteAdmin :is(.inputLabel, .selectLabel, .fieldDescription, .suiteStatusBadge, button.raised) {
+        max-inline-size: 100%; box-sizing: border-box; overflow-wrap: anywhere; white-space: normal;
+    }
+    .suiteAdmin :is(button.raised, .suiteSectionTabs > button):disabled { cursor: default; opacity: .6; }
+    @media (hover: hover) {
+        .suiteAdmin .suiteSectionTabs > button:enabled:hover,
+        .suiteAdmin details.suiteCard > summary:hover { background: color-mix(in srgb, var(--suite-accent) 10%, transparent); }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+        :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch]::before { transition: inset-inline-start .14s ease-out; }
+        .suiteAdmin .suiteSectionTabs > button { transition: background-color .14s ease-out; }
+    }
     .suiteAdmin table { width: 100%; border-collapse: collapse; }
     .suiteAdmin th { text-align: start; font-size: .9em; }
     .suiteAdmin td, .suiteAdmin th { padding: .8rem; border-bottom: 1px solid var(--suite-line); vertical-align: top; }
@@ -99,7 +139,11 @@
         .suiteAdmin .content-primary { padding-inline: 1rem; }
         .suiteAdmin :is(form, .suiteCard) { padding: .85rem; }
         .suiteAdmin .hubGrid { grid-template-columns: minmax(0, 1fr); }
-        .suiteAdmin .suiteSectionTabs > button { padding-inline: .55em; }
+        .suiteAdmin .suiteSectionTabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); gap: .35rem; padding-block-end: .35rem; }
+        .suiteAdmin .suiteSectionTabs > button { padding-inline: .55em; border-radius: .45rem; }
+        .suiteAdmin :is(td, th) { padding: .55rem; }
+        .suiteAdmin button.raised { min-block-size: 2.75rem; max-inline-size: calc(100% - .5rem); }
+        .accountHubDialog { padding: 1rem; }
         .suiteAdmin .suiteHelpButton { min-height: 2rem; min-width: 2rem; }
         .suiteAdmin details.suiteCard > summary { min-block-size: 2.25rem; align-content: center; }
     }

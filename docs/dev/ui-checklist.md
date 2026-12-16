@@ -11,6 +11,20 @@ and user/admin roles, what changed, automated evidence and unverified boundaries
 Provide the relevant checks below rather than claiming every UI/theme was accepted.
 Backend changes also need this handoff when they alter frontend behaviour.
 
+## Suite settings and notices
+
+- **Administrators:** In Jellyfin Light and Dark, try the switches in Account
+  Hub → Invitation settings, Deletion Requests → Automatic rules, Manual rules
+  and Connections, Discord Bridge, Notifications, and Private SyncPlay settings
+  and Player Designer. Check narrow layouts, label clicks, Tab and Space, saved
+  values after reopening, and the disabled states for missing integrations.
+  Check that multi-select and secret-removal confirmations remain distinct.
+- **Members:** Try Deletion Requests → Preferences and the shared Notifications
+  bell in the Jellyfin web skin you use. Check that a burst of important notices
+  leaves the current toast in place while you use it, notices remain in the inbox,
+  and normal library additions do not interrupt playback. Check Inbox and History
+  navigation, keyboard dismissal, and warnings or errors beside affected actions.
+
 ## Deletion Requests authoring review
 
 - **Administrators, Automatic rules:** Open **Import / export rules** and compare

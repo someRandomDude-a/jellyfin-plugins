@@ -1,14 +1,23 @@
 # Published upgrade path
 
-## v1.2.2 candidate: metadata reevaluation
+## v1.3.0 candidate: settings and notifications
 
-The verified published baseline is v1.2.1. Metadata events, queue limits and
-connected-input evaluation change only runtime behavior. No migration or
-consolidation is needed; all persisted versions below remain unchanged.
+Compared with the published v1.2.2 source below, the candidate changes web
+assets and test infrastructure. No database, record or configuration version
+changes. Queue state stays at `4`, rule-owned workflows at `1` and automatic
+rules at `2`. There is no unpublished migration suffix to consolidate.
+
+## v1.2.2 metadata reevaluation
+
+The current published anchor is **v1.2.2**,
+`1c62cf09ba2ff3ada670eb8ca2bfbcd890c873a1`. The preceding published baseline
+was v1.2.1. Metadata events, queue limits and connected-input evaluation change
+only runtime behavior. No migration or consolidation was needed; all persisted
+versions below remain unchanged.
 
 ## v1.2.1 rule authoring
 
-The current published anchor is **v1.2.1**,
+The v1.2.1 published source is
 `06ae90e5bef3d4d1d8c3c6ca2459d44a69b33523`. This patch changes documentation,
 the Deletion Requests authoring UI and the fields emitted in automatic-rule
 exports. It adds no persisted migration: Queue state stays at `4`, SQLite journal

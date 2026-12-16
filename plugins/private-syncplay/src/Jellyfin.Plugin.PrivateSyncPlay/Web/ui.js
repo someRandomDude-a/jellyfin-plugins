@@ -47,6 +47,15 @@
         input.addEventListener('blur', () => { label.classList.remove(prefix + 'Focused'); label.classList.add(prefix + 'Unfocused'); });
     }
     function field(label, type, value, parent, id = 'pspField' + ++sequence) {
+        if (type === 'switch') {
+            const row = element('div', null, parent, 'checkboxContainer');
+            const caption = element('label', null, row);
+            const input = element('input', null, caption);
+            input.type = 'checkbox'; input.id = id; input.checked = !!value;
+            input.setAttribute('role', 'switch');
+            element('span', label, caption);
+            return input;
+        }
         if (type === 'checkbox') {
             const row = element('div', null, parent, 'checkboxContainer');
             const l = element('label', null, row, 'emby-checkbox-label');

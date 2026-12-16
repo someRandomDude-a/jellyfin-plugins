@@ -1,4 +1,4 @@
-"""Isolated Jellyfin 12.2 integration checks. Never point this at an existing server."""
+"""Isolated Jellyfin integration checks. Never point this at an existing server."""
 import json
 import time
 import urllib.error
@@ -64,10 +64,11 @@ print("PASS: native plugin loads, authenticated store opens, destructive executi
 pages = call("GET", "/web/ConfigurationPages?enableInMainMenu=true", token=admin)
 assert any(value(page, "Name") == "DeletionQueueAdmin" for page in pages)
 html = call("GET", "/web/ConfigurationPage?name=DeletionQueueAdmin", token=admin)
-assert "Authenticated transition journal" in html
-assert "Save policy" in html
-assert "dq-admin" not in html
-assert "getUrl('DeletionQueue/" in call("GET", "/web/ConfigurationPage?name=DeletionQueueAdmin.js", token=admin)
+assert 'src="configurationpage?name=DeletionQueueAdmin.js"' in html
+controller = call("GET", "/web/ConfigurationPage?name=DeletionQueueAdmin.js", token=admin)
+assert controller.strip() and not controller.lstrip().startswith("<")
+for resource in (html, controller):
+    assert "dq-admin" not in resource and admin not in resource and admin_id not in resource
 assert "dq-web-client" in call("GET", "/web/index.html")
 for removed in ("/DeletionQueue", "/DeletionQueue/ui", "/DeletionQueue/assets/user.js", "/DeletionQueue/assets/theme.js",
                 "/DeletionQueue/assets/native-styles", "/DeletionQueue/assets/queue.css"):

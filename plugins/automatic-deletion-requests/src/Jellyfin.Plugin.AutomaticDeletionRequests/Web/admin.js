@@ -85,10 +85,13 @@
     const normalize = value => Array.isArray(value) ? value.map(normalize) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key[0].toLowerCase() + key.slice(1), key.toLowerCase()==='trace' ? item : key.toLowerCase()==='sources'&&item ? Object.fromEntries(Object.entries(item).map(([id,position])=>[id,normalize(position)])) : normalize(item)])) : value;
     const button = (label, action) => { const stamp=epoch,holder = node('div'); holder.innerHTML = '<button is="emby-button" type="button" class="raised"></button>'; const b = holder.firstElementChild; b.textContent = label; b.addEventListener('click', event=>{if(!active||stamp!==epoch||!b.isConnected)return;if((ApiClient.accessToken?.()??null)!==session){hide();return;}edits.transaction(()=>action(event));}); return b; };
     function field(host, label, type, value, options) {
-        const row = node('div'); row.className = options ? 'selectContainer' : type === 'checkbox' ? 'checkboxContainer' : 'inputContainer';
-        row.innerHTML = type === 'checkbox' ? '<label><input is="emby-checkbox" type="checkbox"><span data-caption></span></label>' : options ? '<label></label><select is="emby-select"></select>' : '<label></label><input is="emby-input">';
+        const choice = type === 'checkbox' || type === 'switch';
+        const row = node('div'); row.className = options ? 'selectContainer' : choice ? 'checkboxContainer' : 'inputContainer';
+        if (type === 'switch') row.innerHTML = '<label><input role="switch" type="checkbox"><span data-caption></span></label>';
+        else if (choice) row.innerHTML = '<label><input is="emby-checkbox" type="checkbox"><span data-caption></span></label>';
+        else row.innerHTML = options ? '<label></label><select is="emby-select"></select>' : '<label></label><input is="emby-input">';
         const input = row.querySelector('input,select'), caption = row.querySelector('label'); input.id = 'ar-' + newId(); caption.htmlFor = input.id;
-        if (type === 'checkbox') { input.checked = !!value; row.querySelector('[data-caption]').textContent = label; }
+        if (choice) { input.checked = !!value; row.querySelector('[data-caption]').textContent = label; }
         else { caption.textContent = label; if (options) for (const [id, title] of options) { const option = node('option', title); option.value = id; input.append(option); } else input.type = type; input.value = value ?? ''; }
         // The shim uses these classes as its initialized marker. Do not add
         // emby-input/select/checkbox before its constructor has run.
@@ -145,7 +148,7 @@
                        el('arRuleCards').querySelector('[data-rule-target]')?.focus({ preventScroll: true });
                   });
                   target.dataset.ruleTarget = '';
-                  const enabled = field(card, 'Enable rule', 'checkbox', rule.enabled);enabled.disabled=!connected.length; enabled.onchange = () => { rule.enabled = enabled.checked; sync(true); };
+                  const enabled = field(card, 'Enable rule', 'switch', rule.enabled);enabled.disabled=!connected.length; enabled.onchange = () => { rule.enabled = enabled.checked; sync(true); };
                  if (!connected.length) card.append(node('p','Connect a library input to enable this rule.'));
                   const settings = node('details'); settings.className = 'dq-rule-options'; settings.append(node('summary','Removal request settings')); card.append(settings);
                   settings.dataset.ruleOptions = 'settings'; settings.open = expanded.has('settings');
@@ -156,7 +159,7 @@
                       detail: { id: rule.id, host: workflow }
                   })));
                   settings.append(configure, workflow);
-                  const review=field(settings,'Review matches before creating requests','checkbox',rule.reviewBeforeSubmission);review.onchange=()=>{rule.reviewBeforeSubmission=review.checked;sync();};
+                  const review=field(settings,'Review matches before creating requests','switch',rule.reviewBeforeSubmission);review.onchange=()=>{rule.reviewBeforeSubmission=review.checked;sync();};
                   const expiry=field(settings,'Expire request after days without a match','number',rule.noMatchDays??30);
                   expiry.min='1';expiry.max='365';expiry.step='1';expiry.required=true;expiry.onchange=()=>{if(expiry.reportValidity()){rule.noMatchDays=expiry.valueAsNumber;sync();}};
                   const help = window.SuiteAdminUI?.help?.('Reviewing a match creates a request. Removal still requires the configured checks.', 'About submission review');

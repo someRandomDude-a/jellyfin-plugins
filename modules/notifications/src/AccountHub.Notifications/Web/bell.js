@@ -261,7 +261,7 @@
     function close(restoreFocus = true) {
         closeMenus();if (panel) panel.hidden = true; settingsView = false;settingsTarget=null;focusedId=focusedRow=null;focusPending=false;focusNotice='';
         button?.setAttribute('aria-expanded', 'false');
-        if (historyView || blockedView) {
+        if (historyView || blockedView || skip > 0 || loadMoreRequested) {
             historyView=blockedView=false;historySearch=searchDraft='';
             resetInboxPage();
             refreshInbox();
@@ -375,14 +375,22 @@
         } }));
         return handled || Promise.reject(Error('Open the notification to review this request.'));
     }
+    function severityBadge(severity) {
+        if (!['warning', 'error', 'critical'].includes(severity)) return null;
+        const label = severity === 'warning' ? '⚠ Warning' : severity === 'critical' ? '! Critical' : '! Error';
+        const badge = element('span', label);
+        badge.className = 'notificationSeverity';
+        badge.dataset.severity = severity;
+        return badge;
+    }
     function showToast() {
         if(historyView||blockedView)return;
         const recent = rows.filter(row => !row.read && !row.event.retroactive && row.event.importance === 'high' &&
             !toasted.has(readKey(row)) && Date.now() - new Date(row.event.occurredAt).getTime() < 120000);
         for (const row of recent) toasted.add(readKey(row));
         while (toasted.size > 1000) toasted.delete(toasted.values().next().value);
-        const row = recent[0]; if (!row || !panel?.hidden) return;
-        toast?.remove(); clearTimeout(toastTimer);
+        const row = recent[0]; if (!row || !panel?.hidden || toast?.isConnected) return;
+        clearTimeout(toastTimer);
         toast = element('aside'); toast.className = 'dialog paperList notificationToast'; toast.setAttribute('aria-label', 'Notification');
         const current = toast, heading = element('div');
         heading.className = 'notificationToastHeading';
@@ -392,10 +400,13 @@
             current.remove();
             button?.focus({ preventScroll: true });
         }, 'toast-close'));
-        const text = element('p', copy.body); text.setAttribute('role', 'status'); text.hidden = !copy.body;
-        heading.firstElementChild.setAttribute('role', 'status');
+        const text = element('p', copy.body); text.hidden = !copy.body;
+        toast.setAttribute('role', 'status');
         const actions = element('div'); actions.className = 'notificationQuickActions';
-        current.append(heading, text, actions);
+        const severity = severityBadge(row.event.severity);
+        current.append(heading);
+        if (severity) current.append(severity);
+        current.append(text, actions);
         const destination = resolveLink(row.event.link);
         if(destination){const link=element('a','Open notification');link.className='emby-button button-flat notificationToastLink';link.href=destination;link.onclick=event=>openLink(row,event);actions.append(link);}
         else {const view=element('button','Open inbox');view.className='emby-button button-flat';view.onclick=()=>{markOpened(row);openInbox();render();};actions.append(view);}
@@ -653,8 +664,12 @@
                    excerpt.className = 'notificationExcerpt'; main.append(excerpt);
                }
             const when = element('time', time.relative); when.title = time.exact; when.setAttribute('aria-label', time.exact); if (time.iso) when.setAttribute('datetime', time.iso); main.append(when); item.append(main);
-               if (usesCanvas) { main.classList.add('notificationMainCanvas');window.NotificationCard.render(main, { ...row.event, title: copy.title, body: copy.body }, { image: () => { const holder=element('div');addMediaImage(row,holder);return holder.querySelector('img'); } }); main.append(when); }
-               else addMediaImage(row,main);
+                if (usesCanvas) { main.classList.add('notificationMainCanvas');window.NotificationCard.render(main, { ...row.event, title: copy.title, body: copy.body }, { image: () => { const holder=element('div');addMediaImage(row,holder);return holder.querySelector('img'); } }); main.append(when); }
+                else addMediaImage(row,main);
+                if (!inviteRequest && !inviteLink) {
+                    const severity = severityBadge(row.event.severity);
+                    if (severity) main.append(severity);
+                }
                if (blockedView && scope && !mainLink) {
                    const review = element('button', 'Review notification settings');
                    review.className = 'emby-button button-flat notificationAction';

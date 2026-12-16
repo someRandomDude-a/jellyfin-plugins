@@ -171,7 +171,16 @@
         title.htmlFor = id; input.id = id; if (type !== 'textarea') input.type = type; input.value = value ?? ''; input.maxLength = type === 'textarea' ? 262144 : 2000;
         input.addEventListener('input', () => { action(type === 'number' ? input.valueAsNumber : input.value); changed(); }); wrap.append(title, input); if (help) wrap.dataset.help = help; parent.append(wrap); return input;
     }
-    function check(parent, label, value, action) { const wrap = make('div', undefined, 'checkboxContainer'); wrap.innerHTML = '<label><input is="emby-checkbox" type="checkbox"><span></span></label>'; const input = wrap.querySelector('input'); wrap.querySelector('span').textContent = label; input.checked = !!value; input.addEventListener('change', () => { action(input.checked); changed(); }); parent.append(wrap); return input; }
+    function toggle(parent, label, value, action) {
+        const wrap = make('div', undefined, 'checkboxContainer');
+        wrap.innerHTML = '<label><input role="switch" type="checkbox"><span></span></label>';
+        const input = wrap.querySelector('input');
+        wrap.querySelector('span').textContent = label;
+        input.checked = !!value;
+        input.addEventListener('change', () => { action(input.checked); changed(); });
+        parent.append(wrap);
+        return input;
+    }
     function select(parent, label, options, value, action) {
         const wrap = make('div', undefined, 'selectContainer'), id = 'dq-select-' + newId(); wrap.innerHTML = '<label></label><select is="emby-select"></select>'; const title = wrap.querySelector('label'), input = wrap.querySelector('select'); title.textContent = label; title.htmlFor = id; input.id = id;
         for (const choice of options) { const o = make('option', choice.label ?? choice); o.value = choice.value ?? choice; input.append(o); }
@@ -301,9 +310,10 @@
         if(restoreFocus&&selectedNode)body.querySelector('[data-node-id="'+selectedNode+'"]')?.focus({preventScroll:true});
         paintSignals();schedulePreview();
     }
+    const booleanValues = [{ value: 'false', label: 'False' }, { value: 'true', label: 'True' }];
     function renderOwnedWorkflow(workflow, open) {
         const title = make('h3', 'Request workflow'); title.dataset.handlerTitle = ''; title.tabIndex = -1; body.append(title);
-        if (workflow.ruleId) check(body, 'Allow this rule to create requests', workflow.enabled, value => { workflow.enabled = value; });
+        if (workflow.ruleId) toggle(body, 'Allow this rule to create requests', workflow.enabled, value => { workflow.enabled = value; });
         const delays = workflow.graph.nodes.filter(node => node.kind === 'Delay');
         if (delays.length === 1 && delays[0].delaySeconds % 3600 === 0) {
             const delay = field(body, 'Wait before removal (hours)', delays[0].delaySeconds / 3600,
@@ -795,16 +805,16 @@
             if (mode === 'RemoveMedia') parent.append(make('small', 'Existing removal safeguards still apply.'));
         }
         if (n.kind === 'Fact') select(parent, 'Metadata field', catalog.facts.map(f => ({ value: f.id, label: f.label + ' · ' + f.type })), n.field, id => { const f = catalog.facts.find(f => f.id === id); changeType(n, { field: id, factType: f.type, ...(n.field === approvalFact ? { name: f.label } : {}) }); });
-        if(n.kind==='Literal'){const connected=graph().wires.some(w=>w.from===n.id);if(connected)parent.append(make('span',n.factType||'Boolean','dq-preview-badge dq-value-type'));else select(parent,'Value type',['Boolean','Number','Text','Date'],n.factType||'Boolean',v=>{if(!graph().wires.some(w=>w.from===n.id))changeType(n,literalForType(n,v)||{});});if(n.factType==='Number')field(parent,'Value',n.number||0,v=>n.number=v,'number');else if(n.factType==='Text')field(parent,'Value',n.text||'',v=>n.text=v);else if(n.factType==='Date')field(parent,'Value (ISO 8601)',n.date||'',v=>n.date=v||null);else check(parent,'Value',n.value,v=>n.value=v);}
+        if(n.kind==='Literal'){const connected=graph().wires.some(w=>w.from===n.id);if(connected)parent.append(make('span',n.factType||'Boolean','dq-preview-badge dq-value-type'));else select(parent,'Value type',['Boolean','Number','Text','Date'],n.factType||'Boolean',v=>{if(!graph().wires.some(w=>w.from===n.id))changeType(n,literalForType(n,v)||{});});if(n.factType==='Number')field(parent,'Value',n.number||0,v=>n.number=v,'number');else if(n.factType==='Text')field(parent,'Value',n.text||'',v=>n.text=v);else if(n.factType==='Date')field(parent,'Value (ISO 8601)',n.date||'',v=>n.date=v||null);else select(parent,'Value',booleanValues,String(!!n.value),v=>{n.value=v==='true';changed();});}
         if (n.kind === 'Users' || n.kind === 'Condition' && n.inputType === 'Users') users(parent, 'Users', n.users || [], ids => n.users = ids);
         if (n.kind === 'Condition') {
-            check(parent, 'Check selected users’ last play of this media', n.field === lastPlayed, v => changeType(n, { field: v ? lastPlayed : null, inputType: v ? 'UserDates' : 'Boolean', operator: v ? 'older-days' : 'equals', number: v ? 30 : 0, compareWithInput: false }));
+            toggle(parent, 'Check selected users’ last play of this media', n.field === lastPlayed, v => changeType(n, { field: v ? lastPlayed : null, inputType: v ? 'UserDates' : 'Boolean', operator: v ? 'older-days' : 'equals', number: v ? 30 : 0, compareWithInput: false }));
             if (n.field !== lastPlayed) select(parent, 'Input type', catalog.comparisons.map(c => c.type), n.inputType || 'UserNumbers', v => changeType(n, { inputType: v, operator: 'equals' }));
             const comparisons=catalog.comparisons.find(c => c.type === (n.inputType || 'UserNumbers')).operators;
             select(parent, 'Comparison', comparisons.map(op=>({value:op,label:op==='is-unknown'?'Is Unknown':op})), n.operator || 'equals', v => changeType(n,v==='is-unknown'?{operator:v,compareWithInput:false}:{operator:v}));
-            if (n.field !== lastPlayed && n.operator !== 'is-unknown') check(parent, 'Compare with wired reference', n.compareWithInput, v => changeType(n, { compareWithInput: v }));
+            if (n.field !== lastPlayed && n.operator !== 'is-unknown') toggle(parent, 'Compare with wired reference', n.compareWithInput, v => changeType(n, { compareWithInput: v }));
             const referenceType=ports({...n,compareWithInput:true},false).reference;if(n.operator!=='is-unknown'&&['Boolean','Number','Date','Text'].includes(referenceType))button(parent,'Use value node',()=>{if(g.nodes.length>=128)return;const position=window.RemovalCanvas.nearInput(g.nodes,n,node=>{const card=body.querySelector('[data-node-id="'+node.id+'"]');return {width:card?.offsetWidth||300,height:card?.offsetHeight||180};}),literal=newNode('Literal',referenceType,position.x,position.y);literal.number=n.number||0;literal.text=n.text||'';literal.value=n.value||false;literal.date=n.date||new Date().toISOString();n.compareWithInput=true;g.nodes.push(literal);g.wires=g.wires.filter(w=>!(w.to===n.id&&w.input==='reference'));g.wires.push({from:literal.id,output:'value',to:n.id,input:'reference'});selectedNode=literal.id;changed();render();});
-            if (!n.compareWithInput && n.operator !== 'is-unknown') { if (['Boolean', 'UserBooleans'].includes(n.inputType)) check(parent, 'Expected true', n.value, v => n.value = v); else if (n.inputType === 'Text') field(parent, 'Expected text', n.text, v => n.text = v); else if (['Date', 'UserDates'].includes(n.inputType) && !['older-days', 'newer-days'].includes(n.operator)) field(parent, 'Expected date (ISO 8601)', n.date, v => n.date = v || null); else if (n.inputType !== 'Users') field(parent, 'Number / age in days', n.number || 0, v => n.number = v, 'number'); }
+            if (!n.compareWithInput && n.operator !== 'is-unknown') { if (['Boolean', 'UserBooleans'].includes(n.inputType)) select(parent, 'Expected value', booleanValues, String(!!n.value), v => { n.value = v === 'true'; changed(); }); else if (n.inputType === 'Text') field(parent, 'Expected text', n.text, v => n.text = v); else if (['Date', 'UserDates'].includes(n.inputType) && !['older-days', 'newer-days'].includes(n.operator)) field(parent, 'Expected date (ISO 8601)', n.date, v => n.date = v || null); else if (n.inputType !== 'Users') field(parent, 'Number / age in days', n.number || 0, v => n.number = v, 'number'); }
         }
         if (n.kind === 'Decoder') { select(parent, 'Mode', ['Pulse', 'Step'], n.mode || 'Pulse', v => { n.mode = v; changed(); }); const count=field(parent, 'Exact notification count', n.number || 0, v => n.number = v, 'number', 'Pulse latches once; Step is true each time this exact count is observed.');count.min='0';count.max='2147483647';count.step='1'; }
         if (n.kind === 'Delay') {
@@ -864,7 +874,7 @@
         const name = field(row, 'Name', entry.name, v => { entry.name = v; paintOverview(); });
         name.maxLength = 100; name.required = true;
         field(row, 'Description', entry.description, v => { entry.description = v; paintOverview(); }).maxLength = 1000;
-        check(row, 'Enabled', entry.enabled !== false, v => {
+        toggle(row, 'Enabled', entry.enabled !== false, v => {
             entry.enabled = v;
             config.handlers.find(workflow => workflow.id === entry.handlerId).enabled = v;
             paintOverview();

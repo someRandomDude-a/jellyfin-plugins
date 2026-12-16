@@ -12,13 +12,13 @@
       <input id="bridgeConfirm" class="bridgeConfirm" type="hidden"/>
       </fieldset>
        <fieldset class="bridgeSection"><legend>Bot</legend>
-        <div class="checkboxContainer"><label><input type="checkbox" is="emby-checkbox" class="bridgeEnabled"/><span>Enable bot</span></label></div>
+        <div class="checkboxContainer"><label><input type="checkbox" role="switch" class="bridgeEnabled"/><span>Enable bot</span></label></div>
         <p class="bridgeBotState" role="status"></p>
         <div class="bridgeActions"><button type="button" is="emby-button" class="emby-button button-flat bridgeTestConnection"><span class="emby-button-foreground">Test connection</span></button><p data-help-for=".bridgeTestConnection">Checks saved bot settings without sending messages.</p></div>
          <p class="bridgeConnectionResult" role="status"></p>
          <p class="bridgeDeliveryLink" hidden><a href="#/configurationpage?name=Notifications">Manage Discord routes and signed webhooks in Notifications</a></p>
-        <div class="checkboxContainer" data-help="Let people link or unlink their accounts, check the link, request recovery and create signup invitations if allowed. Requires Account Hub. Discord roles don't grant Jellyfin access."><label><input type="checkbox" is="emby-checkbox" class="bridgeSelfService" disabled/><span>Enable account commands</span></label><p class="fieldDescription bridgeIdentityReason">Checking Account Hub…</p></div>
-        <div class="checkboxContainer" data-help="Let people send watch-party invitations from Discord. Requires Account Hub and Private SyncPlay. Jellyfin still checks access to the video."><label><input type="checkbox" is="emby-checkbox" class="bridgeWatchParty" disabled/><span>Enable watch-party commands</span></label><p class="fieldDescription bridgePartyReason">Checking Private SyncPlay…</p></div>
+        <div class="checkboxContainer" data-help="Let people link or unlink their accounts, check the link, request recovery and create signup invitations if allowed. Requires Account Hub. Discord roles don't grant Jellyfin access."><label><input type="checkbox" role="switch" class="bridgeSelfService" aria-describedby="bridgeIdentityReason" disabled/><span>Enable account commands</span></label><p id="bridgeIdentityReason" class="fieldDescription bridgeIdentityReason">Checking Account Hub…</p></div>
+        <div class="checkboxContainer" data-help="Let people send watch-party invitations from Discord. Requires Account Hub and Private SyncPlay. Jellyfin still checks access to the video."><label><input type="checkbox" role="switch" class="bridgeWatchParty" aria-describedby="bridgePartyReason" disabled/><span>Enable watch-party commands</span></label><p id="bridgePartyReason" class="fieldDescription bridgePartyReason">Checking Private SyncPlay…</p></div>
       </fieldset>
        <details class="suiteCard"><summary>Discord permissions</summary><fieldset class="bridgeSection" aria-label="Discord permissions">
         <p class="fieldDescription" data-help-for="#bridgePermissionUser">Choose what everyone can do, or set a different rule for one user. Jellyfin access rules still apply.</p>
@@ -38,18 +38,18 @@
       <div class="inputContainer"><label class="inputLabel" for="bridgeInviteDefaultExpiry">Default expiry (minutes)</label><input is="emby-input" id="bridgeInviteDefaultExpiry" class="bridgeInviteDefaultExpiry" type="number" min="15" max="43200" required/></div>
       <div class="inputContainer"><label class="inputLabel" for="bridgeInviteMaxExpiry">Maximum expiry (minutes)</label><input is="emby-input" id="bridgeInviteMaxExpiry" class="bridgeInviteMaxExpiry" type="number" min="15" max="43200" required/></div></div></fieldset>
        <fieldset class="bridgeSection" data-bridge-feature="watchparty"><legend>Watch-party invitations · /watchparty</legend><p data-help-details="How invitations are shared">Uses an active or recent playback device. Posts in the current approved channel, or sends a DM if you select a user.</p>
-       <div class="checkboxContainer" data-help="Let people invite guests without Jellyfin accounts. The person inviting must also have permission in Private SyncPlay."><label><input is="emby-checkbox" class="bridgePartyGuests" type="checkbox"/><span>Enable guest viewer invite</span></label></div><div class="bridgeFieldGrid">
+       <div class="checkboxContainer" data-help="Let people invite guests without Jellyfin accounts. The person inviting must also have permission in Private SyncPlay."><label><input role="switch" class="bridgePartyGuests" type="checkbox"/><span>Allow guest invitations</span></label></div><div class="bridgeFieldGrid">
       <div class="inputContainer"><label class="inputLabel" for="bridgePartyUses">Party invitation uses</label><input is="emby-input" id="bridgePartyUses" class="bridgePartyUses" type="number" min="1" max="100" required/></div>
        <div class="inputContainer"><label class="inputLabel" for="bridgePartyExpiry">Party expiry (minutes)</label><input is="emby-input" id="bridgePartyExpiry" class="bridgePartyExpiry" type="number" min="1" max="1440" required/></div></div></fieldset></details>
        <details class="suiteCard"><summary>Library announcements</summary><fieldset class="bridgeSection" aria-label="Library announcements">
        <p class="bridgeLibraryStatus fieldDescription" role="status"></p>
-       <div class="checkboxContainer"><label><input type="checkbox" is="emby-checkbox" class="bridgeLibraryEnabled"/><span>Announce new library additions</span></label></div>
-      <div class="checkboxContainer"><label><input type="checkbox" is="emby-checkbox" class="bridgeLibraryEpisodes"/><span>New episodes</span></label></div>
-      <div class="checkboxContainer"><label><input type="checkbox" is="emby-checkbox" class="bridgeLibraryMovies"/><span>New movies</span></label></div>
+       <div class="checkboxContainer"><label><input type="checkbox" role="switch" class="bridgeLibraryEnabled"/><span>Announce new library additions</span></label></div>
+      <div class="checkboxContainer"><label><input type="checkbox" role="switch" class="bridgeLibraryEpisodes"/><span>Announce new episodes</span></label></div>
+      <div class="checkboxContainer"><label><input type="checkbox" role="switch" class="bridgeLibraryMovies"/><span>Announce new movies</span></label></div>
         <div class="selectContainer" data-help="Choose the libraries whose new movies or episodes may be posted."><label class="selectLabel" for="bridgeLibraryFolders">Libraries to announce</label><select is="emby-select" id="bridgeLibraryFolders" class="bridgeLibraryFolders" multiple size="5"></select></div>
          <fieldset class="bridgeChannelSelection"><legend>Announcement channels</legend><div class="bridgeLibraryChannels"></div><p class="bridgeLibraryChannelStatus" role="status"></p></fieldset>
-       <div class="checkboxContainer"><label><input type="checkbox" is="emby-checkbox" class="bridgeLibraryDisclosure"/><span>Share titles and episode details with all channel members</span></label></div>
-        <div class="checkboxContainer" data-help="Uploads the movie poster or episode image to Discord. Give the bot Attach Files permission. If Jellyfin has no usable artwork, the announcement still posts."><label><input type="checkbox" is="emby-checkbox" class="bridgeLibraryArtwork"/><span>Share artwork with all channel members</span></label></div>
+        <div class="checkboxContainer"><label><input type="checkbox" role="switch" class="bridgeLibraryDisclosure"/><span>Share titles and episode details with all channel members</span></label></div>
+        <div class="checkboxContainer" data-help="Uploads the movie poster or episode image to Discord. Give the bot Attach Files permission. If Jellyfin has no usable artwork, the announcement still posts."><label><input type="checkbox" role="switch" class="bridgeLibraryArtwork"/><span>Share artwork with all channel members</span></label></div>
         <details class="suiteCard bridgeEmbedEditor">
           <summary>Customize announcement embed</summary>
           <div class="textareaContainer">
