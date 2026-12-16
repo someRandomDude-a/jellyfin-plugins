@@ -67,47 +67,38 @@ test('handler keyboard deletion, Undo and Redo return focus to the canvas withou
     assert.equal(node(), null);
     assert.equal(calls.length, 1);
 });
-test('handler draft movement and cancellation only persist on explicit save and preserve wiring', async t => {
+test('disabled workflow: Undo cancels a disconnect and Redo persists only the removed wire on explicit save', async t => {
     const data = fixture();
+    data.configuration.entryPoints[0].enabled = false;
+    data.configuration.handlers[0].enabled = false;
     const { w, calls } = await setup(t, call => call.method === 'GET' ? data : { configuration: call.body.configuration });
-    const card = id => w.document.querySelector(`[data-node-id=${id}]`);
-    const send = (element, type, clientX, clientY, keys = {}) =>
-        element.dispatchEvent(new w.MouseEvent(type, { clientX, clientY, bubbles: true, cancelable: true, ...keys }));
-    const drag = finish => {
-        send(card('start'), 'pointerdown', 60, 60);
-        send(card('start'), 'pointermove', 110, 80);
-        send(card('start'), finish, 110, 80);
-    };
+    const disconnect = () => w.document.querySelector('[data-node-id=wait] .dq-eject').click();
+    const original = structuredClone(data.configuration.handlers[0].graph);
     const saves = () => calls.filter(call => call.method === 'PUT');
-    send(card('start'), 'click', 60, 60, { ctrlKey: true });
-    send(card('wait'), 'click', 520, 60, { metaKey: true });
-    drag('pointercancel');
+    disconnect();
+    historyKey(w, 'undo');
     assert.equal(saves().length, 0);
     button(w, 'Save handlers and entry points').click();
     await turn();
     assert.equal(saves().length, 1);
-    const original = data.configuration.handlers[0].graph;
     assert.deepEqual(saves()[0].body.configuration.handlers[0].graph, original);
 
-    // A committed drag is one draft transaction. Undo cancels the whole payload
-    // change; Redo restores it without changing the graph's meaning or saving.
-    send(card('start'), 'click', 60, 60, { ctrlKey: true });
-    send(card('wait'), 'click', 520, 60, { metaKey: true });
-    drag('pointerup');
-    historyKey(w, 'undo', card('start'));
-    historyKey(w, 'redo', card('start'));
+    disconnect();
+    historyKey(w, 'undo');
+    historyKey(w, 'redo');
     assert.equal(saves().length, 1);
     button(w, 'Save handlers and entry points').click();
     await turn();
     assert.equal(saves().length, 2);
     const updated = saves()[1].body.configuration.handlers[0].graph;
-    assert.notDeepEqual(updated.nodes, original.nodes);
-    assert.deepEqual(updated.wires, original.wires);
+    assert.deepEqual(updated, { ...original, wires: [] });
 });
 test('handler input-first drag adapts a free value atomically and cancelled drags retain wires',async t=>{
     const data=fixture();data.templates.push({kind:'Literal',inputs:{},outputs:{value:'Boolean'}});data.configuration.handlers[0].graph.nodes.push({id:'v',kind:'Literal',factType:'Text',text:'draft',x:40,y:300});
     const {w,calls}=await setup(t,c=>c.method==='GET'?data:undefined);const drag=finish=>{const output=w.document.querySelector('[data-node-id=v] [data-output]');output.getBoundingClientRect=()=>({x:190,y:90,width:20,height:20});w.document.querySelector('[data-node-id=wait] [data-input]').dispatchEvent(new w.MouseEvent('pointerdown',{button:0,bubbles:true,cancelable:true,clientX:20,clientY:20}));const viewport=w.document.querySelector('.dq-workflow-viewport');viewport.dispatchEvent(new w.MouseEvent('pointermove',{bubbles:true,clientX:200,clientY:100}));viewport.dispatchEvent(new w.MouseEvent(finish?'pointerup':'pointercancel',{bubbles:true,clientX:200,clientY:100}));};
-    drag(true);assert(w.document.querySelector('.dq-wire-hit[data-from=v]'));assert.equal(w.document.querySelector('[data-node-id=v] .dq-value-type').textContent,'Boolean');assert(!w.document.querySelector('[data-node-id=v] select'));drag(false);assert(w.document.querySelector('.dq-wire-hit[data-from=v]'));
+    drag(true);assert(w.document.querySelector('.dq-wire-hit[data-from=v]'));assert.equal(w.document.querySelector('[data-node-id=v] .dq-value-type').textContent,'Boolean');
+    assert.deepEqual([...w.document.querySelectorAll('[data-node-id=v] select option')].map(option => option.value), ['false', 'true'], 'A wired literal can change value but cannot change type');
+    drag(false);assert(w.document.querySelector('.dq-wire-hit[data-from=v]'));
     historyKey(w,'undo');assert(!w.document.querySelector('.dq-wire-hit[data-from=v]'));assert(w.document.querySelector('.dq-wire-hit[data-from=start]'));assert.equal(w.document.querySelector('[data-node-id=v] select').value,'Text');assert.equal(calls.length,1);
 });
 test('handler shared value cannot change type to satisfy a conflicting input-first connection',async t=>{

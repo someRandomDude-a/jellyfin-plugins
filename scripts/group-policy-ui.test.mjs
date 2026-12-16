@@ -30,6 +30,32 @@ async function mount(request, options = {}) {
     const click = async text => { const b = [...dom.window.document.querySelectorAll('button')].find(n => n.textContent === text || n.getAttribute('aria-label') === text); assert(b, text); b.click(); await turn(); await turn(); };
     return { dom, signal, click };
 }
+test('Import uses the selected account only, excludes the owner and keeps the change in the draft', async () => {
+    const reads = [], writes = [];
+    const h = await mount(async (path, method) => {
+        if (method && method !== 'GET') writes.push(path);
+        if (path.startsWith('users?')) return { items: [
+            { id: 'owner', username: 'Protected' }, { id: 'first', username: 'Member' },
+            { id: 'second', username: 'Member <2>' }
+        ], total: 3 };
+        if (path.startsWith('group-policy/template-source/')) {
+            reads.push(path);
+            return { managedFields: { EnableRemoteAccess: false } };
+        }
+        return { items: [], total: 0 };
+    }, { ownerId: 'owner' });
+    try {
+        const doc = h.dom.window.document;
+        await h.click('Create access template');
+        await h.click('Import from user');
+        assert(!doc.querySelector('[aria-label="Import from Protected"]'));
+        await h.click('Import from Member <2>');
+        assert.deepEqual(reads, ['group-policy/template-source/second']);
+        const access = [...doc.querySelectorAll('label')].find(n => n.textContent === 'Enable Remote Access');
+        assert.equal(access.control.value, 'false');
+        assert.deepEqual(writes, []);
+    } finally { h.dom.window.close(); }
+});
 test('Template editor saves typed access, with no separate browser-side apply command', async () => {
     const calls = [];
     const h = await mount(async (path, method, payload, proof) => { calls.push({ path, method, payload, proof }); if (path === 'workspace') return { revision: 8 }; return { items: [], total: 0 }; });

@@ -125,6 +125,52 @@ public sealed class DiagnosticsTests:IDisposable
         // The caller gets an opaque correlation ID, not a false promise that an
         // exhausted diagnostics store retained it. Original history remains intact.
     }
+    [Fact] public void StartupTrimsOldBucketsAndNewDebugWritesCannotEvictOtherSourcesOrFailures()
+    {
+        var store = new Jellyfin.Diagnostics.DiagnosticStore(root);
+        Assert.True(store.Configure(1,"debug"));
+        var now=DateTimeOffset.UtcNow;
+        var error=Guid.NewGuid().ToString("D");
+        var other=Guid.NewGuid().ToString("D");
+        store.Record(new(error,"notifications","error","failed","test",now.AddDays(-2)));
+        store.Record(new(other,"account-hub","debug","detail","test",now.AddDays(-2)));
+        using var db=new SqliteConnection("Pooling=False;Data Source="+Path.Combine(root,"diagnostics.db"));
+        db.Open();
+        using var command=db.CreateCommand();
+        command.CommandText="""
+            WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<80)
+            INSERT INTO diagnostics SELECT 'old'||n,'notifications','debug',code,operation,created,json FROM diagnostics,seq WHERE id=$id;
+            INSERT INTO diagnostics SELECT 'expired','account-hub','error',code,operation,'2000-01-01',json FROM diagnostics WHERE id=$id;
+            """;
+        command.Parameters.AddWithValue("$id",other);
+        command.ExecuteNonQuery();
+        store.Maintain();
+        command.CommandText="SELECT count(*) FROM diagnostics";
+        Assert.Equal(66L,command.ExecuteScalar());
+        var newest=Guid.NewGuid().ToString("D");
+        store.Record(new(newest,"notifications","debug","detail","test",now,Frames:new string('中',4096)));
+        Assert.Equal(66L,command.ExecuteScalar());
+        Assert.Single(store.Search(error,"notifications","error",0));
+        Assert.Single(store.Search(other,"account-hub","debug",0));
+        Assert.Null(Assert.Single(store.Search(newest,"notifications","debug",0)).Frames);
+        Assert.Equal("debug",store.Settings().MinimumLevel);
+    }
+    [Fact] public void RepeatedBackgroundWarningsAreSampledWithoutHidingEscalation()
+    {
+        var services=new ServiceCollection();
+        var paths=new Mock<IApplicationPaths>();
+        paths.SetupGet(value=>value.PluginConfigurationsPath).Returns(root);
+        services.AddSingleton(paths.Object);
+        Assembly.GetType("Jellyfin.PluginSupport.SuiteDiagnostics",true)!.GetMethod("Register",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,[services,"notifications"]);
+        using var provider=services.BuildServiceProvider();
+        var logger=Assert.Single(provider.GetServices<ILoggerProvider>()).CreateLogger("Jellyfin.Plugin.Notifications.Worker");
+        for (var i=0;i<20;i++) logger.LogWarning(7,"Worker unavailable");
+        logger.LogError(7,"Worker failed");
+        logger.LogError(8,"Another failure");
+        var records=provider.GetRequiredService<Jellyfin.Diagnostics.DiagnosticStore>().Search("","notifications","",0);
+        Assert.Single(records,record=>record.Level=="warning");
+        Assert.Equal(2,records.Count(record=>record.Level=="error"));
+    }
     [Fact] public void DiagnosticsExcludeExpiredPublishedRowsAndPruneThemOnTheNextWrite()
     {
         var store = new Jellyfin.Diagnostics.DiagnosticStore(root);

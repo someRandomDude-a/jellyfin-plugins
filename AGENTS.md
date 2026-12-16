@@ -172,8 +172,8 @@ the approved task rather than treating the old implementation as the policy.
   from the published release inventory and immutable source, not GitHub's Latest
   marker or an unpublished local tag. Record the release tag, commit, format
   baselines and final consolidated revisions in the migration review/status guides.
-  The recorded release anchor is **v1.2.1**, commit
-  **06ae90e5bef3d4d1d8c3c6ca2459d44a69b33523**; reverify it before consolidation and
+  The recorded release anchor is **v1.2.2**, commit
+  **1c62cf09ba2ff3ada670eb8ca2bfbcd890c873a1**; reverify it before consolidation and
   update this anchor when a newer actual release is published. Details belong in
   `docs/dev/migration-consolidation-review.md` and `docs/dev/review-status.md`.
 - After every authorized release is actually published, update the recorded anchor

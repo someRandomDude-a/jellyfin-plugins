@@ -105,6 +105,7 @@ public sealed class NotificationWorker(IServiceProvider services, ILogger<Notifi
     {
         // Resolve protected storage lazily: corrupt/missing plugin state must not
         // prevent Jellyfin or unrelated plugins from starting.
+        var warning=new Jellyfin.PluginSupport.WorkerWarning();
         while(!token.IsCancellationRequested)
         {
             try {
@@ -114,7 +115,7 @@ public sealed class NotificationWorker(IServiceProvider services, ILogger<Notifi
                 finally { await worker.StopAsync(CancellationToken.None); }
             }
             catch(OperationCanceledException)when(token.IsCancellationRequested){break;}
-            catch { logger.LogWarning("Notifications unavailable; restore its original storage and keys. No state was reset."); }
+            catch { if(warning.Due()) logger.LogWarning("Notifications unavailable; restore its original storage and keys. No state was reset."); }
             try{await Task.Delay(TimeSpan.FromSeconds(30),token);}catch(OperationCanceledException)when(token.IsCancellationRequested){break;}
         }
     }

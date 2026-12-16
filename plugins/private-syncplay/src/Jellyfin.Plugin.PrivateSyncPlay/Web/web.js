@@ -617,6 +617,7 @@
         return (parties, canBrowsePrivateParties) => {
             const label = canBrowsePrivateParties ? 'Parties' : 'Public parties';
             heading.textContent = label;
+            heading.hidden = !parties.length;
             scroll.setAttribute('aria-label', label);
             table.setAttribute('aria-label', label);
             scroll.hidden = !parties.length;
@@ -792,8 +793,8 @@
                     });
                 }
                 const updateInvites = me.party.isOwner ? inviteEditor(panel, panel.partyPane) : null;
-                const updateMembers = memberTable(panel, me, disclosure('Party members', panel.partyPane));
-                const updatePermissions = me.party.isOwner ? ownerManagement(panel, me, disclosure('Party permissions', panel.partyPane)) : null;
+                const updateMembers = memberTable(panel, me, disclosure('Members', panel.partyPane));
+                const updatePermissions = me.party.isOwner ? ownerManagement(panel, me, disclosure('Permissions', panel.partyPane)) : null;
                 const footer = UI.element('div', null, panel.partyPane, 'privateSyncPlayFooter');
                 action('Leave party', footer, async () => { await request('SyncPlay/Leave', 'POST'); panel.dialog.close(); }, 'delete', 'leave-party');
                 if (me.party.isOwner) action('End party', footer, () => confirm('End this party?',
@@ -976,9 +977,14 @@
         button.title = 'Watch parties';
         button.setAttribute('aria-label', 'Watch parties');
         button.setAttribute('aria-haspopup', 'dialog');
-        const svg = native.querySelector('svg')?.cloneNode(false);
-        if (svg) {
-            svg.setAttribute('aria-hidden', 'true'); svg.removeAttribute('data-testid');
+        if (native.querySelector('svg')) {
+            // An avatar fallback uses percentages relative to its missing avatar wrapper.
+            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            svg.setAttribute('viewBox', '0 0 24 24');
+            svg.setAttribute('width', '24');
+            svg.setAttribute('height', '24');
+            svg.setAttribute('fill', 'currentColor');
+            svg.setAttribute('aria-hidden', 'true');
             const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
             path.setAttribute('d', 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6M3 20v-3c0-4 12-4 12 0v3zM17 7h6v2h-6zM19 5h2v6h-2z');
             svg.append(path); button.append(svg);

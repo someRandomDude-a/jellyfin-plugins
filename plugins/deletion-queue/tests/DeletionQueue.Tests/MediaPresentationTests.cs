@@ -150,6 +150,17 @@ public sealed class MediaPresentationTests : IDisposable
         Assert.DoesNotContain(movie.Id, members);
     }
 
+    [Fact] public async Task LargeArtworkCatalogPersistsAndDuplicateIdentifiersCannotReplaceIt()
+    {
+        var presets = Enumerable.Range(0, 75).Select(i => new ArtworkPreset("design"+i, "Design", new(), new(), [])).ToArray();
+        var saved = await service.SaveAsync(new() { ArtworkPresets = presets }, () => {}, default);
+        var invalid = saved with { ArtworkPresets = [..presets, presets[0]] };
+        await Assert.ThrowsAsync<QueueException>(() => service.SaveAsync(invalid, () => {}, default));
+        var retained = runtime.Read().Presentation.Settings;
+        Assert.Equal(saved.Revision, retained.Revision);
+        Assert.Equal(presets.Select(p=>p.Id), retained.ArtworkPresets!.Select(p=>p.Id));
+    }
+
     [Fact] public async Task UnrelatedPresetEditsPreserveRuleIntentsButChangedTypesDoNot()
     {
         var template = new OverlayTemplate(Text: "{score}");

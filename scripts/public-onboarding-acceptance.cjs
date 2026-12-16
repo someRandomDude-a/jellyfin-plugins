@@ -69,7 +69,7 @@ const {openBrowserRelay}=require('./browser-relay.cjs');
         await admin.getByRole('button',{name:'User Menu',exact:true}).click();
         await admin.getByText('My invitations',{exact:true}).click();
         const mine=admin.getByRole('dialog',{name:/My invitations/i});
-        await mine.getByRole('heading',{name:'Your invitations',exact:true}).waitFor();
+        await mine.locator('.hubInviteRow').first().waitFor();
         assert.equal(await mine.getByRole('textbox',{name:'Signup link',exact:true}).count(),0);
         await mine.getByRole('button',{name:'Close',exact:true}).click();
         const hash=signupUrl.hash;

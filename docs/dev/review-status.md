@@ -7,8 +7,105 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 
 ## Current suite
 
-### v1.2.2 candidate: bounded metadata reevaluation
+### v1.3.1 candidate
 
+- Diagnostics cleanup runs on startup and retained writes. It targets only
+  the suite diagnostics database. See [retention](../main/plugin-storage-recovery.md#diagnostic-retention).
+  No new persistence revision since v1.2.2.
+- Removed fixed catalog counts for rules, library inputs, presets, access
+  templates and invitation profiles. Per-request, graph complexity, execution,
+  backup and authenticated state limits still apply. Automatic rule validation
+  indexes rule identifiers once for library reference checks.
+- With the GlassFin styles below the People list previously squeezed names
+  into single-character columns beside the sidebar. The pane now switches
+  between cards and a table based on available width. Redeemed links show
+  “Fully used” instead of an unknown status.
+
+### Suite usability and notification audit (2026-12-16 UTC)
+
+- Installed Chromium with locally captured GlassFin 01.14.3 and Purple
+  Stained Glass CSS (external subresources blocked): Inbox, Deletion Requests,
+  Watch parties and My invitations opened and closed at 390 and 1280 CSS pixels.
+  The Watch parties icon now has its own 24-pixel SVG instead of inheriting
+  avatar sizing. In 60 animation frames with unrelated text updates, notification
+  header queries fell from 30 to zero at both widths; idle samples went from
+  one to zero. Neither sample issued plugin HTTP requests. This measures DOM
+  queries and requests, not CPU, server storage or physical-device performance.
+  A browser-model regression covers toolbar replacement and account switching.
+- Follow-up: removed repeated invitation headings, redundant rule shortcuts
+  and unavailable paging controls. Account actions use short visible labels
+  with the target in the accessible name. Clearing errors requires selection
+  before the confirmation field appears. The focused local browser-model suite
+  passed 391 checks; an additional permission-import test verified the selected
+  source, owner exclusion and draft-only behavior.
+- Administrator switches now cover on/off settings in Account Hub, Deletion
+  Requests (including Automatic rules and workflows), Discord Bridge,
+  Notifications, and Private SyncPlay. Selection, tri-state inheritance and
+  confirmation controls retain their distinct behavior. Deletion Requests
+  members also have a themed switch for status notices. Workflow value blocks
+  distinguish True and False from enable/disable settings.
+- The Notifications bell labels warnings and critical notices, keeps its
+  current toast while it is visible, and returns to first-page reads after a
+  paged inbox closes. The Deletion Requests fallback clears obsolete delivery
+  errors when the shared inbox takes over.
+  Library additions are low importance by default; toast presentation requires
+  recent, unread, high-importance events. This pass changes no delivery routes,
+  subscriber preferences, persisted formats or claims.
+- Queue runtime review: native media signals recheck connected inputs for
+  affected existing work. The one-minute fallback runs only while existing work
+  needs deadline or provider coverage; full discovery remains scheduled.
+  Notifications still revalidate authorized reads and maintain a closed-inbox
+  badge and toast feed. No whole-host performance benchmark was run.
+- Test cleanup decisions are in the [grouped inventory](test-cleanup-inventory.md#suite-usability-cleanup).
+  The previously scheduled library-notice check fired late; its fixture was
+  stopped when inspected and no end-to-end expiry result was available.
+- Installed review uses a local Linux x64 build targeting Jellyfin 12.4.
+  Dependency freshness passed after refreshing the test-only Python image pin.
+  Shell fixtures now check out with LF so Linux containers can run them from a
+  Windows checkout.
+- Standard packaging passed for all five Linux x64 plugins; the review
+  instance's package DLLs matched those outputs by SHA-256. Installed
+  Chromium imported the automatic-rule, workflow-block and artwork examples
+  as drafts without saving or running them, verified keyboard operation of the
+  scheduled-rule switch, and passed consent, approval, draft navigation and
+  Diagnostics checks. Consent and approval browser effects were synthetic;
+  separate installed API checks exercised the authorization boundaries.
+- The focused frontend and route suites passed, including no extra closed-inbox
+  page reads and no replacement of an active toast. The 22 local presentation
+  tests passed, including owned collection membership and original artwork
+  restoration. Local .NET runs also passed for Account Hub, Automatic Deletion
+  Requests, Discord Bridge, Notifications and Private SyncPlay. The live Arr
+  test was skipped in the local rules suite. The longer Deletion Queue rerun
+  passed all 632 tests in 4.29 minutes. The standalone Docker smoke test now
+  waits for wizard readiness and verifies that a synthetic Seerr metadata
+  connection keeps credentials private and cannot enable Seerr execution.
+- The earlier v1.3.0 build added wrapping tabs, narrow-screen touch targets and
+  reduced-motion support. All 74 focused frontend, route and documentation
+  checks passed, including explicit save of a disconnected draft workflow.
+  All five packages validated for Linux x64, Linux ARM64 and Windows x64.
+  On Linux x64, installed permissions, wiring, consent, approval, draft
+  navigation and Diagnostics checks passed. Chromium opened each plugin's
+  Diagnostics tab at 390 CSS pixels. With Ultrachromic base and light (390px)
+  or dark (1280px) CSS at `ccbd43f3f0f107b8a4967e0a684553cfe60eed8f`,
+  members opened and dismissed the inbox and Deletion Requests popover.
+  External background images were excluded. This samples two skin layouts;
+  physical devices and other skins remain unverified.
+  Use the [manual checklist](ui-checklist.md#suite-settings-and-notices) for visual,
+  touch and skin acceptance.
+
+### Published v1.2.2: bounded metadata reevaluation (2026-12-15 UTC)
+
+- [v1.2.2](https://github.com/someRandomDude-a/jellyfin-plugins/releases/tag/v1.2.2)
+  is tagged at `1c62cf09ba2ff3ada670eb8ca2bfbcd890c873a1`. The
+  [protected release run](https://github.com/someRandomDude-a/jellyfin-plugins/actions/runs/49522320594)
+  passed Windows and Linux tests, installed browser and native Security
+  checks, disposable provider fixtures, and suite installation combinations.
+  It published 63 assets and updated the three architecture catalogs.
+- Local suites passed 632 Deletion Queue and 116 Automatic Deletion Requests
+  tests; one real-provider test was skipped locally. On disposable Jellyfin
+  12.4, native rewatch restored the original artwork and withdrew only
+  rule-owned membership. Connected favorite and title changes also withdrew
+  the rule-owned membership while preserving the independent member.
 - Existing requests and rule-owned presentation use native playback, resume,
   user-rating, item metadata and episode changes to wake connected inputs on
   the affected media. Episode events stay within that episode, its season

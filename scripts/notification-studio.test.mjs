@@ -4,6 +4,43 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 const { JSDOM } = createRequire(new URL('../plugins/private-syncplay/package.json', import.meta.url))('jsdom');
 const notificationFixtureId = (epoch, index) => 'fixture-' + epoch + '-' + index;
+test('bell survives toolbar replacement without refetching and clears on a session change outside the toolbar', async t => {
+    const dom = new JSDOM('<header><button class="headerUserButton"></button></header><main></main>',
+        { runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://fixture.test/web/' });
+    t.after(() => dom.window.close());
+    const w = dom.window, d = w.document, reads = [];
+    const frame = async () => {
+        await new Promise(resolve => w.requestAnimationFrame(() => w.requestAnimationFrame(resolve)));
+        await new Promise(setImmediate);
+    };
+    let user = 'first';
+    w.WebSocket = undefined;
+    w.ApiClient = { accessToken: () => user, getCurrentUserId: () => user, getUrl: path => new URL(path, w.location).href };
+    w.fetch = async url => {
+        const inbox = url.includes('notifications?');
+        if (inbox) reads.push(user);
+        const data = inbox ? { notifications: [], hasMore: false } : { count: user === 'first' ? 3 : 0 };
+        return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, data }) };
+    };
+    d.querySelector('button').getClientRects = () => [{}];
+    w.eval(await readFile(new URL('../modules/notifications/src/AccountHub.Notifications/Web/bell.js', import.meta.url), 'utf8'));
+    await frame();
+    const original = d.querySelector('[data-notifications-bell]');
+    assert.match(original.ariaLabel, /3 unread/);
+    const next = d.createElement('header');
+    next.innerHTML = '<button aria-controls="app-user-menu"></button>';
+    next.firstChild.getClientRects = () => [{}];
+    d.body.prepend(next);
+    await frame();
+    assert.equal(original.parentNode, next);
+    assert.deepEqual(reads, ['first']);
+    user = 'second';
+    d.querySelector('main').textContent = 'New session';
+    await frame();
+    assert.equal(original.isConnected, false);
+    assert.match(next.querySelector('[data-notifications-bell]').ariaLabel, /0 unread/);
+    assert.deepEqual(reads, ['first', 'second']);
+});
 test('opening the real bell retains old selected rows until its new inbox response arrives',async()=>{
     const dom=new JSDOM('<div data-notifications-bootstrap data-notifications-api="Notifications/api/v1/"></div><header><button class="headerUserButton">User</button></header>',{runScripts:'outside-only',pretendToBeVisual:true,url:'https://fixture.test/web/'}),w=dom.window;
     const settle=async()=>{for(let i=0;i<8;i++)await new Promise(setImmediate);};
@@ -74,6 +111,72 @@ test('History ignores a superseded search and continues from the current query a
     assert(w.document.querySelector('[data-notification-id=older-match]'));
     assert.deepEqual(searches, [['earlier', 0, 'true'], ['current & library', 0, 'true'], ['current & library', 100, 'true']]);
     assert.deepEqual(writes, []);
+});
+test('the closed inbox does not re-fetch pages from the previous open view', async t => {
+    const dom = new JSDOM('<header><button class="headerUserButton">User</button></header>',
+        { runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://fixture.test/web/' });
+    const w = dom.window;
+    t.after(() => w.close());
+    const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(setImmediate); };
+    w.document.querySelector('.headerUserButton').getClientRects = () => [{}];
+    w.MutationObserver = class { observe() {} };
+    w.WebSocket = undefined;
+    w.ApiClient = { accessToken: () => 'fixture', getCurrentUserId: () => 'owner', getUrl: path => new URL(path, w.location).href };
+    const pageReads = [];
+    w.fetch = async url => {
+        const params = new URL(url).searchParams;
+        if (params.has('skip')) pageReads.push(Number(params.get('skip')));
+        const data = { count: 0, hasMore: params.get('skip') === '0', notifications: [] };
+        return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, data }) };
+    };
+    w.eval(await readFile(new URL('../modules/notifications/src/AccountHub.Notifications/Web/bell.js', import.meta.url), 'utf8'));
+    await settle();
+    const bell = w.document.querySelector('[data-notifications-bell]');
+    bell.click();
+    await settle();
+    w.document.querySelector('.notificationMore').click();
+    await settle();
+    assert(pageReads.includes(100));
+    bell.click();
+    await settle();
+    pageReads.length = 0;
+    w.dispatchEvent(new w.Event('suite-removal-changed'));
+    await settle();
+    assert.deepEqual(pageReads, [0]);
+});
+test('important arrivals do not displace a toast and all notices remain in the inbox', async t => {
+    const dom = new JSDOM('<header><button class="headerUserButton">User</button></header>',
+        { runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://fixture.test/web/' });
+    const w = dom.window;
+    t.after(() => w.close());
+    const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(setImmediate); };
+    w.document.querySelector('.headerUserButton').getClientRects = () => [{}];
+    w.MutationObserver = class { observe() {} };
+    w.WebSocket = undefined;
+    w.ApiClient = { accessToken: () => 'fixture', getCurrentUserId: () => 'owner', getUrl: path => new URL(path, w.location).href };
+    const row = (id, importance, severity) => ({ id, read: false, event: { eventId: id, title: id, importance, severity, occurredAt: new Date().toISOString() } });
+    const rows = [row('library-addition', 'low', 'info')];
+    w.fetch = async (url, options) => {
+        assert.equal(options.method, 'GET');
+        return { ok: true, status: 200, headers: { get: () => null },
+            json: async () => ({ ok: true, data: { notifications: rows, hasMore: false, count: rows.length } }) };
+    };
+    w.eval(await readFile(new URL('../modules/notifications/src/AccountHub.Notifications/Web/bell.js', import.meta.url), 'utf8'));
+    const refresh = () => { w.dispatchEvent(new w.Event('suite-removal-changed')); return settle(); };
+    await settle();
+    assert.equal(w.document.querySelector('.notificationToast'), null);
+    rows.unshift(row('first-warning', 'high', 'warning'));
+    await refresh();
+    const toast = w.document.querySelector('.notificationToast');
+    assert.match(toast.textContent, /first-warning/);
+    assert.match(toast.querySelector('[data-severity=warning]').textContent, /Warning/);
+    rows.unshift(row('second-warning', 'high', 'critical'));
+    await refresh();
+    assert.equal(w.document.querySelector('.notificationToast'), toast);
+    w.document.querySelector('[data-notifications-bell]').click();
+    await settle();
+    assert(w.document.querySelector('[data-notification-id=second-warning] [data-severity=critical]'));
+    assert(w.document.querySelector('[data-notification-id=library-addition]'));
 });
 async function fixture() {
     const dom = new JSDOM('<main></main>', { runScripts: 'outside-only', url: 'https://fixture.test/web/' });

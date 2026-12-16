@@ -19,7 +19,7 @@
                 busy = true; for (const b of controls.children) b.disabled = true;
                 clearDownload();
                 try { await action(); } catch { if (alive()) { rows.replaceChildren(); status.textContent = 'Audit unavailable. Check administrator access and original storage/keys, then retry.'; } }
-                finally { busy = false; if (alive()) { for (const b of controls.children) b.disabled = false; older.disabled = next === null; } }
+                finally { busy = false; if (alive()) { for (const b of controls.children) b.disabled = false; older.hidden = older.disabled = next === null; } }
             }; return node;
         }
         async function load(cursor) {
@@ -49,13 +49,13 @@
             }
         }
         button('Newest audit records', () => load(0));
-        const older = button('Older audit records', () => load(next)); older.disabled = true;
+        const older = button('Older audit records', () => load(next)); older.hidden = older.disabled = true;
         for (const format of ['json', 'csv']) button('Export current audit page (' + format.toUpperCase() + ')', async () => {
             const data = await request('audit/export', 'POST', { before, limit: 25, format }); if (!alive()) return;
             download = URL.createObjectURL(new Blob([data.content], { type: format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json' }));
             const link = make('a'); link.href = download; link.download = 'notifications-local-audit.' + format; root.append(link); link.click(); link.remove(); clearDownload();
         });
-        root.replaceChildren(make('p', 'Local Notifications history.'), controls, status, rows);
+        root.replaceChildren(controls, status, rows);
         signal?.addEventListener('abort', dispose, { once: true });
         window.addEventListener('storage', sessionChanged); window.addEventListener('focus', sessionChanged);
         // Explicit loading avoids extra reads when an administrator only edits delivery settings.

@@ -1,5 +1,20 @@
 # Remaining test cleanup inventory
 
+## Suite usability cleanup
+
+| Group | Decision | Reason |
+|---|---|---|
+| Rule exchange, workflow blocks, artwork and collection ownership | Keep | Verify disabled imports, atomic rejection, typed wiring, explicit saves, and restoration of rule-owned effects without disturbing independent media or requests. |
+| Inbox history, recipient isolation, grouping, retries and gesture commands | Keep | Verify exposure and delivery decisions, bounded reads, explicit Undo and no replay of uncertain writes. Closed-inbox paging now has a regression check. |
+| Invitation, recovery, scoped approval and SyncPlay admission | Keep | Verify real role, factor, session and media boundaries. Retain the legacy User Manager compatibility tests for code Account Hub still uses. |
+| Workflow movement draft test in `scripts/deletion-workflows-ui.test.mjs` | Replaced | Verify Undo cancels disconnection and Redo saves exactly the wire removal on explicit save. Typed wire gestures retain their own coverage. Review canvas movement manually. |
+| Literal block type-lock test in `scripts/deletion-workflows-ui.test.mjs` | Updated | Assert that a wired Boolean exposes only True/False choices while an unwired literal can still change its type. The old absence-of-select assertion no longer represents the contract. |
+| Legacy `plugins/deletion-queue/test-infrastructure/smoke.py` dashboard text assertions | Replaced | Check controller loading and private state exclusion in both resources. Retain standalone startup and API checks. Verify synthetic Seerr settings before saving and reject unsupported execution. |
+
+The artwork editor's unused checkbox branch and retired collection-preset import
+limit branch were removed. Legacy mixed preset documents still reject atomically
+in the editor. No permanent test was removed.
+
 Notifications closure follow-up, 2026-11-04: approved promotion/hardening replaced
 the temporary published-binary probe with the explicit repository storage fixture
 and seven focused registered tooling guard tests. The obsolete external probe's

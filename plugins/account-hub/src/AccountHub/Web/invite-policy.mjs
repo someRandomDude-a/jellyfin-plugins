@@ -105,7 +105,7 @@ export async function mountInvitationPolicy(root, api) {
         const name = field(details, 'Profile name', p.name); name.maxLength = 80;
         let templateId = p.groupId;
         const selected = el('p', 'Access template: ' + templateName(templateId));
-        details.append(selected, action('Choose, create or edit access template', () => selectTemplate(templateId, id => {
+        details.append(selected, action('Change template', () => selectTemplate(templateId, id => {
             templateId = id; selected.textContent = 'Access template: ' + templateName(id); markDirty();
         }, signal)));
         const approval = field(details, 'Approval', p.approval === null ? '' : String(p.approval), [['Inherit global default', ''], ['Require approval', 'true'], ['No approval unless mandatory', 'false']]);
@@ -148,7 +148,6 @@ export async function mountInvitationPolicy(root, api) {
     }
     drawProfiles();
     button(panel, 'Add invite profile', () => {
-        if (settings.profiles.length >= 100) throw Error('Maximum 100 profiles.');
         editProfile({ id: newId(), name: 'New invite profile', groupId: null, minUses: 1, maxUses: 1, defaultUses: 1,
             minExpiryMinutes: 15, maxExpiryMinutes: 10080, defaultExpiryMinutes: 10080, dailyLimit: 5, approval: null, requireDiscord: false, seerr: null });
     });
@@ -160,7 +159,7 @@ export async function mountInvitationPolicy(root, api) {
     people.setAttribute('role', 'region'); people.setAttribute('aria-label', 'Individual user overrides');
     searchForm.className = bulk.className = paging.className = 'hubToolbar';
     overrides.append(el('summary', 'Individual user overrides'),
-        el('p', 'Choosing an invite profile replaces the invitation permission with its access template default. You can then change the permission separately.'),
+        el('p', 'Choosing a profile resets permission to its template default. You can override it afterward.'),
         searchForm, bulk, people, paging); panel.append(overrides);
     const search = field(searchForm, 'Search users', ''); search.type = 'search'; search.maxLength = 128;
     const selected = new Map(), selectionStatus = el('span'); selectionStatus.setAttribute('role', 'status');
@@ -220,6 +219,7 @@ export async function mountInvitationPolicy(root, api) {
             if (loading === read) {
                 loading = null; people.removeAttribute('aria-busy');
                 previous.disabled = peopleSkip === 0; next.disabled = peopleSkip + 50 >= peopleTotal;
+                paging.hidden = previous.disabled && next.disabled;
             }
         }
     }
@@ -229,7 +229,7 @@ export async function mountInvitationPolicy(root, api) {
         const checkbox = label => { const input = el('input'); input.type = 'checkbox'; input.setAttribute('aria-label', label); return input; };
         const selectPage = checkbox('Select users on this page'), selectColumn = el('th');
         selectColumn.scope = 'col'; selectColumn.append(selectPage); headings.append(selectColumn);
-        for (const name of ['User', 'Invitation permission', 'Assigned invite profile']) { const th = el('th', name); th.scope = 'col'; headings.append(th); }
+        for (const name of ['User', 'Can invite', 'Profile']) { const th = el('th', name); th.scope = 'col'; headings.append(th); }
         head.append(headings); const body = el('tbody'); table.append(head, body); people.replaceChildren(table);
         const checks = new Map();
         function syncSelection() {
@@ -404,14 +404,25 @@ export async function mountInvitationPolicy(root, api) {
     });
     button(panel, 'Check queued Seerr onboarding', async () => {
         const result = await api.read('invitation-policy/seerr'); if (!alive()) return;
-        status.textContent = result.items.length ? result.items.map(h => h.userId + ': ' + h.state + (h.error ? ' (' + h.error + ')' : '')).join('; ') : 'No queued Seerr onboarding.';
-        for (const old of panel.querySelectorAll('[data-seerr-reauthorize]')) old.remove();
-        for (const h of result.items.filter(h => h.state === 'blocked' && h.error === 'seerr_actor_unauthorized')) {
-            const action = button(panel, 'Authorize unchanged Seerr onboarding for ' + h.userId, async () => {
-                await api.write('invitation-policy/seerr/' + h.id + '/reauthorize', {}); status.textContent = 'Unchanged Seerr intent reauthorized and queued. Existing uncertain effects were not cleared.'; action.remove();
-            }); action.dataset.seerrReauthorize = 'true';
+        status.textContent = result.items.length ? '' : 'No queued Seerr onboarding.';
+        queue.replaceChildren();
+        for (const h of result.items) {
+            const row = el('li'), state = el('span', h.state + (h.error ? ' (' + h.error + ')' : ''));
+            row.append(el('strong', h.userId), state);
+            queue.append(row);
+            if (h.state !== 'blocked' || h.error !== 'seerr_actor_unauthorized') continue;
+            state.textContent = 'Authorization required';
+            const action = button(row, 'Reauthorize unchanged onboarding', async () => {
+                await api.write('invitation-policy/seerr/' + h.id + '/reauthorize', {});
+                state.textContent = 'Queued';
+                status.textContent = 'Onboarding reauthorized. Uncertain results are still held for review.';
+                action.remove();
+            });
+            action.setAttribute('aria-label', 'Reauthorize unchanged onboarding for ' + h.userId);
+            action.dataset.seerrReauthorize = 'true';
         }
     });
+    const queue = el('ul'); queue.className = 'hubOnboardingQueue'; panel.append(queue);
     const dispose = () => { closed = true; clearTimeout(searchTimer); loading?.abort(); root.replaceChildren(); };
     api.signal?.addEventListener('abort', dispose, { once: true });
     return dispose;

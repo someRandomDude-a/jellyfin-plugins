@@ -261,7 +261,7 @@
     function close(restoreFocus = true) {
         closeMenus();if (panel) panel.hidden = true; settingsView = false;settingsTarget=null;focusedId=focusedRow=null;focusPending=false;focusNotice='';
         button?.setAttribute('aria-expanded', 'false');
-        if (historyView || blockedView) {
+        if (historyView || blockedView || skip > 0 || loadMoreRequested) {
             historyView=blockedView=false;historySearch=searchDraft='';
             resetInboxPage();
             refreshInbox();
@@ -375,14 +375,22 @@
         } }));
         return handled || Promise.reject(Error('Open the notification to review this request.'));
     }
+    function severityBadge(severity) {
+        if (!['warning', 'error', 'critical'].includes(severity)) return null;
+        const label = severity === 'warning' ? '⚠ Warning' : severity === 'critical' ? '! Critical' : '! Error';
+        const badge = element('span', label);
+        badge.className = 'notificationSeverity';
+        badge.dataset.severity = severity;
+        return badge;
+    }
     function showToast() {
         if(historyView||blockedView)return;
         const recent = rows.filter(row => !row.read && !row.event.retroactive && row.event.importance === 'high' &&
             !toasted.has(readKey(row)) && Date.now() - new Date(row.event.occurredAt).getTime() < 120000);
         for (const row of recent) toasted.add(readKey(row));
         while (toasted.size > 1000) toasted.delete(toasted.values().next().value);
-        const row = recent[0]; if (!row || !panel?.hidden) return;
-        toast?.remove(); clearTimeout(toastTimer);
+        const row = recent[0]; if (!row || !panel?.hidden || toast?.isConnected) return;
+        clearTimeout(toastTimer);
         toast = element('aside'); toast.className = 'dialog paperList notificationToast'; toast.setAttribute('aria-label', 'Notification');
         const current = toast, heading = element('div');
         heading.className = 'notificationToastHeading';
@@ -392,10 +400,13 @@
             current.remove();
             button?.focus({ preventScroll: true });
         }, 'toast-close'));
-        const text = element('p', copy.body); text.setAttribute('role', 'status'); text.hidden = !copy.body;
-        heading.firstElementChild.setAttribute('role', 'status');
+        const text = element('p', copy.body); text.hidden = !copy.body;
+        toast.setAttribute('role', 'status');
         const actions = element('div'); actions.className = 'notificationQuickActions';
-        current.append(heading, text, actions);
+        const severity = severityBadge(row.event.severity);
+        current.append(heading);
+        if (severity) current.append(severity);
+        current.append(text, actions);
         const destination = resolveLink(row.event.link);
         if(destination){const link=element('a','Open notification');link.className='emby-button button-flat notificationToastLink';link.href=destination;link.onclick=event=>openLink(row,event);actions.append(link);}
         else {const view=element('button','Open inbox');view.className='emby-button button-flat';view.onclick=()=>{markOpened(row);openInbox();render();};actions.append(view);}
@@ -499,7 +510,7 @@
         all.disabled = readAllPending || unreadCount === 0 && ![...localRows, ...rows, focusedRow].some(row => row && !row.read);
         all.className = 'emby-button button-flat notificationReadAll';
         all.dataset.notificationControl = 'read-all';
-        all.hidden=historyView||blockedView;
+        all.hidden=historyView||blockedView||all.disabled&&!readAllPending;
         const toolbar = element('div'); toolbar.className = 'notificationToolbar'; toolbar.append(tabs, all); header.append(toolbar);
         const currentTab = tabControls.find(tab => tab.dataset.notificationView === activeView);
         if (historyView) {
@@ -560,9 +571,9 @@
             const state = element('div');
             state.className = 'notificationInboxState';
             const message = inboxState === 'error' ? 'Could not refresh notifications.' : inboxState === 'loading' ? 'Loading notifications…'
-                : blockedView ? 'No blocked notifications' : historyView ? historySearch
-                    ? hasMore ? 'No matches yet. Search older notifications below.' : 'No more matches'
-                    : 'No notifications in History' : 'You’re all caught up';
+                : blockedView ? 'Nothing blocked' : historyView ? historySearch
+                    ? hasMore ? 'No matches yet' : 'No more matches'
+                    : 'History is empty' : 'You’re all caught up';
             const status = element('p', message); status.setAttribute('role', 'status');
             state.append(icon(inboxState === 'error' ? 'info_outline' : blockedView ? 'notifications_off' : historyView ? 'history' : 'notifications_none'), status);
             if (inboxState === 'error') {
@@ -653,8 +664,12 @@
                    excerpt.className = 'notificationExcerpt'; main.append(excerpt);
                }
             const when = element('time', time.relative); when.title = time.exact; when.setAttribute('aria-label', time.exact); if (time.iso) when.setAttribute('datetime', time.iso); main.append(when); item.append(main);
-               if (usesCanvas) { main.classList.add('notificationMainCanvas');window.NotificationCard.render(main, { ...row.event, title: copy.title, body: copy.body }, { image: () => { const holder=element('div');addMediaImage(row,holder);return holder.querySelector('img'); } }); main.append(when); }
-               else addMediaImage(row,main);
+                if (usesCanvas) { main.classList.add('notificationMainCanvas');window.NotificationCard.render(main, { ...row.event, title: copy.title, body: copy.body }, { image: () => { const holder=element('div');addMediaImage(row,holder);return holder.querySelector('img'); } }); main.append(when); }
+                else addMediaImage(row,main);
+                if (!inviteRequest && !inviteLink) {
+                    const severity = severityBadge(row.event.severity);
+                    if (severity) main.append(severity);
+                }
                if (blockedView && scope && !mainLink) {
                    const review = element('button', 'Review notification settings');
                    review.className = 'emby-button button-flat notificationAction';
@@ -1281,7 +1296,7 @@
             archiveChoice.value = savedArchiveChoice; archiveChoice.disabled = false;
             rules = [...unique.values()];discordAvailable=current.discordAvailable!==false; loading = false; status.textContent = '';for(const row of view.querySelectorAll('[data-channel=discord]'))row.hidden=!discordAvailable; paint();
         }).catch(() => { if (active()) status.textContent = 'Could not load preferences. Reopen settings to try again.'; });
-        const categoryPanel=element('section');categoryPanel.className='notificationCategorySection';categoryPanel.append(element('h3','Notifications by topic'));view.append(categoryPanel);
+        const categoryPanel=element('section');categoryPanel.className='notificationCategorySection';categoryPanel.append(element('h3','Topics'));view.append(categoryPanel);
         void request('notifications/categories').then(async data=>{
             await preferencesLoaded;
             if(!active())return; catalogs=data.catalogs||[]; deliveryModes = data.deliveryModes || [];
@@ -1362,7 +1377,8 @@
             const link = element('a', 'DeletionQueue local notices'); link.href = fallback.href; body.append(link);
         }
     }
-    function mount() {
+    const userButtonSelector = '.headerUserButton, [aria-controls="app-user-menu"]';
+    function mount(checkHeader = true) {
         if (forbidden() || !client()?.accessToken?.() || !client()?.getCurrentUserId?.()) { clear(true); return false; }
         const nextIdentity = url('notifications') + ':' + client().getCurrentUserId(), nextToken=client().accessToken();
         if (identity !== nextIdentity || sessionToken !== nextToken) { clear(identity !== nextIdentity); paused = false; identity = nextIdentity;sessionToken=nextToken;pendingReads.clear();confirmedReads.clear();readAllPending=false;readAllNotice='';preferenceNotice='';preferenceWrite=undefined;
@@ -1371,7 +1387,9 @@
                 void request('notifications/push').then(async config=>{if(started!==generation||token!==client().accessToken())return;deviceConfig=config;if(pendingDeviceCleanup()){scheduleDeviceCleanup();return;}const registration=await window.navigator.serviceWorker.getRegistration(scope);if(registration?.scope===scope){const subscription=await registration.pushManager.getSubscription();if(subscription){const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(subscription.endpoint)))].map(v=>v.toString(16).padStart(2,'0')).join('');if(started!==generation||token!==client().accessToken())return;if(!config.enabled||!config.devices?.includes(hash)){await subscription.unsubscribe();await registration.unregister();}}}firstVisitPushChoice();}).catch(()=>{});
             }
         }
-        const anchor = [...document.querySelectorAll('.headerUserButton, [aria-controls="app-user-menu"]')].find(node => node.getClientRects().length && !node.closest('.videoOsdBottom'));
+        if (!checkHeader && button?.isConnected && panel?.isConnected) return true;
+        const anchor = [...document.querySelectorAll(userButtonSelector)].find(node => node.getClientRects().length && !node.closest('.videoOsdBottom'));
+        if (panel && !panel.isConnected && document.body) document.body.append(panel);
         if (button?.isConnected) {
             if (anchor?.parentElement && button.parentElement !== anchor.parentElement) anchor.parentElement.insertBefore(button, anchor);
             return true;
@@ -1549,10 +1567,18 @@
     window.addEventListener('hashchange', () => { clear(); resume(); });
     document.addEventListener('visibilitychange', () => { if (document.hidden) clearTimeout(timer); else resume(); });
     // Coalesce DOM remounts without network traffic on every mutation.
-    let scheduled = false;
-    new MutationObserver(() => {
+    let scheduled = false, headerChanged = false;
+    new MutationObserver(records => {
+        // Still check the session on every batch, but only force layout for toolbar changes.
+        headerChanged ||= records.some(record => [...record.addedNodes, ...record.removedNodes]
+            .some(node => node.matches?.(userButtonSelector) || node.querySelector?.(userButtonSelector)));
         if (scheduled) return; scheduled = true;
-        requestAnimationFrame(() => { scheduled = false; if (mount() && !timer && !inFlight) poll(); });
+        requestAnimationFrame(() => {
+            scheduled = false;
+            const checkHeader = headerChanged;
+            headerChanged = false;
+            if (mount(checkHeader) && !timer && !inFlight && !paused) poll();
+        });
     }).observe(document.documentElement, { subtree: true, childList: true });
     poll();
 })();

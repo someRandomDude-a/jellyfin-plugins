@@ -77,18 +77,40 @@
     for(const name of ['click','pointerdown','pointerup','keydown'])page.addEventListener(name,event=>{if(active&&(ApiClient.accessToken?.()??null)!==session){hide();event.preventDefault();event.stopImmediatePropagation();}},true);
     page.addEventListener('keydown',event=>{if(!window.RemovalCanvas.saveShortcut(event)||!event.target.closest('.ar-circuit'))return;event.preventDefault();event.stopPropagation();if(!event.repeat&&active&&!mutationBusy&&revision!==null&&!page.closest('[hidden]')){if(event.target.matches('input,select,textarea,[contenteditable=true]'))event.target.blur();el('arForm').requestSubmit();}},true);
     el('arEnabled').addEventListener('change',()=>sync());el('arHours').addEventListener('input',()=>sync());
+    function cardPosition(index, rule = false) {
+        const cascade = Math.floor(index / 600);
+        const x = (rule ? 540 : 40) + Math.floor(index / 60) % 10 * 960 + cascade % 20 * 18;
+        const y = 40 + index % 60 * 160 + Math.floor(cascade / 20) % 20 * 18;
+        return rule ? { canvasX:x, canvasY:y } : { x, y };
+    }
     function migrateFilters(){
-        if(filters===null){filters=[];for(const r of rules){const libraryId=r.libraryId||legacyLibrary||firstLibrary();let filter=filters.find(f=>f.libraryId===libraryId);if(!filter){filter={id:'library-'+libraryId.replaceAll('-','').toLowerCase(),name:nativeLibraries.find(l=>l.id===libraryId)?.name||'Library',description:'',libraryId,predicate:defaultPredicate(),outputs:[],x:40,y:40+filters.length*160};filters.push(filter);}filter.outputs.push(r.id);}}
-        for(const library of nativeLibraries){const id='library-'+library.id.replaceAll('-','').toLowerCase();if(filters.some(f=>f.id===id)||filters.length>=50)continue;filters.push({id,name:library.name,description:'',libraryId:library.id,predicate:defaultPredicate(),outputs:[],x:40,y:40+filters.length*160});}
+        const legacy = filters === null;
+        filters ??= [];
+        const byId = new Map(filters.map(filter => [filter.id, filter]));
+        const names = new Map(nativeLibraries.map(library => [library.id, library.name]));
+        function ensure(libraryId) {
+            const id = 'library-' + libraryId.replaceAll('-','').toLowerCase();
+            if (!byId.has(id)) {
+                const filter = {id,name:names.get(libraryId)||'Library',description:'',libraryId,predicate:defaultPredicate(),outputs:[],...cardPosition(filters.length)};
+                byId.set(id,filter);
+                filters.push(filter);
+            }
+            return byId.get(id);
+        }
+        if (legacy) for (const rule of rules) ensure(rule.libraryId||legacyLibrary||firstLibrary()).outputs.push(rule.id);
+        for (const library of nativeLibraries) ensure(library.id);
     }
     const node = (tag, text) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; return e; };
     const normalize = value => Array.isArray(value) ? value.map(normalize) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key[0].toLowerCase() + key.slice(1), key.toLowerCase()==='trace' ? item : key.toLowerCase()==='sources'&&item ? Object.fromEntries(Object.entries(item).map(([id,position])=>[id,normalize(position)])) : normalize(item)])) : value;
     const button = (label, action) => { const stamp=epoch,holder = node('div'); holder.innerHTML = '<button is="emby-button" type="button" class="raised"></button>'; const b = holder.firstElementChild; b.textContent = label; b.addEventListener('click', event=>{if(!active||stamp!==epoch||!b.isConnected)return;if((ApiClient.accessToken?.()??null)!==session){hide();return;}edits.transaction(()=>action(event));}); return b; };
     function field(host, label, type, value, options) {
-        const row = node('div'); row.className = options ? 'selectContainer' : type === 'checkbox' ? 'checkboxContainer' : 'inputContainer';
-        row.innerHTML = type === 'checkbox' ? '<label><input is="emby-checkbox" type="checkbox"><span data-caption></span></label>' : options ? '<label></label><select is="emby-select"></select>' : '<label></label><input is="emby-input">';
+        const choice = type === 'checkbox' || type === 'switch';
+        const row = node('div'); row.className = options ? 'selectContainer' : choice ? 'checkboxContainer' : 'inputContainer';
+        if (type === 'switch') row.innerHTML = '<label><input role="switch" type="checkbox"><span data-caption></span></label>';
+        else if (choice) row.innerHTML = '<label><input is="emby-checkbox" type="checkbox"><span data-caption></span></label>';
+        else row.innerHTML = options ? '<label></label><select is="emby-select"></select>' : '<label></label><input is="emby-input">';
         const input = row.querySelector('input,select'), caption = row.querySelector('label'); input.id = 'ar-' + newId(); caption.htmlFor = input.id;
-        if (type === 'checkbox') { input.checked = !!value; row.querySelector('[data-caption]').textContent = label; }
+        if (choice) { input.checked = !!value; row.querySelector('[data-caption]').textContent = label; }
         else { caption.textContent = label; if (options) for (const [id, title] of options) { const option = node('option', title); option.value = id; input.append(option); } else input.type = type; input.value = value ?? ''; }
         // The shim uses these classes as its initialized marker. Do not add
         // emby-input/select/checkbox before its constructor has run.
@@ -145,7 +167,7 @@
                        el('arRuleCards').querySelector('[data-rule-target]')?.focus({ preventScroll: true });
                   });
                   target.dataset.ruleTarget = '';
-                  const enabled = field(card, 'Enable rule', 'checkbox', rule.enabled);enabled.disabled=!connected.length; enabled.onchange = () => { rule.enabled = enabled.checked; sync(true); };
+                  const enabled = field(card, 'Enable rule', 'switch', rule.enabled);enabled.disabled=!connected.length; enabled.onchange = () => { rule.enabled = enabled.checked; sync(true); };
                  if (!connected.length) card.append(node('p','Connect a library input to enable this rule.'));
                   const settings = node('details'); settings.className = 'dq-rule-options'; settings.append(node('summary','Removal request settings')); card.append(settings);
                   settings.dataset.ruleOptions = 'settings'; settings.open = expanded.has('settings');
@@ -156,7 +178,7 @@
                       detail: { id: rule.id, host: workflow }
                   })));
                   settings.append(configure, workflow);
-                  const review=field(settings,'Review matches before creating requests','checkbox',rule.reviewBeforeSubmission);review.onchange=()=>{rule.reviewBeforeSubmission=review.checked;sync();};
+                  const review=field(settings,'Review matches before creating requests','switch',rule.reviewBeforeSubmission);review.onchange=()=>{rule.reviewBeforeSubmission=review.checked;sync();};
                   const expiry=field(settings,'Expire request after days without a match','number',rule.noMatchDays??30);
                   expiry.min='1';expiry.max='365';expiry.step='1';expiry.required=true;expiry.onchange=()=>{if(expiry.reportValidity()){rule.noMatchDays=expiry.valueAsNumber;sync();}};
                   const help = window.SuiteAdminUI?.help?.('Reviewing a match creates a request. Removal still requires the configured checks.', 'About submission review');
@@ -456,8 +478,8 @@
     el('arNewCreate').onclick=()=>{
         const title=el('arNewTitle');if(!title.reportValidity())return;
         const type=el('arNewType').value;const card={id:newId(),name:title.value.trim(),description:el('arNewDescription').value};if(!card.name)return;
-        if(type==='filter'){if(filters.length>=50)return;filters.push({...card,libraryId:firstLibrary(),predicate:defaultPredicate(),outputs:[],x:40,y:40+filters.length*160});}
-        else{if(rules.length>=50)return;rules.push({...card,targetScope:'season',enabled:false,reviewBeforeSubmission:true,match:'all',conditions:[{field:'added',operator:'older-days',value:90}],canvasX:540,canvasY:40+rules.length*160});}
+        if(type==='filter')filters.push({...card,libraryId:firstLibrary(),predicate:defaultPredicate(),outputs:[],...cardPosition(filters.length)});
+        else rules.push({...card,targetScope:'season',enabled:false,reviewBeforeSubmission:true,match:'all',conditions:[{field:'added',operator:'older-days',value:90}],...cardPosition(rules.length,true)});
         selected={kind:type,id:card.id};dialog.close();title.value='';el('arNewDescription').value='';render();
     };
     function ruleDocument(rules, filters) {
@@ -489,9 +511,6 @@
                 input.outputs.push(rule.id);
             }
         }
-        if ((!replace ? rules.length : 0) + incoming.length > 50 ||
-            (!replace ? filters.length : 0) + inputs.length > 50)
-            throw Object.assign(new Error(), { importMessage: 'The draft would exceed 50 rules or 50 library inputs. Nothing imported.' });
         if (replace) {
             if (!await window.DeletionRequestsUI?.confirm('Replace the current draft with this import and turn off scheduled rules? Saved rules change only after Save.') || !current() || baseRevision !== revision) return 'Import cancelled.';
             el('arEnabled').checked = false;

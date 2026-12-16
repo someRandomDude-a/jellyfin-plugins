@@ -120,7 +120,7 @@ public sealed class BridgeRuntime(IServiceProvider services, ILogger<BridgeRunti
                 continue;
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch { state = "unavailable"; logger.LogWarning("Discord Bridge work deferred. Inspect configuration/credential and key health; no message, URL or credential is logged."); await ReportAlertAsync("transport.unavailable", revision, stoppingToken); }
+            catch { state = "unavailable"; if (failures == 0 || failures >= 6) logger.LogWarning("Discord Bridge work deferred. Check configuration and key health."); await ReportAlertAsync("transport.unavailable", revision, stoppingToken); }
             finally { gateway = null; }
             // The SDK handles gateway liveness after startup. Pace failed starts;
             // a settings commit should take effect without waiting for the backoff.

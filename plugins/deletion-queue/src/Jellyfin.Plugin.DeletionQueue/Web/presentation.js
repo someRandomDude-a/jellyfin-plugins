@@ -34,17 +34,14 @@
         } finally { controllers.delete(controller); }
     }
     function field(parent, text, type, value, options) {
-        const kind = options ? 'emby-select' : type === 'checkbox' ? 'emby-checkbox' : 'emby-input';
-        // Parse the complete native control tree before upgrade: Jellyfin's
-        // checkbox constructor needs its label/parent to exist already.
-        const row = node('div'); row.className = options ? 'selectContainer' : type === 'checkbox' ? 'checkboxContainer' : 'inputContainer';
-        row.innerHTML = type === 'checkbox' ? '<label><input is="emby-checkbox" type="checkbox"><span data-caption></span></label>' : options ? '<label></label><select is="emby-select"></select>' : '<label></label><input is="emby-input">';
+        const row = node('div'); row.className = options ? 'selectContainer' : 'inputContainer';
+        row.innerHTML = options ? '<label></label><select is="emby-select"></select>' : '<label></label><input is="emby-input">';
         const label = row.querySelector('label'), input = row.querySelector('input,select');
-        input.id = 'dq-art-' + ++fieldId; label.htmlFor = input.id; input.setAttribute('is', kind);
+        input.id = 'dq-art-' + ++fieldId; label.htmlFor = input.id;
         if (options) for (const [id, title] of options) { const option = node('option', title); option.value = id; input.append(option); }
         else input.type = type;
-        if (type === 'checkbox') input.checked = !!value; else input.value = value ?? '';
-        if (type === 'checkbox') row.querySelector('[data-caption]').textContent = text; else label.textContent = text;
+        input.value = value ?? '';
+        label.textContent = text;
         parent.append(row); return input;
     }
     function button(parent, text, run) {
@@ -400,7 +397,7 @@ ${JSON.stringify({ version: 1, format: 'deletion-requests-presets', ...sample },
                 window.RemovalCanvas.jsonExchange(parent, {
                     title: `Export ${group.label} preset`, valid,
                     exports: [[`Export this ${group.label} preset`, `deletion-requests-${group.label}.json`, () => documentFor({ [group.key]: [preset()] })]],
-                    guide: [`${group.title} guide`, () => presetGuide(group.label === 'artwork')]
+                    guide: [`${group.title} guide`, presetGuide]
                 });
                 return;
             }
@@ -414,18 +411,16 @@ ${JSON.stringify({ version: 1, format: 'deletion-requests-presets', ...sample },
                     if (!current()) return;
                     if ((get(result, 'collectionPresets') || []).length)
                         throw Object.assign(new Error(), { importMessage: 'Choose collections directly in workflow blocks. Nothing imported.' });
-                    const incoming = groups.map(group => [group, get(result, group.key) ?? []]);
-                    if (incoming.some(([group, presets]) => exportSet(group).length + presets.length > (group.label === 'artwork' ? 25 : 50)))
-                        throw Object.assign(new Error(), { importMessage: 'This import would exceed the preset limit. Nothing imported.' });
-                    for (const [group, presets] of incoming) for (const preset of presets) {
-                        const id = newId();
-                        const { Id, ...value } = preset;
+                     const incoming = get(result, group.key) ?? [];
+                     for (const preset of incoming) {
+                         const id = newId();
+                         const { Id, ...value } = preset;
                          group.drafts.set(id, { preset: { ...value, id }, previous: null });
                     }
                     showLibrary(group);
                     status.textContent = 'Presets imported as drafts. Open each preset to review and save.';
                 }]],
-                guide: [`${group.title} guide`, () => presetGuide(group.label === 'artwork')]
+                guide: [`${group.title} guide`, presetGuide]
             });
         }
         function newTemplate(layout) {

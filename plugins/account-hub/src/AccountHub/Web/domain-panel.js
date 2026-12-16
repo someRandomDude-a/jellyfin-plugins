@@ -226,12 +226,14 @@ export function mountDomainPanel(root, client, { key, signal, dependency, onMuta
     function render() {
         const toolbar = node('div'); toolbar.className = 'hubToolbar';
         toolbar.append(button('Refresh', async () => { invalidate(); editor.replaceChildren(); await load(); }), button('Edit settings', () => globalEditor('settings')), button('Edit global defaults', () => globalEditor('defaults')));
-        const selection = node('p', selected.size + ' selected (maximum ' + MAX_SELECTION + '). Selection is explicit and persists across pages; there is no hidden select-all.'); selection.setAttribute('role', 'status');
+        const selectionText = () => `${selected.size} of ${MAX_SELECTION} selected across pages`;
+        const selection = node('p', selectionText()); selection.setAttribute('role', 'status');
         const rows = policy.users.map(user => {
             const id = user.userId, administrator = user.administrator || user.readOnly, label = user.name || id, check = field('Select ' + label, selected.has(id)); check.input.disabled = !!administrator;
+            check.root.classList.add('hubRowSelection');
             check.input.onchange = () => {
                 invalidate(); editor.replaceChildren(); if (check.input.checked) { if (selected.size >= MAX_SELECTION) { check.input.checked = false; message.textContent = 'Selection limit reached (' + MAX_SELECTION + ').'; return; } selected.add(id); } else selected.delete(id);
-                selection.textContent = selected.size + ' selected (maximum ' + MAX_SELECTION + '). Selection persists across pages.';
+                selection.textContent = selectionText();
             };
             const actions = node('div'); actions.className = 'hubActions'; actions.append(button('Edit override', async () => {
                 const fresh = await request(domain('users/' + id + '/effective-policy')); if (fresh.user?.administrator || fresh.readOnly) throw Error('Administrator policy is read-only.');
@@ -241,6 +243,7 @@ export function mountDomainPanel(root, client, { key, signal, dependency, onMuta
             return [check.root, label, administrator ? 'Administrator — protected' : 'Editable', user.defaults, user.policy, user.effective, user.sources || user.effective?.source || 'Domain default', actions];
         });
         const previous = button('Previous page', async () => { page = Math.max(0, page - PAGE); await load(); }, page === 0), next = button('Next page', async () => { page += PAGE; await load(); }, page + PAGE >= policy.total);
+        previous.hidden = next.hidden = previous.disabled && next.disabled;
         const native = node('a', 'Open native domain workspace'); native.href = '#/configurationpage?name=' + (sync ? 'PrivateSyncPlay' : 'DeletionQueueAdmin');
         main.replaceChildren(toolbar, node('h3', 'Per-user policy'), selection, button('Edit selected overrides', () => editUsers([...selected])), button('Preview reset selected', () => reset('users', [...selected])), button('Clear selection', () => { selected.clear(); invalidate(); editor.replaceChildren(); render(); }), table(['Select', 'User', 'Protection', 'Default', 'Override', 'Effective', 'Source / safety', 'Actions'], rows), node('p', 'Users ' + (policy.total ? page + 1 : 0) + '–' + Math.min(page + PAGE, policy.total) + ' of ' + policy.total), previous, next, node('h3', 'Reset to domain-owned defaults'), node('p', 'Global resets non-secret settings/defaults. All also resets every non-administrator override/preference, not just this page. Credentials, evidence and native safety constraints are preserved. Review the preview first.'), button('Preview global reset', () => reset('global')), button('Preview reset all users and globals', () => reset('all')), native);
     }

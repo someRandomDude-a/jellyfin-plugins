@@ -129,7 +129,9 @@ export function settingsDialog(title, signal, render) {
     });
     dialog.addEventListener('click', event => { if (backdrop && event.target === dialog) close(); backdrop = false; });
     signal?.addEventListener('abort', dispose, { once: true });
-    dialog.append(node('h2', title), closeButton, feedback, body);
+    const header = node('header'); header.className = 'hubDialogHeader';
+    header.append(node('h2', title), closeButton);
+    dialog.append(header, feedback, body);
     document.body.append(dialog); dialog.showModal(); closeButton.focus();
     return render({ body, signal: life.signal, feedback, action, close, markDirty: () => { dirty = true; } });
 }
@@ -183,28 +185,43 @@ function editSeerr(value, catalog, signal, save) {
 function selectSource(api, signal, select) {
     settingsDialog('Import permissions from a user', signal, async ({ body, action, feedback, signal, close }) => {
         const search = input('Search users'), results = node('div');
+        search.control.type = 'search';
+        body.closest('dialog').classList.add('hubSourceDialog');
+        let currentPage = 0;
         async function page(skip) {
+            const version = ++currentPage;
             const query = encodeURIComponent(search.control.value.trim());
-            const data = await api.read(`users?skip=${skip}&limit=50&search=${query}`, signal);
-            if (signal.aborted) return;
-            const list = table('Sources', ['User', 'Action']);
+            results.replaceChildren(node('p', 'Loading users…'));
+            let data;
+            try { data = await api.read(`users?skip=${skip}&limit=50&search=${query}`, signal); }
+            catch (error) {
+                if (signal.aborted || version !== currentPage) return;
+                results.replaceChildren();
+                throw error;
+            }
+            if (signal.aborted || version !== currentPage) return;
+            const list = node('ul'); list.className = 'hubSourceList';
             for (const user of data.items) {
                 if (user.id === api.ownerId) continue;
-                const choose = action('Import from ' + user.username, async () => {
+                const choose = action('Import', async () => {
                     const source = await api.read('group-policy/template-source/' + encodeURIComponent(user.id), signal);
                     if (!signal.aborted) { select(source); close(true); }
                 }, true);
-                list.add(user.username, choose);
+                choose.setAttribute('aria-label', 'Import from ' + user.username);
+                const row = node('li');
+                row.append(node('span', user.username), choose);
+                list.append(row);
             }
-            results.replaceChildren(list.wrap);
-            if (!data.items.some(user => user.id !== api.ownerId)) results.append(node('p', 'No eligible users on this page.'));
+            results.replaceChildren(list.childElementCount ? list : node('p', 'No eligible users on this page.'));
             if (skip > 0) results.append(action('Previous users', () => page(skip - 50), true));
             if (skip + 50 < data.total) results.append(action('Next users', () => page(skip + 50), true));
         }
         const form = node('form'), find = action('Search', () => page(0), true);
         form.onsubmit = event => { event.preventDefault(); find.click(); };
+        form.className = 'hubSourceSearch';
         form.append(search.wrap, find);
-        body.append(node('p', 'Import managed Jellyfin permissions and any verified Seerr permissions and quotas. Administrator status is excluded.'), form, results);
+        body.append(node('p', 'Copies Jellyfin permissions and verified Seerr permissions and quotas. Excludes administrator access.'), form, results);
+        search.control.focus();
         try { await page(0); }
         catch (error) { if (!signal.aborted) feedback.textContent = error.message; }
     });
@@ -359,6 +376,7 @@ export function mountGroupPolicy(root, { request: transport, signal, readLibrari
         page(main, groupSkip, data.total, n => { groupSkip = n; return groupList(); });
     }
     function page(container, start, total, change) {
+        if (start === 0 && total <= 50) return;
         const pages = Math.max(1, Math.ceil(total / 50)), currentPage = Math.floor(start / 50) + 1;
         const pager = node('form'), previous = act('←', () => change(Math.max(0, start - 50))), next = act('→', () => change(start + 50));
         pager.className = 'hubPagination'; pager.setAttribute('aria-label', 'Pagination');
@@ -403,6 +421,7 @@ export function mountGroupPolicy(root, { request: transport, signal, readLibrari
         const list = table('Members and assignments', ['Select', 'Member', 'Status', 'Actions']);
         for (const user of data.items) {
             const choice = checkbox('Select ' + user.username, selected.has(user.id)); choice.control.disabled = user.administrator;
+            choice.wrap.classList.add('hubRowSelection');
             choice.control.onchange = () => { preview = null; if (choice.control.checked) { if (selected.size >= 100) { choice.control.checked = false; message.textContent = 'Select at most 100 users.'; return; } selected.add(user.id); } else selected.delete(user.id); };
             const edit = act('View access', () => person(user.id, 0, 0, () => people(search), user.username));
             edit.setAttribute('aria-label', 'View access for ' + user.username);

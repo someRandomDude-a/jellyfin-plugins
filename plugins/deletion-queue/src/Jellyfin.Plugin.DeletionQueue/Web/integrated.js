@@ -666,7 +666,7 @@
                 if (first && selected) requestAnimationFrame(() => { if (valid() && selected.isConnected) { selected.focus({ preventScroll: true }); selected.scrollIntoView({ block: 'nearest', behavior: 'auto' }); } });
                 first = false;
                 offset = start + proposals.length; more = proposals.length === 50; refreshed = Date.now();
-                if (!seen.size) rows.append(node('p', view==='approvals'?'No requests need approval.':'No removal requests.'));
+                if (!seen.size) rows.append(node('p', view==='approvals'?'No requests need approval.':view==='history'?'No past requests.':'No active requests.'));
                 for (const tab of tabs.querySelectorAll('[role=tab]')) { tab.setAttribute('aria-selected', String(tab.dataset.view === view)); tab.tabIndex = tab.dataset.view === view ? 0 : -1; }
             } catch (error) { if (valid() && revision === started) { lastSnapshot='';rows.replaceChildren(node('p', error.message || 'Requests unavailable.')); seen.clear(); focused = null; more = false; showError(error, host.closest('dialog')); } }
             finally { loading = false;rows.setAttribute('aria-busy','false'); if (valid() && revision !== started) void refresh(); }
@@ -691,24 +691,24 @@
         const panel = dialog('Deletion Requests preferences');
         try {
             const pref = await api('me/preferences'); if (!alive(panel)) return;
-            const row = node('div', undefined, 'checkboxContainer'), label = node('label', undefined, 'emby-checkbox-label');
-            const notifications = node('input', undefined, 'emby-checkbox'); notifications.type = 'checkbox'; notifications.checked = get(pref, 'notifications'); notifications.id = 'dq-notifications-' + command(); label.htmlFor = notifications.id;
-            notifications.setAttribute('is', 'emby-checkbox'); notifications.setAttribute('data-embycheckbox', 'true');
-            const outline = node('span', undefined, 'checkboxOutline'); outline.setAttribute('aria-hidden', 'true'); outline.append(node('span', undefined, 'material-icons checkboxIcon checkboxIcon-checked check'), node('span', undefined, 'material-icons checkboxIcon checkboxIcon-unchecked'));
-            label.append(notifications, node('span', 'Show request status notices', 'checkboxLabel'), outline); row.append(label);
+            const label = node('label', undefined, 'dq-preference-switch');
+            const notifications = node('input'); notifications.type = 'checkbox'; notifications.checked = get(pref, 'notifications');
+            notifications.setAttribute('role', 'switch');
+            const track = node('span', undefined, 'dq-whole-slider'); track.setAttribute('aria-hidden', 'true');
+            label.append(notifications, track, node('span', 'Show request status notices'));
             const hoursRow = node('div', undefined, 'inputContainer'), hoursLabel = node('label', 'Minimum removal delay (hours)', 'inputLabel');
             const hours = node('input', undefined, 'emby-input'); hours.type = 'number'; hours.min = '48'; hours.max = '8760'; hours.value = get(pref, 'delayHours'); hours.required = true;
             hours.id = 'dq-delay-' + command(); hoursLabel.htmlFor = hours.id; hours.setAttribute('is', 'emby-input'); hours.labelElement = hoursLabel;
             hours.addEventListener('focus', () => hoursLabel.classList.add('inputLabelFocused')); hours.addEventListener('blur', () => hoursLabel.classList.remove('inputLabelFocused')); hoursRow.append(hoursLabel, hours);
             const personalRows = [], personalInputs = {};
-            for (const [key, text] of [['activityDays', 'Playback lookback (days; 0 inherits)'], ['administratorApprovalDays', 'Administrator decision limit (days; 0 inherits)'],['recentHistoryDays','Recent history (days; 0 inherits)']]) {
+            for (const [key, text] of [['activityDays', 'Playback lookback (days)'], ['administratorApprovalDays', 'Administrator decision limit (days)'],['recentHistoryDays','Recent history (days)']]) {
                 const container = node('div', undefined, 'inputContainer'), caption = node('label', text, 'inputLabel'), input = node('input', undefined, 'emby-input');
                 input.type = 'number'; input.min = '0'; input.max = '365'; input.step = '1'; input.value = get(pref, key) || 0; input.id = 'dq-personal-' + command(); caption.htmlFor = input.id; input.setAttribute('is', 'emby-input'); container.append(caption, input); personalRows.push(container); personalInputs[key] = input;
             }
             const olderRequests = node('details');
             olderRequests.append(node('summary', 'Timing for older requests'), hoursRow, personalRows[1],
                 node('p', 'Requests use their rule’s delay and approval settings. Reducing these defaults never shortens an existing removal deadline.'));
-            panel.content.append(row, personalRows[0], personalRows[2], olderRequests, button('Save preferences', async () => {
+            panel.content.append(label, node('p', 'For fields in days, 0 uses the server default.', 'fieldDescription'), personalRows[0], personalRows[2], olderRequests, button('Save preferences', async () => {
                 if (!hours.checkValidity() || !personalInputs.administratorApprovalDays.checkValidity()) olderRequests.open = true;
                 if (!hours.reportValidity()) return;
                 if (!Object.values(personalInputs).every(input => input.reportValidity())) return;
@@ -755,13 +755,15 @@
                 if (generation !== epoch) return;
                 integration = mode;
                 schedule();
-                const result = !hostedNotifications() && get(mode, 'deviceBell') !== false ? await api('me/notices') : [];
+                const useLocalBell = !hostedNotifications() && get(mode, 'deviceBell') !== false;
+                const result = useLocalBell ? await api('me/notices') : [];
                 if (generation !== epoch) return;
+                if (!useLocalBell) noticeProblem = '';
                 notices = result; noticeRetryAt = noticeFailures = 0;
                 updateBadges();
             } catch (error) {
                 if (generation !== epoch) return;
-                notices = []; noticeProblem = 'Could not load notifications. Try Refresh.';
+                notices = []; noticeProblem = 'Could not load notifications. Try again shortly.';
                 noticeFailures = Math.min(noticeFailures + 1, 4);
                 noticeRetryAt = Date.now() + Math.max(error.retryAfter || 0, 30000 * 2 ** (noticeFailures - 1) * (1 + Math.random() / 4));
                 updateBadges();

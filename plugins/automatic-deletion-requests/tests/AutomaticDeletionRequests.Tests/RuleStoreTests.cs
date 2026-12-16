@@ -97,6 +97,17 @@ public sealed class RuleStoreTests : IDisposable
         File.Delete(FilePath); File.Delete(FilePath + ".installed"); File.WriteAllText(FilePath + ".pending", "{}");
         Assert.Throws<InvalidOperationException>(() => Store().Read(s => s.Configuration));
     }
+    [Fact] public void LargeCatalogRoundTripsAndRejectsDanglingLibraryOutputsAtomically() {
+        var rules = Enumerable.Range(0, 101).Select(i => new Rule("rule"+i, "Rule", false, "all",
+            [new Condition("title","contains",JsonSerializer.SerializeToElement("film"))])).ToArray();
+        var filters = Enumerable.Range(0, 60).Select(i => new LibraryFilter("library"+i, "Library", Guid.NewGuid(),
+            rules[0], i == 0 ? rules.Select(r => r.Id).ToArray() : [])).ToArray();
+        Store().Write(s => s.Configuration = s.Configuration with { Rules=rules, Filters=filters });
+        Assert.Throws<InvalidOperationException>(() => Store().Write(s => s.Configuration = s.Configuration with { Rules=rules[..^1] }));
+        var saved=Store().Read(s=>s.Configuration);
+        Assert.Equal(60,saved.Filters!.Length);
+        Assert.Equal(saved.Rules.Select(r=>r.Id),saved.Filters[0].Outputs);
+    }
     [Fact] public void OversizedWritePreservesLastReadableState() {
         Seed(); var before = File.ReadAllBytes(FilePath);
         Assert.Throws<InvalidOperationException>(() => Store().Write(s => {

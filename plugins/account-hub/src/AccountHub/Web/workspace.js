@@ -256,6 +256,7 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
     async function people() {
         const signal = active.signal, selected = new Map(), search = field('Search users', ''), toolbar = make('form');
         const bulk = make('div'), count = make('span'), list = make('div');
+        list.classList.add('hubPeopleList');
         toolbar.className = 'hubToolbar hubPeopleSearch'; bulk.className = 'hubActions hubPeopleBulk'; count.setAttribute('role','status');
         search.input.type = 'search'; search.input.maxLength = 128;
         const edit = button('Edit selected access', async () => {
@@ -603,6 +604,7 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
             integrity.replaceChildren(statusBadge(data.valid?'Audit chain verified':'Audit chain needs review',data.valid?'success':'danger'));
             if(!data.valid&&data.firstMismatch!=null)integrity.append(document.createTextNode(' · First mismatch: #'+data.firstMismatch));
         }));
+        previous.hidden = next.hidden = true;
         content.append(toolbar,integrity,rows,previous,next);
         async function load(offset=0){
             if(querying)return;
@@ -610,6 +612,7 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
             try{
                 const data=await request('audit/query','POST',{skip:offset,limit:50,eventType:filter.value().trim()||null});
                 auditSkip=offset;previous.disabled=offset===0;next.disabled=data.items.length<50;
+                previous.hidden = next.hidden = previous.disabled && next.disabled;
                 if(!data.items.length){rows.replaceChildren(make('p','No matching audit events.'));return;}
                 const list=table(['When','Event','Outcome','Details'],data.items.map(row=>{
                     const event=row.event,details=make('details');details.append(make('summary','#'+row.sequence),make('p','Event code: '+event.eventType));

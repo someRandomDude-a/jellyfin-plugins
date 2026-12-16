@@ -658,7 +658,7 @@ Use native JSON. Share a synthetic or redacted example. Do not share passwords, 
 - For Last played of each selected user use field:"jellyfin.lastPlayedAt" and usersField with a user or user-list field (for example "seerr.requesterId" or "seerr.requesters"). Connect the Jellyfin metadata node first and the user metadata node second. Omit referenceField, conversion and valueInput. All selected users must pass, an empty list does not pass, and unavailable playback is not verified absence.
 - Defaults shown in the editor describe missing values, not proof of a successful read. Do not build removal authority on failed reads or fabricate playback, user identity, consent, approval or target verification from a fallback.
 - For a wired value use circuit format 3, a "value" node with valueType, value and optional valueUnit, and set valueInput:true on the condition and place the value node last in inputs. It must match the comparison operand's type/unit; do not wire a value to a presence test.
-- Limits: 50 rules and 50 library filters, 50 declared conditions per rule, 128 nodes per circuit, 256 across nesting, 4 nested levels, depth 64, IDs of 1–100 ASCII letters/digits/_/-. Review native JSON on canvas and test with representative matches and non-matches before enabling.
+- Limits: 50 declared conditions per rule, 128 nodes per circuit, 256 across nesting, 4 nested levels, depth 64, IDs of 1–100 ASCII letters/digits/_/-. Review native JSON on canvas and test with representative matches and non-matches before enabling.
 
 ## Example disabled rule to import
 \`\`\`json

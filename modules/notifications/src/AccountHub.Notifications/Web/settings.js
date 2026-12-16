@@ -14,12 +14,14 @@
         const root = make('div'), caption = make('label', label), input = make(options ? 'select' : 'input');
         input.id = 'hub-notification-setting-' + (++sequence); caption.htmlFor = input.id; caption.className = 'inputLabel'; root.className = 'inputContainer';
         if (options) { input.setAttribute('is', 'emby-select'); input.className = 'emby-select'; for (const item of options) { const option = make('option', item.label ?? item); option.value = item.value ?? item; input.append(option); } input.value = value; }
-        else if (typeof value === 'boolean') { input.type = 'checkbox'; input.setAttribute('is', 'emby-checkbox'); input.className = 'emby-checkbox'; input.checked = value; root.className = 'checkboxContainer'; }
+        else if (typeof value === 'boolean') { input.type = 'checkbox'; input.setAttribute('role', 'switch'); input.checked = value; root.className = 'checkboxContainer'; }
         else { input.type = typeof value === 'number' ? 'number' : 'text'; input.setAttribute('is', 'emby-input'); input.className = 'emby-input'; input.value = value ?? ''; }
         input.autocomplete = 'off';
         if (help) root.dataset.help = help;
         if (input.type === 'checkbox') {
-            caption.className = 'emby-checkbox-label'; caption.textContent = ''; const text = make('span', label); text.className = 'checkboxLabel'; const outline = make('span'); outline.className = 'checkboxOutline'; outline.setAttribute('aria-hidden', 'true'); const checked = make('span'), unchecked = make('span'); checked.className = 'material-icons checkboxIcon checkboxIcon-checked check'; unchecked.className = 'material-icons checkboxIcon checkboxIcon-unchecked'; outline.append(checked, unchecked); input.setAttribute('data-embycheckbox', 'true'); caption.append(input, text, outline); root.append(caption);
+            caption.className = '';
+            caption.replaceChildren(input, make('span', label));
+            root.append(caption);
         } else {
             root.append(caption, input); input.labelElement = caption;
             if (options) { root.className = 'selectContainer'; caption.className = 'selectLabel'; input.classList.add('emby-select-withcolor'); const arrow = make('div'); arrow.className = 'selectArrowContainer'; arrow.setAttribute('aria-hidden', 'true'); const icon = make('span'); icon.className = 'selectArrow material-icons keyboard_arrow_down'; arrow.append(icon); root.append(arrow); }
@@ -40,8 +42,14 @@
                 if (disposed) return;
                 node.disabled = true;
                 feedback.textContent = '';
+                delete feedback.dataset.tone;
                 try { const message = await work(); if (!disposed && typeof message === 'string') feedback.textContent = message; }
-                catch (error) { if (!disposed) feedback.textContent = error.message || 'Request failed. Check your settings and try again.'; }
+                catch (error) {
+                    if (!disposed) {
+                        feedback.dataset.tone = 'danger';
+                        feedback.textContent = error.message || 'Request failed. Check your settings and try again.';
+                    }
+                }
                 finally { node.disabled = false; }
             }; return node; };
             function addRoute(route) {
@@ -115,7 +123,7 @@
             async function readDeliveries() {
                 if (disposed || !deliveryPanel.open) return;
                 const data = await request('settings/notifications/deliveries?skip=' + skip + '&limit=25', 'GET'); if (disposed || !deliveryPanel.open) return;
-                deliveries.replaceChildren(make('h3', 'Recent deliveries'));
+                deliveries.replaceChildren();
                 if (!data.deliveries.length) deliveries.append(make('p', 'No deliveries yet.'));
                 for (const delivery of data.deliveries) {
                     const row = make('p', delivery.id + ': ' + delivery.status + ', attempts ' + delivery.attempts + (delivery.error ? ', ' + delivery.error : ''));
@@ -124,10 +132,12 @@
                 }
                 previousDeliveries.disabled = skip === 0;
                 nextDeliveries.disabled = data.deliveries.length < 25;
+                previousDeliveries.hidden = nextDeliveries.hidden = previousDeliveries.disabled && nextDeliveries.disabled;
             }
             const previousDeliveries = button('Previous deliveries', async () => { if (!deliveryRead) { skip = Math.max(0, skip - 25); await loadDeliveries(); } }, deliveryStatus);
             const nextDeliveries = button('Next deliveries', async () => { if (!deliveryRead) { skip += 25; await loadDeliveries(); } }, deliveryStatus);
             deliveryPanel.className = 'suiteCard';
+            previousDeliveries.hidden = nextDeliveries.hidden = true;
             deliveryPanel.append(make('summary', 'Delivery history'), deliveryStatus, deliveries, previousDeliveries, nextDeliveries);
             deliveryPanel.addEventListener('toggle', () => {
                 if (!deliveryPanel.open) return;

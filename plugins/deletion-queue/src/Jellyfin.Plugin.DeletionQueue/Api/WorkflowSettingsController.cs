@@ -57,8 +57,8 @@ public sealed class WorkflowSettingsController(QueueRuntime runtime, LiveIdentit
         LiveIdentity.RequireSameOrigin(Request);
         if (body is null || !body.ConfirmChanges || body.CommandId == Guid.Empty)
             throw new QueueException("WorkflowConfirmationRequired");
-        if (body.Manual is not { Length: <= 100 } || body.Automatic is not { Length: <= 50 } ||
-            body.RemoveManual is not { Length: <= 100 } || body.RemoveAutomatic is not { Length: <= 50 } ||
+        if (body.Manual is null || body.Automatic is null ||
+            body.RemoveManual is null || body.RemoveAutomatic is null ||
             body.Manual.Any(rule => rule?.Graph is null) || body.Automatic.Any(rule => rule?.Graph is null) ||
             body.RemoveManual.Concat(body.RemoveAutomatic).Any(id => !WorkflowGraphRules.Identifier(id)))
             throw new QueueException("InvalidRuleWorkflows");
@@ -147,7 +147,7 @@ public sealed class WorkflowSettingsController(QueueRuntime runtime, LiveIdentit
         _ = identity.Caller(User, administrator: true);
         LiveIdentity.RequireSameOrigin(Request);
         var document = WorkflowDocuments.Decode<EntryDocument>(WorkflowDocuments.Read(body.Document));
-        if (document is not { Version: 1, Format: "deletion-requests-manual", EntryPoints.Length: > 0 and <= 100 } ||
+        if (document is not { Version: 1, Format: "deletion-requests-manual", EntryPoints.Length: > 0 } ||
             document.EntryPoints.Any(entry => entry is null || !WorkflowGraphRules.Identifier(entry.HandlerId) ||
                 entry.Kind == EntryPointKind.Property && entry.Property is not ("administrator" or "non-administrator")))
             throw new QueueException("InvalidWorkflowDocument");

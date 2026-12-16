@@ -5,15 +5,10 @@
   <div data-role="content"><div class="content-primary dq-workspace">
     <h1 class="sectionTitle">Deletion Requests</h1>
     <p id="dqError" class="dq-page-status" role="alert"></p>
-    <section class="dq-overview" aria-labelledby="dqOverviewTitle">
-      <h2 id="dqOverviewTitle">Requests at a glance</h2>
-      <div class="dq-summary">
-        <button type="button" class="dq-summary-card" data-workspace-open="requests"><strong>View active requests →</strong><span data-active-requests hidden></span></button>
-        <button type="button" class="dq-summary-card" data-workspace-open="rules"><strong>Automatic rules</strong><span>Edit or test a rule →</span></button>
-        <button type="button" class="dq-summary-card" data-workspace-open="manual"><strong>Manual rules</strong><span>Set permissions and workflows →</span></button>
-      </div>
+    <section class="dq-overview" aria-label="Request status">
       <div data-workspace-summary role="status"></div>
       <div class="dq-actions dq-overview-actions">
+        <button type="button" class="emby-button button-flat" data-workspace-open="requests" data-active-requests hidden></button>
         <button is="emby-button" type="button" id="dqRemovalPause" class="raised" disabled>Pause automatic removal</button>
         <button is="emby-button" type="button" id="dqRefresh" class="emby-button button-flat">Refresh status</button>
       </div>
@@ -44,13 +39,13 @@
       <div data-manual-workspace><div data-workflow-settings></div></div>
     </section>
     <section data-workspace-panel="requests" hidden aria-labelledby="dqRequestsTitle">
-      <div class="dq-section-heading"><h2 id="dqRequestsTitle">Requests</h2><button is="emby-button" type="button" id="dqRefreshRequests" class="button-flat">Refresh requests</button></div>
+      <div class="dq-section-heading"><h2 id="dqRequestsTitle">Requests</h2><button is="emby-button" type="button" id="dqRefreshRequests" class="button-flat" aria-label="Refresh requests">Refresh</button></div>
       <label class="dq-request-filter">Show <select id="dqRequestFilter"><option value="active">Active requests</option><option value="closed">Closed requests</option><option value="all">All requests</option></select></label>
       <p id="dqRequestsStatus" class="dq-page-status" role="status"></p>
       <div id="dqBacklog"></div>
       <div id="dqRequestsPaging" class="dq-actions" hidden>
-        <button is="emby-button" type="button" id="dqPreviousRequests" class="raised">Previous page</button>
-        <button is="emby-button" type="button" id="dqNextRequests" class="raised">Next page</button>
+        <button is="emby-button" type="button" id="dqPreviousRequests" class="raised">Previous</button>
+        <button is="emby-button" type="button" id="dqNextRequests" class="raised">Next</button>
       </div>
     </section>
     <section data-workspace-panel="rules" hidden aria-labelledby="dqRulesTitle"><h2 id="dqRulesTitle">Automatic rules</h2><div data-rule-settings></div></section>
@@ -66,7 +61,19 @@
         <p id="dqConnectionResult" role="status" aria-live="polite"></p><p id="dqEnhancedStatus" role="status" aria-live="polite"></p>
       </form></section></div>
       <div data-connection-exchange></div>
-      <details class="dq-settings-card" id="dqDeliverySettings"><summary>Request notifications and audit</summary><p id="dqHubStatus" class="dq-page-status" role="status"></p><form id="dqHubSettings"><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="dqHubEnabled" /><span>Send request notices to Notifications</span></label><p data-help-for="#dqHubEnabled">Turning this off also pauses workflow inbox notices and shared audit. New requests still require Notifications to be available.</p><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="dqPublishAudit" /><span>Publish redacted audit summaries</span></label><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="dqDeviceBell" /><span>Show local notification bell</span></label><div class="inputContainer"><label for="dqHubFallback">Wait before local notification fallback (minutes)</label><input is="emby-input" id="dqHubFallback" type="number" min="1" max="1440" required /></div><p data-help-for="#dqHubFallback">Applies to eligible request notices. Workflow inbox notices wait for shared delivery.</p><button is="emby-button" type="submit" class="raised button-submit">Save delivery settings</button></form></details>
+      <details class="dq-settings-card" id="dqDeliverySettings">
+        <summary>Request notifications and audit</summary>
+        <p id="dqHubStatus" class="dq-page-status" role="status"></p>
+        <form id="dqHubSettings">
+          <div class="checkboxContainer"><label><input role="switch" type="checkbox" id="dqHubEnabled" /><span>Send request notices to Notifications</span></label></div>
+          <p data-help-for="#dqHubEnabled">Turning this off also pauses workflow inbox notices and shared audit. New requests still require Notifications to be available.</p>
+          <div class="checkboxContainer"><label><input role="switch" type="checkbox" id="dqPublishAudit" /><span>Publish redacted audit summaries</span></label></div>
+          <div class="checkboxContainer"><label><input role="switch" type="checkbox" id="dqDeviceBell" /><span>Show a local bell when the shared inbox is unavailable</span></label></div>
+          <div class="inputContainer"><label for="dqHubFallback">Wait before local notification fallback (minutes)</label><input is="emby-input" id="dqHubFallback" type="number" min="1" max="1440" required /></div>
+          <p data-help-for="#dqHubFallback">Applies to eligible request notices. Workflow inbox notices wait for shared delivery.</p>
+          <button is="emby-button" type="submit" class="raised button-submit">Save delivery settings</button>
+        </form>
+      </details>
     </section>
     <section data-workspace-panel="presentation" hidden><section id="dqPresentation"><h2>Artwork</h2><p class="dq-page-status" data-presentation-status role="status"></p><div data-presentation-editor></div></section></section>
     <section data-workspace-panel="diagnostics" hidden><details class="dq-settings-card"><summary>Removal and playback checks</summary><div id="dqCoverage" class="suiteTableWrap"></div></details><details class="dq-settings-card" id="dqJournalDisclosure"><summary>Request history journal</summary><button is="emby-button" type="button" id="dqRefreshJournal" class="button-flat">Refresh journal</button><p id="dqJournalStatus" role="status"></p><div id="dqJournal" class="suiteTableWrap"></div></details>

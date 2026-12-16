@@ -43,7 +43,7 @@ async function setup(owner=true){
     w.eval(ui);w.eval(web);await tick();d.querySelector('.privateSyncPlayLauncher').click();await tick();await tick();
     const button=(label,parent=d)=>[...parent.querySelectorAll('button')].find(b=>b.textContent.trim()===label);
     const checkbox=(label,parent=d)=>[...parent.querySelectorAll('label')].find(l=>l.textContent===label)?.querySelector('input');
-    const permissions=[...d.querySelectorAll('details')].find(section=>section.firstChild.textContent==='Party permissions');
+    const permissions=[...d.querySelectorAll('details')].find(section=>section.firstChild.textContent==='Permissions');
     if(permissions)permissions.open=true;
     const limit=value=>{
         const input=permissions.querySelector('input[type=number]');

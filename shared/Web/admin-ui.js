@@ -24,14 +24,54 @@
     .suiteAdmin .checkboxContainer:has(> .suiteHelp) { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .35rem; }
     .suiteAdmin .checkboxContainer:has(> .suiteHelp) > label { flex: 1 1 10em; min-inline-size: 0; }
     .suiteAdmin .checkboxContainer:has(> .suiteHelp) > .fieldDescription { flex: 1 1 100%; }
+    :is(.suiteAdmin, .accountHubDialog) label:has(> input[type=checkbox][role=switch]) {
+        display: inline-flex; align-items: center; gap: .65em; min-block-size: 2.5em; cursor: pointer;
+    }
+    :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch] {
+        appearance: none; position: relative; display: inline-block; flex: none; margin: 0;
+        inline-size: 2.55em; block-size: 1.4em; border: 1px solid currentColor;
+        border-radius: 2em; background: transparent; color: inherit; cursor: inherit;
+    }
+    :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch]::before {
+        content: ''; position: absolute; inset-block-start: 50%; inset-inline-start: .2em;
+        inline-size: .85em; block-size: .85em; translate: 0 -50%; border-radius: 50%; background: currentColor;
+    }
+    :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch]:checked {
+        background: color-mix(in srgb, var(--suite-accent, currentColor) 25%, transparent);
+    }
+    :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch]:checked::before { inset-inline-start: calc(100% - 1.05em); }
+    :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch]:focus-visible { outline: 2px solid var(--suite-accent, currentColor); outline-offset: 3px; }
+    :is(.suiteAdmin, .accountHubDialog) label:has(> input[type=checkbox][role=switch]:disabled) { opacity: .65; cursor: default; }
+    @media (forced-colors: active) {
+        :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch] { appearance: auto; inline-size: 1.25em; }
+        :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch]::before { content: none; }
+    }
     .suiteAdmin .hubGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: .5rem 1.5rem; }
     .suiteAdmin button.raised { border-radius: .45rem; margin: .25rem; min-width: 0; padding: .55em .9em; font-size: .9em; }
     .suiteAdmin [role=status]:empty, .suiteAdmin [role=alert]:empty { display: none; }
     .suiteAdmin [role=status], .suiteAdmin [role=alert] { overflow-wrap: anywhere; }
+    .suiteAdmin :is([role=status], [role=alert])[data-tone]:not(:empty) {
+        border-inline-start: .22em solid var(--suite-state); padding-inline-start: .65em;
+    }
     .suiteAdmin .suiteSectionTabs { display: flex; flex-wrap: wrap; gap: .125rem .35rem; min-inline-size: 0; margin-block: 0 1.25rem; border-block-end: 1px solid var(--suite-line); }
     .suiteAdmin .suiteSectionTabs > button { flex: 0 1 auto; inline-size: auto; min-inline-size: 0; min-block-size: 2.75rem; margin: 0; padding: .5em .75em; border-radius: .45rem .45rem 0 0; font: inherit; text-transform: none; white-space: normal; }
     .suiteAdmin .suiteSectionTabs > [aria-selected=true] { box-shadow: inset 0 -2px var(--suite-accent); background: var(--suite-surface); }
     .suiteAdmin .suiteSectionTabs > :focus-visible { outline-offset: -3px; }
+    .suiteAdmin .suiteSectionTabs > button { overflow-wrap: anywhere; }
+    .suiteAdmin .suiteSectionTabs > [aria-selected=true] { font-weight: 600; }
+    .suiteAdmin :is(.hubGrid > *, .inputContainer, .selectContainer) { min-inline-size: 0; }
+    .suiteAdmin :is(.inputLabel, .selectLabel, .fieldDescription, .suiteStatusBadge, button.raised) {
+        max-inline-size: 100%; box-sizing: border-box; overflow-wrap: anywhere; white-space: normal;
+    }
+    .suiteAdmin :is(button.raised, .suiteSectionTabs > button):disabled { cursor: default; opacity: .6; }
+    @media (hover: hover) {
+        .suiteAdmin .suiteSectionTabs > button:enabled:hover,
+        .suiteAdmin details.suiteCard > summary:hover { background: color-mix(in srgb, var(--suite-accent) 10%, transparent); }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+        :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch]::before { transition: inset-inline-start .14s ease-out; }
+        .suiteAdmin .suiteSectionTabs > button { transition: background-color .14s ease-out; }
+    }
     .suiteAdmin table { width: 100%; border-collapse: collapse; }
     .suiteAdmin th { text-align: start; font-size: .9em; }
     .suiteAdmin td, .suiteAdmin th { padding: .8rem; border-bottom: 1px solid var(--suite-line); vertical-align: top; }
@@ -99,7 +139,11 @@
         .suiteAdmin .content-primary { padding-inline: 1rem; }
         .suiteAdmin :is(form, .suiteCard) { padding: .85rem; }
         .suiteAdmin .hubGrid { grid-template-columns: minmax(0, 1fr); }
-        .suiteAdmin .suiteSectionTabs > button { padding-inline: .55em; }
+        .suiteAdmin .suiteSectionTabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); gap: .35rem; padding-block-end: .35rem; }
+        .suiteAdmin .suiteSectionTabs > button { padding-inline: .55em; border-radius: .45rem; }
+        .suiteAdmin :is(td, th) { padding: .55rem; }
+        .suiteAdmin button.raised { min-block-size: 2.75rem; max-inline-size: calc(100% - .5rem); }
+        .accountHubDialog { padding: 1rem; }
         .suiteAdmin .suiteHelpButton { min-height: 2rem; min-width: 2rem; }
         .suiteAdmin details.suiteCard > summary { min-block-size: 2.25rem; align-content: center; }
     }
@@ -312,7 +356,7 @@
         const button=(text,action)=>{const node=create('button',text);node.type='button';node.className='emby-button raised';node.setAttribute('is','emby-button');node.onclick=action;return node;};
         const status=create('p'),list=create('div'),requests=new Set();status.setAttribute('role','status');let revision,skip=0,generation=0,active=true,busy=false,pendingLoad=false,identityToken=window.ApiClient?.accessToken?.();
         const minimum=create('select');minimum.className='emby-select';minimum.setAttribute('is','emby-select');minimum.setAttribute('aria-label','Minimum recorded diagnostic level');for(const value of ['debug','info','warning','error','critical']){const option=create('option',value);option.value=value;minimum.append(option);}
-        const settings=create('details');settings.append(create('summary','Recording settings'),create('p','The recording level applies to all installed suite plugins. The shared history retains up to 10,000 records. Secrets and request bodies are excluded. Clearing records does not retry actions.'),field('Minimum recorded diagnostic level',minimum));
+        const settings=create('details');settings.append(create('summary','Recording settings'),create('p','The level applies to all suite plugins. Each source keeps up to 1,600 records for up to 90 days, with separate limits by severity. Clearing records does not retry actions.'),field('Minimum recorded diagnostic level',minimum));
         const confirmation=create('input');confirmation.className='emby-input';confirmation.setAttribute('is','emby-input');confirmation.setAttribute('aria-label','Type CLEAR DIAGNOSTICS to clear selected errors');confirmation.placeholder='Type CLEAR DIAGNOSTICS';confirmation.autocomplete='off';
         const current=()=>active&&root.isConnected;
         async function request(path,body){
@@ -329,9 +373,18 @@
                 const data=await request('errors?'+new URLSearchParams(query));
                 if(!current()||epoch!==generation||pendingLoad)return;
                 revision=data.settings.revision;minimum.value=data.settings.minimumLevel;list.replaceChildren();
+                resetSelection();
+                if (!data.items.length) {
+                    status.textContent='No matching retained records. Check the ID, filters or recording level.';
+                    return;
+                }
                 const body=create('tbody'),table=create('table'),head=create('thead'),header=create('tr'),selectAll=create('input');selectAll.type='checkbox';selectAll.setAttribute('aria-label','Select all shown errors');
                 for(const label of ['','Time','Level','Error','Details']){const cell=create('th',label);cell.scope='col';header.append(cell);}header.firstChild.append(selectAll);head.append(header);table.append(head,body);list.className='suiteTableWrap';list.append(table);
                 selectAll.onchange=()=>{for(const input of body.querySelectorAll('[data-diagnostic-id]'))input.checked=selectAll.checked;};
+                table.onchange = () => {
+                    confirmation.value = '';
+                    removeSelected.hidden = !body.querySelector('[data-diagnostic-id]:checked');
+                };
                 for(const row of data.items){
                     const entry=create('details'),summary=create('summary'),check=create('input');check.type='checkbox';check.dataset.diagnosticId=row.id;check.setAttribute('aria-label','Select error '+row.id);
                      summary.textContent='Inspect';entry.append(summary);entry.open=!!query.id;
@@ -340,7 +393,8 @@
                     if(row.frames){const frames=create('pre');frames.dataset.suiteJsonSkip='true';frames.tabIndex=0;frames.setAttribute('aria-label','Stack trace');renderCode(frames,row.frames);entry.append(frames);}
                      const tr=create('tr');for(const value of [check,new Date(row.createdAt).toLocaleString(),badge(row.level,['error','critical'].includes(row.level)?'danger':row.level==='warning'?'warning':'neutral'),row.code,entry]){const cell=create('td');cell.append(value instanceof Node?value:document.createTextNode(String(value??'—')));tr.append(cell);}body.append(tr);
                 }
-                status.textContent=data.items.length?data.items.length+' records shown.':'No matching retained records. Check the ID, filters and recording level.';older.disabled=data.items.length<100;
+                status.textContent=data.items.length===1?'1 record shown.':data.items.length+' records shown.';
+                older.hidden=older.disabled=data.items.length<100;
             }catch(error){if(current()&&epoch===generation&&!pendingLoad)status.textContent=error?.diagnosticKind==='busy'?'Diagnostics are busy. Use Search errors again after the current operation finishes. No plugin actions were retried.':error?.diagnosticKind==='storage'?'Diagnostics storage needs recovery. Check access to the original store. If it is missing or incompatible, stop Jellyfin and restore its original diagnostics database and marker; do not reset history. No plugin actions were retried.':'Diagnostics are unavailable or administrator authorization is required. No plugin actions were retried.';}
             finally{if(epoch===generation){busy=false;if(pendingLoad){pendingLoad=false;void load();}}}
         }
@@ -354,18 +408,27 @@
         });
         settings.append(saveLevel);
         function canMutate(){identityChanged();return current()&&panel.open&&revision!==undefined&&!busy;}
-        const older=button('Older errors',()=>{skip+=100;void load();});older.disabled=true;
+        const older=button('Older errors',()=>{skip+=100;void load();});
         const clear=button('Clear selected errors',async()=>{
             if(clear.disabled||!canMutate())return;
             if(confirmation.value!=='CLEAR DIAGNOSTICS'){status.textContent='Type CLEAR DIAGNOSTICS to confirm clearing the selected records.';return;}
             const ids=[...list.querySelectorAll('input[data-diagnostic-id]:checked')].map(node=>node.dataset.diagnosticId);if(!ids.length){status.textContent='Select the records to clear.';return;}
             const epoch=generation;clear.disabled=true;try{await request('clear',{confirmation:confirmation.value,ids});confirmation.value='';await load();}catch{if(current()&&epoch===generation){revision=undefined;confirmation.value='';status.textContent='Could not confirm clearing the records. Search errors again before trying again.';}}finally{clear.disabled=false;}
         });
-        panel.append(form,status,list,older,settings,field('Type CLEAR DIAGNOSTICS to clear selected errors',confirmation),clear);host.append(panel);
+        const removeSelected=create('div');
+        clear.dataset.tone='danger';
+        removeSelected.append(field('Type CLEAR DIAGNOSTICS to clear selected errors',confirmation),clear);
+        function resetSelection(){
+            confirmation.value='';
+            removeSelected.hidden=true;
+            older.hidden=older.disabled=true;
+        }
+        resetSelection();
+        panel.append(form,status,list,older,removeSelected,settings);host.append(panel);
         panel.addEventListener('toggle',()=>{if(panel.open&&revision===undefined)void load();});
-        const hide=()=>{active=false;generation++;busy=false;pendingLoad=false;for(const request of requests)request.abort();requests.clear();list.replaceChildren();confirmation.value='';revision=undefined;identityToken=undefined;};
+        const hide=()=>{active=false;generation++;busy=false;pendingLoad=false;for(const request of requests)request.abort();requests.clear();list.replaceChildren();resetSelection();revision=undefined;identityToken=undefined;};
         root.addEventListener('suite-diagnostics-hide',hide);root.addEventListener('suite-diagnostics-destroy',()=>{hide();window.removeEventListener('storage',identityChanged);window.removeEventListener('focus',identityChanged);});root.addEventListener('suite-diagnostics-show',()=>{const wasActive=active;active=true;identityChanged();if(panel.open&&!wasActive)void load();});
-        function identityChanged(){const token=window.ApiClient?.accessToken?.();if(token===identityToken)return;identityToken=token;generation++;busy=false;pendingLoad=false;for(const request of requests)request.abort();requests.clear();list.replaceChildren();confirmation.value='';revision=undefined;status.textContent='Your session changed. Reopen diagnostics with an administrator account.';}window.addEventListener('storage',identityChanged);window.addEventListener('focus',identityChanged);
+        function identityChanged(){const token=window.ApiClient?.accessToken?.();if(token===identityToken)return;identityToken=token;generation++;busy=false;pendingLoad=false;for(const request of requests)request.abort();requests.clear();list.replaceChildren();resetSelection();revision=undefined;status.textContent='Your session changed. Reopen diagnostics with an administrator account.';}window.addEventListener('storage',identityChanged);window.addEventListener('focus',identityChanged);
     }
     const diagnosticMounts=new WeakMap();
     function mountDiagnostics(root,owner){

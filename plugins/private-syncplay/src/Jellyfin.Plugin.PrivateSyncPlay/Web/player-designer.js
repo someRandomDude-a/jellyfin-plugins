@@ -123,7 +123,7 @@
             const sidebar = UI.element('aside', null, grid);
             UI.element('h3', 'Allowed guest features', sidebar, 'sectionTitle');
             Object.entries(labels).forEach(([feature,label]) => {
-                const input = UI.field(label, 'checkbox', false, sidebar, 'pspFeature-' + feature); featureInputs.set(feature,input);
+                const input = UI.field(label, 'switch', false, sidebar, 'pspFeature-' + feature); featureInputs.set(feature,input);
                 input.onchange = () => edit(() => {
                     if (input.checked) {
                         draft.Features.push(feature);

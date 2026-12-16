@@ -20,7 +20,7 @@ function commandId() {
     const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
     return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
 }
-const statusLabels = {active:['Active','success'], pending_approval:['Awaiting approval','warning'], denied:['Denied','error'], expired:['Expired','neutral'], revoked:['Revoked','neutral'], archived:['Archived','neutral'], disabled:['Disabled','neutral']};
+const statusLabels = {active:['Active','success'], pending_approval:['Awaiting approval','warning'], redeemed:['Fully used','neutral'], denied:['Denied','error'], expired:['Expired','neutral'], revoked:['Revoked','neutral'], archived:['Archived','neutral'], disabled:['Disabled','neutral']};
 function mark(node, symbol, tone) {
     const icon = el('span', '', 'hubInviteGlyph');
     icon.dataset.symbol = symbol;
@@ -81,6 +81,7 @@ export function openInvitations(base, opener = document.activeElement) {
     status.setAttribute('role', 'status');
     const issued = el('div', '', 'hubInviteIssued');
     const content = el('div', '', 'hubInviteContent');
+    content.tabIndex = -1;
     body.append(navigation, status, issued, content);
     dialog.append(header, body);
     document.body.append(dialog); activeDialog = dialog;
@@ -88,7 +89,7 @@ export function openInvitations(base, opener = document.activeElement) {
     let confirmation, updatePending = false, expiryTimer;
     const size = 25, ownPath = 'self/invites';
     const openedLinks = new Map(), attemptedLinks = new Set();
-    const mine = button('My invites', () => changeView('mine'));
+    const mine = button('Mine', () => changeView('mine'));
     const approvals = button('Pending approvals', () => changeView('approvals'));
     navigation.append(mine);
 
@@ -169,7 +170,7 @@ export function openInvitations(base, opener = document.activeElement) {
             busy = false;
             dialog.removeAttribute('aria-busy');
             controls.forEach(node => node.disabled = false);
-            const target = focusNext || (origin && !origin.isConnected ? content.querySelector('h3') : null);
+            const target = focusNext || (origin && !origin.isConnected ? content : null);
             focusNext = null;
             target?.focus();
             if (updatePending && !confirmation) queueUpdate();
@@ -183,12 +184,12 @@ export function openInvitations(base, opener = document.activeElement) {
         run(async () => {
             await load();
             if (!status.textContent) status.textContent = previousStatus;
-        }, null, 'Updating invitations…');
+        }, null, '');
     }
     function changeView(next) {
         if (busy || next === view) return;
         view = next; page = 0; erase(issued); erase(content);
-        run(load, next === 'mine' ? mine : approvals, 'Loading invitations…');
+        run(load, next === 'mine' ? mine : approvals, 'Loading…');
     }
     function signupLink(value) {
         const url = new URL(value, base);
@@ -283,7 +284,7 @@ export function openInvitations(base, opener = document.activeElement) {
             ? [{ id: '', minUses: 1, maxUses: 100, defaultUses: 1, minExpiryMinutes: 15, maxExpiryMinutes: 43200, defaultExpiryMinutes: 10080 }]
             : admin ? options.profiles || [] : options.profile ? [options.profile] : [];
         if ((!legacy && !options.effective?.allowed) || !profiles.length) {
-            section.append(el('p', 'Invitation creation is not enabled for your account.')); return section;
+            return null;
         }
         const form = el('form'), fields = el('div', '', 'hubInviteFields');
         const profile = el('select'), template = el('select'), note = el('input');
@@ -324,13 +325,14 @@ export function openInvitations(base, opener = document.activeElement) {
                 });
             });
             fields.append(advanced);
-        } else if (admin) fields.append(field('Invite profile', profile));
+        } else if (admin) fields.append(field('Profile', profile));
         else {
             fields.append(el('p', 'Profile: ' + profiles[0].name));
             // The locked profile isn't sent by regular users.
         }
         fields.append(field('Signup uses', uses), field('Expires in (minutes)', expiry));
-        const create = button('Create invitation', () => {}, true); create.type = 'submit';
+        const create = button('Create', () => {}, true); create.type = 'submit';
+        create.setAttribute('aria-label', 'Create invitation');
         form.append(fields, create); section.append(form);
         form.addEventListener('submit', event => {
             event.preventDefault();
@@ -365,7 +367,9 @@ export function openInvitations(base, opener = document.activeElement) {
         node.dataset.tone = statusLabels[entry.status]?.[1] || 'neutral';
         const text = el('div');
         const rowTitle = el('div', '', 'hubInviteRowTitle');
-        rowTitle.append(el('strong', review ? entry.createdByName || 'Unknown creator' : entry.profileName || 'Signup invitation'), badge(entry.status));
+        const name = review ? entry.createdByName || 'Unknown creator' : entry.profileName;
+        if (name) rowTitle.append(el('strong', name));
+        rowTitle.append(badge(entry.status));
         const meta = el('dl', '', 'hubInviteMeta');
         const add = (key, value) => { const pair = el('div'); pair.append(el('dt', key), el('dd', value)); meta.append(pair); };
         add('Signups', `${entry.completedUses ?? 0} / ${entry.maxUses}`);
@@ -470,26 +474,30 @@ export function openInvitations(base, opener = document.activeElement) {
         const previousForm = content.querySelector('.hubInviteNew');
         previousForm?.remove();
         erase(content);
-        const listHead = el('div', '', 'hubInviteListHead');
-        listHead.append(heading(view === 'mine' ? 'Your invitations' : 'Awaiting approval'));
-        content.append(listHead);
         const list = el('ul', '', 'hubInviteList');
         const pendingLinks = [];
         for (const entry of result.items) list.append(row(entry, pendingLinks));
         if (result.items.length) content.append(list);
-        else content.append(el('p', view === 'mine' ? 'No invitations yet.' : 'No invitations are waiting for approval.'));
+        else if (view === 'approvals') content.append(el('p', 'Nothing to review.'));
         const pagination = el('div', '', 'hubInviteActions');
-        const move = amount => { page += amount; run(load, null, 'Loading invitations…'); };
+        const move = amount => { page += amount; run(load, null, 'Loading…'); };
         if (page) pagination.append(button('Previous', () => move(-1)));
         if (result.items.length === size) pagination.append(button('Next', () => move(1)));
         content.append(pagination);
         if (view === 'mine') {
-            const create = previousForm || el('details', '', 'hubInviteNew');
-            if (!previousForm) {
-                create.append(el('summary', 'Create an invitation'), createForm());
-                create.open = !result.items.length;
+            const form = previousForm?.querySelector('.hubInviteCreate') || createForm();
+            if (form) {
+                const create = el('div', '', 'hubInviteNew');
+                if (result.items.length) {
+                    const details = el('details');
+                    details.open = previousForm?.firstElementChild?.open === true;
+                    details.append(el('summary', 'New'), form);
+                    create.append(details);
+                } else create.append(form);
+                content.prepend(create);
+            } else {
+                content.prepend(el('p', 'You can’t create invitations with this account.'));
             }
-            content.prepend(create);
         }
         clearTimeout(expiryTimer);
         const nextExpiry = Math.min(...result.items.map(item => item.expiresAt).filter(value => Number.isFinite(value) && value > Date.now()), Infinity);
@@ -545,7 +553,7 @@ export function openInvitations(base, opener = document.activeElement) {
     try { dialog.showModal(); }
     catch (error) { dispose(false); throw error; }
     close.focus();
-    run(load, null, 'Loading invitations…');
+    run(load, null, 'Loading…');
     watchInvitations(base, () => credential(server) === session ? session : null, life.signal, queueUpdate);
 }
 
