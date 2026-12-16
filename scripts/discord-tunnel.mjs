@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 
 // Test tooling only. No plugin dependency, account, tunnel token or host mounts.
-export const tunnelImage = 'cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254';
+export const tunnelImage = 'cloudflare/cloudflared:2026.12.1@sha256:f982e967f083fdb1c6da08954f21e839e117c269f914ec84bfb364f944788cc7';
 export function probeTrustedProxyAuth(fixtureName,origin,token) {
     assert(/^jellyfin-suite-test-[a-f0-9]{8}$/.test(fixtureName));
     assert(quickTunnelOrigin(origin)===origin&&new URL(origin).origin===origin);
