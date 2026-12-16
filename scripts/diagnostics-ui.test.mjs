@@ -18,7 +18,10 @@ test('diagnostics are lazy, native styled and render searchable details as plain
         assert.equal(f.calls.length,1);assert.equal(f.calls[0].options.credentials,'omit');assert(f.calls[0].options.headers.Authorization.includes('native-session'));
         assert.equal(new URL(f.calls[0].url).searchParams.get('source'),'notifications');assert(panel.querySelector('table thead'));assert(panel.querySelector('[data-tone=danger]'));
         const all=panel.querySelector('[aria-label="Select all shown errors"]');all.checked=true;all.dispatchEvent(new f.w.Event('change'));assert(panel.querySelector('[data-diagnostic-id]').checked);
+        const entry=panel.querySelector('tbody details');
+        assert(!entry.querySelector('pre'));entry.open=true;await settle();
         assert(panel.textContent.includes('<img src=x onerror=alert(1)>'));assert.equal(panel.querySelectorAll('img,script').length,0);
+        assert.equal(entry.querySelector('pre').textContent,'Namespace.Method');assert.equal(f.calls.length,1);
         assert.equal(panel.querySelector('[aria-label="Error ID"]').maxLength,36);assert.match(panel.textContent,/1,600 records.*90 days/);
         assert.equal(f.calls.filter(call=>call.options.method==='POST').length,0);
     }finally{f.close();}
@@ -76,6 +79,19 @@ test('typing an ID while a list request is pending does not inspect the older li
         assert.equal(f.calls.length,1);assert(!panel.querySelector('tbody details[open]'));
     }finally{f.close();}
 });
+test('a failed search discards prior selections and cannot clear stale IDs',async()=>{
+    const f=await fixture();try{
+        const panel=f.root.querySelector('.suiteDiagnostics');panel.open=true;await settle();
+        panel.querySelector('[data-diagnostic-id]').click();
+        const proof=panel.querySelector('[aria-label="Type CLEAR DIAGNOSTICS to clear selected errors"]');
+        proof.value='CLEAR DIAGNOSTICS';
+        f.w.fetch=async(url,options)=>{f.calls.push({url,options});throw Error('offline');};
+        panel.querySelector('form').requestSubmit();await settle();
+        assert.equal(proof.value,'');assert(!panel.querySelector('[data-diagnostic-id]'));
+        [...panel.querySelectorAll('button')].find(node=>node.textContent==='Clear selected errors').click();
+        assert.deepEqual(f.calls.map(call=>call.options.method),['GET','GET']);
+    }finally{f.close();}
+});
 test('closing diagnostics clears selected records and returning revalidates the scoped results',async()=>{
     const f=await fixture();try{
         const panel=f.root.querySelector('.suiteDiagnostics');panel.open=true;await settle();
@@ -84,6 +100,17 @@ test('closing diagnostics clears selected records and returning revalidates the 
         f.root.dispatchEvent(new f.w.Event('suite-diagnostics-show'));await settle();
         assert.equal(panel.querySelector('[aria-label="Error ID"]').value,id);
         assert.equal(new URL(f.calls.at(-1).url).searchParams.get('id'),id);
+    }finally{f.close();}
+});
+test('switching accounts while hidden drops the previous error lookup before reopening',async()=>{
+    const f=await fixture();try{
+        const panel=f.root.querySelector('.suiteDiagnostics');panel.open=true;await settle();
+        const input=panel.querySelector('[aria-label="Error ID"]');input.value=id;
+        f.root.dispatchEvent(new f.w.Event('suite-diagnostics-hide'));
+        f.w.ApiClient.accessToken=()=> 'new-session';
+        f.root.dispatchEvent(new f.w.Event('suite-diagnostics-show'));await settle();
+        assert.equal(input.value,'');assert.equal(new URL(f.calls.at(-1).url).searchParams.get('id'),'');
+        assert.equal(f.calls.length,2);
     }finally{f.close();}
 });
 test('a late previous-session response never renders records or enables clearing',async()=>{

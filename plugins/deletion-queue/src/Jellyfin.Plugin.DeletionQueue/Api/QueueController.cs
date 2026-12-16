@@ -310,9 +310,16 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
 
     [HttpGet("admin/status")]
     public async Task<IActionResult> AdminStatus(CancellationToken ct, [FromQuery] bool includeDiagnostics = true,
-        [FromQuery] bool includeRequests = true)
+        [FromQuery] bool includeRequests = true, [FromQuery] bool storageOnly = false)
     {
         var caller = identity.Caller(User, administrator: true);
+        if (storageOnly)
+        {
+            if (!runtime.Available) return Ok(new { StorageAvailable = false });
+            _ = runtime.Read();
+            _ = identity.Caller(User, administrator: true);
+            return Ok(new { StorageAvailable = true });
+        }
         if (!runtime.Available) return Ok(new { StorageAvailable = false, ExecutionAvailable = false, Mode = QueueRuntime.ReleaseMode });
         var state = runtime.Read();
         var notificationsReady = await new AccountHub.Api.NotificationsClient(HttpContext.RequestServices).ReadyForRegisteredTypesAsync(ct);

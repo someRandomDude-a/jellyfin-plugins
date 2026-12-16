@@ -47,8 +47,10 @@ test('registered notifications navigate by registering plugin and exact reported
 test('collapsing plugin/type navigation retains studio drafts and saves to the exact registration and shared revision',async()=>{
     const f=await fixture([{source:'notifications',revision:4,types:[definition('library.movie.added','Same name'),definition('library.episode.added','Same name')]},{source:'deletion-queue',revision:9,types:[definition('proposal.updated','Same name')]}]);
     try{
-        const plugin=f.root.querySelector('[data-notification-source="notifications"]'),entry=plugin.querySelector('[data-notification-type="library.movie.added"]'),studio=entry.querySelector('details:not(.notificationRegisteredType)');
-        plugin.open=true;entry.open=true;studio.open=true;studio.dispatchEvent(new f.w.Event('toggle'));
+        const plugin=f.root.querySelector('[data-notification-source="notifications"]'),entry=plugin.querySelector('[data-notification-type="library.movie.added"]');
+        plugin.open=true;entry.open=true;entry.dispatchEvent(new f.w.Event('toggle'));
+        const studio=entry.querySelector('details:not(.notificationRegisteredType)');
+        studio.open=true;studio.dispatchEvent(new f.w.Event('toggle'));
         const field=(root,label)=>root.querySelector('#'+[...root.querySelectorAll('label')].find(node=>node.textContent===label).htmlFor);
         const height=field(entry,'Card height');height.value='240';height.dispatchEvent(new f.w.Event('change'));
         const board=entry.querySelector('.notificationStudio');assert.equal(board.dataset.dirty,'true');
@@ -57,12 +59,15 @@ test('collapsing plugin/type navigation retains studio drafts and saves to the e
         const click=async(root,label)=>{[...root.querySelectorAll('button')].find(node=>node.textContent===label).click();await settle();};
         await click(entry,'Save layout');assert.equal(f.writes[0].source,'notifications');assert.equal(f.writes[0].type,'library.movie.added');assert.equal(f.writes[0].revision,4);assert.equal(f.writes[0].layout.canvas.height,240);
         const sibling=plugin.querySelector('[data-notification-type="library.episode.added"]');
+        assert(!sibling.querySelector('fieldset'));sibling.open=true;sibling.dispatchEvent(new f.w.Event('toggle'));
         const mode=field(sibling,'Default delivery mode');
         assert.deepEqual([...mode.options].map(option=>[option.value,option.textContent]), deliveryModes.map(option=>[option.value,option.label]));
         mode.value='silent';
         await click(sibling,'Save defaults');assert.equal(f.writes[1].revision,5);assert.equal(f.writes[1].type,'library.episode.added');
         assert.equal(f.writes[1].defaults.importance,'silent');
         assert.match(sibling.querySelector('summary').textContent,/Silent/);
-        const other=f.root.querySelector('[data-notification-source="deletion-queue"]');await click(other,'Save defaults');assert.equal(f.writes[2].source,'deletion-queue');assert.equal(f.writes[2].revision,9);
+        const other=f.root.querySelector('[data-notification-source="deletion-queue"]');other.open=true;
+        const proposal=other.querySelector('[data-notification-type]');proposal.open=true;proposal.dispatchEvent(new f.w.Event('toggle'));
+        await click(other,'Save defaults');assert.equal(f.writes[2].source,'deletion-queue');assert.equal(f.writes[2].revision,9);
     }finally{f.close();}
 });

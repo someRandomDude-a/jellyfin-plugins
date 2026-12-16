@@ -15,7 +15,7 @@
 .notificationPluginCatalog > summary > *, .notificationRegisteredType > summary > * { margin-inline-end: .75rem; }
 .notificationPluginCatalog > summary code, .notificationRegisteredType > summary code { font-size: .85em; white-space: normal; overflow-wrap: anywhere; }
 .notificationPluginCatalog > .notificationRegisteredType, .notificationPluginCatalog > p { margin: .5rem; }
-.notificationRegisteredType > .notificationTypeSection { margin: .5rem; }
+.notificationRegisteredType > .notificationTypeSection { margin: .5rem; border:0; padding-block:.25rem; }
 .notificationTypeSection { min-width: 0; margin: 1rem 0; padding: 1rem; border: 1px solid color-mix(in srgb, currentColor 20%, transparent); border-radius: .6rem; }
 .notificationTypeSection > legend { font-weight: 600; }
 .notificationTypePreview { max-width: 40rem; margin-block: .75rem 1rem; padding: .75rem; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); border-radius: .6rem; background: color-mix(in srgb, currentColor 3%, transparent); box-sizing: border-box; }

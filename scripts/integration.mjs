@@ -170,6 +170,7 @@ async function testConsolidatedWorkflowContracts(member) {
     const call = (suffix = '', options = {}) => request(endpoint + suffix, { auth, ...options });
     const initial = (await call()).data;
     assert.equal(initial.requestStateIntegrated, true); assert.equal(initial.executionIntegrated, true);
+    assert.deepEqual((await request('DeletionQueue/admin/status?storageOnly=true', { auth })).data, { storageAvailable: true });
     const policy = (await request('DeletionQueue/admin/status', { auth })).data.policy;
     const graph = initial.ruleWorkflows.manual[0].graph;
     const handler = { id: 'published-exchange', name: 'Synthetic exchange', enabled: true, graph };
@@ -365,6 +366,7 @@ async function testPermissionSurfaces() {
         ['deletion', 'DeletionQueue/admin/account-hub/v1/settings'],
         ['notifications', 'Notifications/api/v1/settings/notifications'], ['notifications', 'Notifications/api/v1/audit'], ['deletion', 'DeletionQueue/admin/rules'], ['deletion', 'DeletionQueue/admin/workflows'], ['deletion', 'DeletionQueue/admin/rule-reviews']
     ].filter(([plugin]) => has(plugin));
+    if(selected.includes('deletion'))endpoints.push(['deletion','DeletionQueue/admin/status?storageOnly=true']);
     if(selected.length)endpoints.push(['diagnostics','SuiteDiagnostics/api/v1/errors']);
     const ordinary = (await nativeFixtureUser({ Name: 'permission-member' })).data;
     const temporaryAdmin = (await nativeFixtureUser({ Name: 'permission-administrator' })).data;
