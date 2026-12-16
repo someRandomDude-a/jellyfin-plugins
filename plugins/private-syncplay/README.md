@@ -10,7 +10,7 @@ or link. Start playback using Jellyfin's usual controls.
 To invite someone without an account, enable guest invitations in
 **Dashboard → Plugins → Private SyncPlay**, then create a guest-enabled link.
 Open both Jellyfin and the link over HTTPS. Review **Existing links** to revoke
-one, **Party members** to manage participants, or **Party permissions** to
+one, **Members** to manage participants, or **Permissions** to
 change party-wide access or end the party.
 Ending the party or restarting Jellyfin invalidates its links.
 
@@ -156,8 +156,8 @@ Only the party owner can issue or revoke links. Revoking a link disconnects gues
 
 ### Owner moderation
 
-**Party members** updates while the dialog is open. Party-wide changes in
-**Party permissions** save after a short pause or when the popup closes.
+**Members** updates while the dialog is open. Party-wide changes in
+**Permissions** save after a short pause or when the popup closes.
 Disabling guest access asks for confirmation in place of the switch.
 
 - Lock/unlock new viewers, disable guest access, adjust the viewer cap within the administrator's limit, and end the party for everyone.

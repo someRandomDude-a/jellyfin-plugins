@@ -265,7 +265,7 @@ test('profile editor selects a template from the complete catalog and saves only
     const templates = Array.from({length: 103}, (_, i) => ({ id: 'group-' + i, name: 'Template ' + i }));
     const { w, writes } = await profileEditor(t, { read: path => path === 'group-policy/catalog' ? { items: templates } : undefined });
     await click(w, 'Invitees');
-    await click(w, 'Choose, create or edit access template');
+    await click(w, 'Change template');
     const picker = [...w.document.querySelectorAll('dialog')].at(-1);
     picker.querySelector('select').value = 'group-102';
     await click(w, 'Use selected template'); await click(w, 'Keep profile changes');

@@ -5,15 +5,10 @@
   <div data-role="content"><div class="content-primary dq-workspace">
     <h1 class="sectionTitle">Deletion Requests</h1>
     <p id="dqError" class="dq-page-status" role="alert"></p>
-    <section class="dq-overview" aria-labelledby="dqOverviewTitle">
-      <h2 id="dqOverviewTitle">Requests at a glance</h2>
-      <div class="dq-summary">
-        <button type="button" class="dq-summary-card" data-workspace-open="requests"><strong>View active requests →</strong><span data-active-requests hidden></span></button>
-        <button type="button" class="dq-summary-card" data-workspace-open="rules"><strong>Automatic rules</strong><span>Edit or test a rule →</span></button>
-        <button type="button" class="dq-summary-card" data-workspace-open="manual"><strong>Manual rules</strong><span>Set permissions and workflows →</span></button>
-      </div>
+    <section class="dq-overview" aria-label="Request status">
       <div data-workspace-summary role="status"></div>
       <div class="dq-actions dq-overview-actions">
+        <button type="button" class="emby-button button-flat" data-workspace-open="requests" data-active-requests hidden></button>
         <button is="emby-button" type="button" id="dqRemovalPause" class="raised" disabled>Pause automatic removal</button>
         <button is="emby-button" type="button" id="dqRefresh" class="emby-button button-flat">Refresh status</button>
       </div>
@@ -44,13 +39,13 @@
       <div data-manual-workspace><div data-workflow-settings></div></div>
     </section>
     <section data-workspace-panel="requests" hidden aria-labelledby="dqRequestsTitle">
-      <div class="dq-section-heading"><h2 id="dqRequestsTitle">Requests</h2><button is="emby-button" type="button" id="dqRefreshRequests" class="button-flat">Refresh requests</button></div>
+      <div class="dq-section-heading"><h2 id="dqRequestsTitle">Requests</h2><button is="emby-button" type="button" id="dqRefreshRequests" class="button-flat" aria-label="Refresh requests">Refresh</button></div>
       <label class="dq-request-filter">Show <select id="dqRequestFilter"><option value="active">Active requests</option><option value="closed">Closed requests</option><option value="all">All requests</option></select></label>
       <p id="dqRequestsStatus" class="dq-page-status" role="status"></p>
       <div id="dqBacklog"></div>
       <div id="dqRequestsPaging" class="dq-actions" hidden>
-        <button is="emby-button" type="button" id="dqPreviousRequests" class="raised">Previous page</button>
-        <button is="emby-button" type="button" id="dqNextRequests" class="raised">Next page</button>
+        <button is="emby-button" type="button" id="dqPreviousRequests" class="raised">Previous</button>
+        <button is="emby-button" type="button" id="dqNextRequests" class="raised">Next</button>
       </div>
     </section>
     <section data-workspace-panel="rules" hidden aria-labelledby="dqRulesTitle"><h2 id="dqRulesTitle">Automatic rules</h2><div data-rule-settings></div></section>

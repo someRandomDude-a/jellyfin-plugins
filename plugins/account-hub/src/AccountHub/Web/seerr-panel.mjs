@@ -10,6 +10,20 @@ export async function mountSeerrPanel(root, { request, make, field, table, butto
     const uncertaintyMessage = 'Outcome uncertain. Inspect jobs and current state; no operation will be automatically resent.';
     const run = work => async () => { if (disposed || signal?.aborted) return; try { if (!uncertain) message.textContent = ''; message.classList.remove('hubError'); await work(); } catch (e) { if (!disposed && e.name !== 'AbortError') { message.classList.add('hubError'); message.textContent = (uncertain ? uncertaintyMessage + ' ' : '') + e.message; } } };
     const action = (label, fn) => button(label, run(fn));
+    function paginate(host, label, offset, limit, more, loadPage) {
+        const move = async target => {
+            if (previous.disabled || !host.contains(previous)) return;
+            previous.disabled = next.disabled = true;
+            try { await loadPage(target); }
+            finally { previous.disabled = next.disabled = false; }
+        };
+        const previous = action('Previous', () => move(offset - limit));
+        const next = action('Next', () => move(offset + limit));
+        previous.setAttribute('aria-label', 'Previous ' + label);
+        next.setAttribute('aria-label', 'Next ' + label);
+        previous.hidden = !offset; next.hidden = !more;
+        if (offset || more) host.append(previous, next);
+    }
     const dependent = (label, fn) => { const b = action(label, fn); b.disabled = !configured; b.title = configured ? '' : 'Configure the Seerr URL and API key in Settings, save, then discover / verify the connection.'; return b; };
     const command = async (operation, payload, valid = () => true) => {
         if (busy || uncertain || disposed || signal?.aborted || !valid()) return;
@@ -51,9 +65,12 @@ export async function mountSeerrPanel(root, { request, make, field, table, butto
         const epoch = ++epochs.people;
         const data = await request('users?skip=' + nativeSkip + '&limit=50'); if (!current('people', epoch)) return;
         people.replaceChildren(make('h3', 'Jellyfin accounts'), table(['Account', 'State', 'Actions'], data.items.map(user => {
-            const choose = dependent('Manage Seerr for ' + user.username, async () => { if (busy || user.administrator || user.disabled) return; selected = Object.freeze({ ...user }); upstreamSkip = 0; await edit(); }); choose.disabled ||= user.administrator || user.disabled;
+            const choose = dependent('Manage', async () => { if (busy || user.administrator || user.disabled) return; selected = Object.freeze({ ...user }); upstreamSkip = 0; await edit(); });
+            choose.setAttribute('aria-label', 'Manage Seerr for ' + user.username);
+            choose.disabled ||= user.administrator || user.disabled;
             return [user.username, user.administrator ? 'Protected administrator' : user.disabled ? 'Disabled' : 'Active', choose];
-        })), action('Previous accounts', async () => { nativeSkip = Math.max(0, nativeSkip - 50); await loadPeople(); }), action('Next accounts', async () => { if (nativeSkip + 50 < data.total) nativeSkip += 50; await loadPeople(); }));
+        })));
+        paginate(people, 'accounts', nativeSkip, 50, nativeSkip + 50 < data.total, offset => { nativeSkip = offset; return loadPeople(); });
     }
     async function edit() {
         if (!selected || disposed) return;
@@ -61,7 +78,8 @@ export async function mountSeerrPanel(root, { request, make, field, table, butto
         const valid = () => current('editor', epoch) && selected === user;
         ++epochs.directory; editor.replaceChildren(); directory.replaceChildren();
         const data = await request('users/' + user.id + '/seerr'); if (!current('editor', epoch)) return;
-        editor.replaceChildren(make('h3', 'Seerr for ' + user.username));
+        editor.replaceChildren();
+        if (!perUser) editor.append(make('h3', 'Seerr for ' + user.username));
         if (!data.linked) {
             editor.append(make('p', 'No linked Seerr account. Create one or review an existing account below.'),
                 dependent('Provision native account', async () => { await command('provision', { userId: user.id }, valid); }), make('p', 'Check the Jellyfin account ID before linking. A matching name is not enough.'));
@@ -120,10 +138,12 @@ export async function mountSeerrPanel(root, { request, make, field, table, butto
                 const result = await command('link', { userId: user.id, seerrId: id }, () => current('directory', epoch) && selected === user);
                 if (result && selected === user) await edit();
             }), table(['Account', 'Native ID evidence', 'State', 'Action'], data.items.map(account => {
-            const link = dependent('Verify and link #' + account.id, async () => { const result = await command('link', { userId: user.id, seerrId: account.id }, () => current('directory', epoch) && selected === user); if (result && selected === user) await edit(); });
+            const link = dependent('Verify and link', async () => { const result = await command('link', { userId: user.id, seerrId: account.id }, () => current('directory', epoch) && selected === user); if (result && selected === user) await edit(); });
+            link.setAttribute('aria-label', 'Verify and link #' + account.id);
             link.disabled ||= account.protectedAccount || canonical(account.jellyfinUserId) !== canonical(user.id);
-            return [account.username || '#' + account.id, account.jellyfinUserId || 'No native evidence — link in Seerr first', account.protectedAccount ? 'Protected' : 'Review', link];
-        })), action('Previous Seerr accounts', async () => { upstreamSkip = Math.max(0, upstreamSkip - 100); await loadDirectory(); }), action('Next Seerr accounts', async () => { if (data.items.length === 100) upstreamSkip += 100; await loadDirectory(); }));
+            return [(account.username ? account.username + ' ' : '') + '#' + account.id, account.jellyfinUserId || 'Link in Seerr first', account.protectedAccount ? 'Protected' : 'Review', link];
+        })));
+        paginate(directory, 'Seerr accounts', upstreamSkip, 100, data.items.length === 100, offset => { upstreamSkip = offset; return loadDirectory(user); });
     }
     async function loadJobs() {
         const epoch = ++epochs.jobs;
@@ -134,7 +154,8 @@ export async function mountSeerrPanel(root, { request, make, field, table, butto
             if (!job.active && job.state !== 'completed') controls.append(dependent('Retry after review', async () => { await command('retry', { jobId: job.id }); }));
             if (job.state !== 'running' && job.state !== 'completed') controls.append(action('Cancel follow-up', async () => { await command('cancel', { jobId: job.id }); }));
             return [job.id, job.kind, job.state, job.attempts, job.error || '', controls];
-        })), action('Refresh jobs', loadJobs), action('Previous jobs', async () => { jobsSkip = Math.max(0, jobsSkip - 50); await loadJobs(); }), action('Next jobs', async () => { if (jobsSkip + 50 < data.total) jobsSkip += 50; await loadJobs(); }));
+        })), action('Refresh jobs', loadJobs));
+        paginate(jobs, 'jobs', jobsSkip, 50, jobsSkip + 50 < data.total, offset => { jobsSkip = offset; return loadJobs(); });
     }
     const cleanup = () => { disposed = true; selected = undefined; root.replaceChildren(); };
     signal?.addEventListener('abort', cleanup, { once: true });

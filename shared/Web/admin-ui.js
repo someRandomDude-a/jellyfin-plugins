@@ -373,9 +373,18 @@
                 const data=await request('errors?'+new URLSearchParams(query));
                 if(!current()||epoch!==generation||pendingLoad)return;
                 revision=data.settings.revision;minimum.value=data.settings.minimumLevel;list.replaceChildren();
+                resetSelection();
+                if (!data.items.length) {
+                    status.textContent='No matching retained records. Check the ID, filters or recording level.';
+                    return;
+                }
                 const body=create('tbody'),table=create('table'),head=create('thead'),header=create('tr'),selectAll=create('input');selectAll.type='checkbox';selectAll.setAttribute('aria-label','Select all shown errors');
                 for(const label of ['','Time','Level','Error','Details']){const cell=create('th',label);cell.scope='col';header.append(cell);}header.firstChild.append(selectAll);head.append(header);table.append(head,body);list.className='suiteTableWrap';list.append(table);
                 selectAll.onchange=()=>{for(const input of body.querySelectorAll('[data-diagnostic-id]'))input.checked=selectAll.checked;};
+                table.onchange = () => {
+                    confirmation.value = '';
+                    removeSelected.hidden = !body.querySelector('[data-diagnostic-id]:checked');
+                };
                 for(const row of data.items){
                     const entry=create('details'),summary=create('summary'),check=create('input');check.type='checkbox';check.dataset.diagnosticId=row.id;check.setAttribute('aria-label','Select error '+row.id);
                      summary.textContent='Inspect';entry.append(summary);entry.open=!!query.id;
@@ -384,7 +393,8 @@
                     if(row.frames){const frames=create('pre');frames.dataset.suiteJsonSkip='true';frames.tabIndex=0;frames.setAttribute('aria-label','Stack trace');renderCode(frames,row.frames);entry.append(frames);}
                      const tr=create('tr');for(const value of [check,new Date(row.createdAt).toLocaleString(),badge(row.level,['error','critical'].includes(row.level)?'danger':row.level==='warning'?'warning':'neutral'),row.code,entry]){const cell=create('td');cell.append(value instanceof Node?value:document.createTextNode(String(value??'—')));tr.append(cell);}body.append(tr);
                 }
-                status.textContent=data.items.length?data.items.length+' records shown.':'No matching retained records. Check the ID, filters and recording level.';older.disabled=data.items.length<100;
+                status.textContent=data.items.length===1?'1 record shown.':data.items.length+' records shown.';
+                older.hidden=older.disabled=data.items.length<100;
             }catch(error){if(current()&&epoch===generation&&!pendingLoad)status.textContent=error?.diagnosticKind==='busy'?'Diagnostics are busy. Use Search errors again after the current operation finishes. No plugin actions were retried.':error?.diagnosticKind==='storage'?'Diagnostics storage needs recovery. Check access to the original store. If it is missing or incompatible, stop Jellyfin and restore its original diagnostics database and marker; do not reset history. No plugin actions were retried.':'Diagnostics are unavailable or administrator authorization is required. No plugin actions were retried.';}
             finally{if(epoch===generation){busy=false;if(pendingLoad){pendingLoad=false;void load();}}}
         }
@@ -398,18 +408,27 @@
         });
         settings.append(saveLevel);
         function canMutate(){identityChanged();return current()&&panel.open&&revision!==undefined&&!busy;}
-        const older=button('Older errors',()=>{skip+=100;void load();});older.disabled=true;
+        const older=button('Older errors',()=>{skip+=100;void load();});
         const clear=button('Clear selected errors',async()=>{
             if(clear.disabled||!canMutate())return;
             if(confirmation.value!=='CLEAR DIAGNOSTICS'){status.textContent='Type CLEAR DIAGNOSTICS to confirm clearing the selected records.';return;}
             const ids=[...list.querySelectorAll('input[data-diagnostic-id]:checked')].map(node=>node.dataset.diagnosticId);if(!ids.length){status.textContent='Select the records to clear.';return;}
             const epoch=generation;clear.disabled=true;try{await request('clear',{confirmation:confirmation.value,ids});confirmation.value='';await load();}catch{if(current()&&epoch===generation){revision=undefined;confirmation.value='';status.textContent='Could not confirm clearing the records. Search errors again before trying again.';}}finally{clear.disabled=false;}
         });
-        panel.append(form,status,list,older,settings,field('Type CLEAR DIAGNOSTICS to clear selected errors',confirmation),clear);host.append(panel);
+        const removeSelected=create('div');
+        clear.dataset.tone='danger';
+        removeSelected.append(field('Type CLEAR DIAGNOSTICS to clear selected errors',confirmation),clear);
+        function resetSelection(){
+            confirmation.value='';
+            removeSelected.hidden=true;
+            older.hidden=older.disabled=true;
+        }
+        resetSelection();
+        panel.append(form,status,list,older,removeSelected,settings);host.append(panel);
         panel.addEventListener('toggle',()=>{if(panel.open&&revision===undefined)void load();});
-        const hide=()=>{active=false;generation++;busy=false;pendingLoad=false;for(const request of requests)request.abort();requests.clear();list.replaceChildren();confirmation.value='';revision=undefined;identityToken=undefined;};
+        const hide=()=>{active=false;generation++;busy=false;pendingLoad=false;for(const request of requests)request.abort();requests.clear();list.replaceChildren();resetSelection();revision=undefined;identityToken=undefined;};
         root.addEventListener('suite-diagnostics-hide',hide);root.addEventListener('suite-diagnostics-destroy',()=>{hide();window.removeEventListener('storage',identityChanged);window.removeEventListener('focus',identityChanged);});root.addEventListener('suite-diagnostics-show',()=>{const wasActive=active;active=true;identityChanged();if(panel.open&&!wasActive)void load();});
-        function identityChanged(){const token=window.ApiClient?.accessToken?.();if(token===identityToken)return;identityToken=token;generation++;busy=false;pendingLoad=false;for(const request of requests)request.abort();requests.clear();list.replaceChildren();confirmation.value='';revision=undefined;status.textContent='Your session changed. Reopen diagnostics with an administrator account.';}window.addEventListener('storage',identityChanged);window.addEventListener('focus',identityChanged);
+        function identityChanged(){const token=window.ApiClient?.accessToken?.();if(token===identityToken)return;identityToken=token;generation++;busy=false;pendingLoad=false;for(const request of requests)request.abort();requests.clear();list.replaceChildren();resetSelection();revision=undefined;status.textContent='Your session changed. Reopen diagnostics with an administrator account.';}window.addEventListener('storage',identityChanged);window.addEventListener('focus',identityChanged);
     }
     const diagnosticMounts=new WeakMap();
     function mountDiagnostics(root,owner){

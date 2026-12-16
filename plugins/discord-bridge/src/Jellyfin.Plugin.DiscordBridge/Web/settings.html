@@ -26,7 +26,7 @@
         <div class="selectContainer"><label class="selectLabel" for="bridgePermissionUser">Edit permissions for</label><select is="emby-select" id="bridgePermissionUser" class="bridgePermissionUser"><option value="">Defaults for all users</option></select></div>
         <p class="bridgePermissionStatus fieldDescription" role="status"></p>
         <div class="bridgePermissionRows"></div>
-        <div class="bridgeActions"><button is="emby-button" class="emby-button raised bridgePermissionReset" type="button"><span class="emby-button-foreground">Use inherited permissions</span></button><button is="emby-button" class="emby-button raised bridgePermissionDiscard" type="button"><span class="emby-button-foreground">Discard permission edits</span></button></div>
+        <div class="bridgeActions"><button is="emby-button" class="emby-button raised bridgePermissionReset" type="button" hidden><span class="emby-button-foreground">Use defaults</span></button><button is="emby-button" class="emby-button button-flat bridgePermissionDiscard" type="button"><span class="emby-button-foreground">Discard permission edits</span></button></div>
        </fieldset></details>
         <details class="suiteCard"><summary>Invitation settings</summary>
          <div class="inputContainer" data-help="Public HTTPS address for watch-party links. Include any path after the hostname, such as /jellyfin. Leave blank to use Account Hub's address."><label class="inputLabel" for="bridgePublicUrl">Public watch-party URL</label><input is="emby-input" id="bridgePublicUrl" class="bridgeUrl" type="url" placeholder="Use Account Hub address"/></div>
@@ -241,7 +241,7 @@
      function renderPermissionRows() {
        const user = get('PermissionUser').value, rows = get('PermissionRows'); rows.replaceChildren();
        const rules = user ? permissions.users[user] || {} : permissions.defaults;
-       get('PermissionReset').disabled = !user;
+       get('PermissionReset').hidden = get('PermissionReset').disabled = !user;
        permissionActions.forEach((action, index) => {
          const box = document.createElement('div'); box.className = 'selectContainer';
          const label = document.createElement('label'); label.className = 'selectLabel'; label.htmlFor = 'bridgePermissionAction' + index; label.textContent = action.name;

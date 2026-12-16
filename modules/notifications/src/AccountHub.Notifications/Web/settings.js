@@ -123,7 +123,7 @@
             async function readDeliveries() {
                 if (disposed || !deliveryPanel.open) return;
                 const data = await request('settings/notifications/deliveries?skip=' + skip + '&limit=25', 'GET'); if (disposed || !deliveryPanel.open) return;
-                deliveries.replaceChildren(make('h3', 'Recent deliveries'));
+                deliveries.replaceChildren();
                 if (!data.deliveries.length) deliveries.append(make('p', 'No deliveries yet.'));
                 for (const delivery of data.deliveries) {
                     const row = make('p', delivery.id + ': ' + delivery.status + ', attempts ' + delivery.attempts + (delivery.error ? ', ' + delivery.error : ''));
@@ -132,10 +132,12 @@
                 }
                 previousDeliveries.disabled = skip === 0;
                 nextDeliveries.disabled = data.deliveries.length < 25;
+                previousDeliveries.hidden = nextDeliveries.hidden = previousDeliveries.disabled && nextDeliveries.disabled;
             }
             const previousDeliveries = button('Previous deliveries', async () => { if (!deliveryRead) { skip = Math.max(0, skip - 25); await loadDeliveries(); } }, deliveryStatus);
             const nextDeliveries = button('Next deliveries', async () => { if (!deliveryRead) { skip += 25; await loadDeliveries(); } }, deliveryStatus);
             deliveryPanel.className = 'suiteCard';
+            previousDeliveries.hidden = nextDeliveries.hidden = true;
             deliveryPanel.append(make('summary', 'Delivery history'), deliveryStatus, deliveries, previousDeliveries, nextDeliveries);
             deliveryPanel.addEventListener('toggle', () => {
                 if (!deliveryPanel.open) return;

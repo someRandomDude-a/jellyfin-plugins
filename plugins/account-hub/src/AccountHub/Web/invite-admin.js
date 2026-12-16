@@ -268,7 +268,15 @@
             labelControl('Daily invitation limit',daily,'Invitations per creator over 24 hours. Expired and revoked invitations still count.');
             const defaultsSave=control('Save invitation defaults',async()=>{if(![expiry,daily,defaultUses,maxUses,maxExpiry].every(input=>input.reportValidity()))return;if(Number(defaultUses.value)>Number(maxUses.value)||Number(expiry.value)>Number(maxExpiry.value))throw Error('Defaults must not exceed the corresponding maximum.');await api.write('invite-defaults',{settings:{defaultGroupId:defaultGroup.value||null,discordCreationEnabled:allowDiscord.checked,allowedCreators:[...creators.selectedOptions].map(o=>o.value),discordExpiryMinutes:Number(expiry.value),dailyLimit:Number(daily.value),discordDefaultUses:Number(defaultUses.value),discordMaxUses:Number(maxUses.value),discordMaxExpiryMinutes:Number(maxExpiry.value)}});status.textContent='Invitation defaults saved.';await loadDefaults();});defaultsSave.disabled=true;defaultsPanel.append(defaultsSave);
             let creatorSkip=0,creatorTotal=0;
-            function renderCreators(people,selected){creators.replaceChildren();for(const user of people.items||[]){const option=new Option(user.username,user.id);option.selected=selected.includes(user.id);creators.append(option);}for(const id of selected)if(![...creators.options].some(o=>o.value===id)){const option=new Option('Selected user (another page)',id);option.selected=true;creators.append(option);}creatorTotal=people.total??creatorSkip+(people.items||[]).length;creatorPrevious.disabled=creatorSkip===0;creatorNext.disabled=creatorSkip+100>=creatorTotal;}
+            function renderCreators(people,selected){
+                creators.replaceChildren();
+                for(const user of people.items||[]){const option=new Option(user.username,user.id);option.selected=selected.includes(user.id);creators.append(option);}
+                for(const id of selected)if(![...creators.options].some(o=>o.value===id)){const option=new Option('Selected user (another page)',id);option.selected=true;creators.append(option);}
+                creatorTotal=people.total??creatorSkip+(people.items||[]).length;
+                creatorPrevious.disabled=creatorSkip===0;
+                creatorNext.disabled=creatorSkip+100>=creatorTotal;
+                creatorPrevious.hidden=creatorNext.hidden=api.discordAvailable!==true || creatorPrevious.disabled && creatorNext.disabled;
+            }
             async function creatorPage(start){const chosen=[...creators.selectedOptions].map(o=>o.value),people=await api.read('users?skip='+start+'&limit=100');if(!alive())return;creatorSkip=start;renderCreators(people,chosen);}
             const creatorPrevious=control('Previous users',()=>creatorPage(Math.max(0,creatorSkip-100))),creatorNext=control('Next users',()=>creatorPage(creatorSkip+100));defaultsPanel.append(creatorPrevious,creatorNext);
             if(api.discordAvailable!==true){creators.parentElement.hidden=true;allowLabel.hidden=true;creatorPrevious.hidden=true;creatorNext.hidden=true;}
@@ -286,6 +294,7 @@
                 const previous = control('Previous templates', async () => { groupSkip = Math.max(0, start - 100); await loadGroups(); }), next = control('Next templates', async () => { groupSkip = start + 100; await loadGroups(); });
                 previous.disabled = start === 0; next.disabled = start + 100 >= groups.total;
                  defaultPages.replaceChildren(previous, next);
+                 defaultPages.hidden = previous.disabled && next.disabled;
             }
             const defaultPages = element('div'); defaultsPanel.append(defaultPages);
              if (defaultsOnly && !profileMode) root.append(defaultsPanel);
@@ -329,7 +338,7 @@
                 closed.append(element('summary', 'Closed invitations'), pages.closed.root);
                 closed.addEventListener('toggle', () => { if (closed.open && !initializing) void load(pages.closed).catch(report); });
                 select(selected);
-                root.append(element('h2', 'Pending approvals'), pages.pending.root, element('h2', 'Invitations'),
+                root.append(element('h2', 'Pending approvals'), pages.pending.root,
                     tabs, pages.current.root, pages.archived.root, closed);
             }
             function closeDetail() {
@@ -434,7 +443,7 @@
                   const rows = response.items || [];
                  page.expires = Math.min(...rows.map(row => row.expiresAt).filter(Number.isFinite), Infinity);
                  if (!rows.length) {
-                     const empty = element('p', 'No ' + (page.scope === 'pending' ? 'pending approvals' : page.scope + ' invitations') + '.');
+                     const empty = element('p', page.scope === 'pending' ? 'Nothing to review.' : 'Nothing here yet.');
                       list.replaceChildren(empty);
                      if (activeElement) { empty.tabIndex = -1; empty.focus({ preventScroll: true }); }
                      return;
@@ -447,7 +456,7 @@
                       wrap.setAttribute('role', 'region');
                       wrap.setAttribute('aria-label', page.scope === 'pending' ? 'Pending approvals' : page.scope + ' invitations');
                       const head = element('thead'), heading = element('tr');
-                      for (const text of ['Invitation', 'Status', 'Actions', 'Uses / maximum', 'Creator', 'Requested', 'Expires', 'Permission template']) {
+                      for (const text of ['Invitation', 'Status', 'Actions', 'Uses', 'Creator', 'Requested', 'Expires', 'Template']) {
                           const th = element('th', text);
                           th.scope = 'col';
                           heading.append(th);
@@ -535,6 +544,7 @@
                 const next = control('Next ' + label, () => load(page, start + pageSize));
                  previous.disabled = start === 0; next.disabled = start + pageSize >= response.total;
                  previous.dataset.action = 'previous-page'; next.dataset.action = 'next-page';
+                 pagination.hidden = previous.disabled && next.disabled;
                  pagination.append(previous, element('span', `${start + 1}–${start + rows.length} of ${response.total}`), next);
                  if (previousWrap) {
                      // Keep native keyboard scrolling in progress while live results replace the rows.

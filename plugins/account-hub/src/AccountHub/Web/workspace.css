@@ -41,6 +41,11 @@
 .accountHubPage .hubPeopleTable .hubActions button:is([data-tone=success],[data-tone=danger]):not(:disabled) { background:color-mix(in srgb,var(--suite-state,currentColor) 12%,transparent); }
 .accountHubPage .hubInviteOverrides caption { text-align: start; padding-block: .5em; }
 .accountHubPage .hubInviteOverrides .hubField { margin-block: 0; }
+.accountHubPage .hubInviteOverrides .selectLabel { position:absolute; clip-path:inset(50%); inline-size:1px; block-size:1px; overflow:hidden; }
+.accountHubPage .hubOnboardingQueue { padding: 0; list-style: none; }
+.accountHubPage .hubOnboardingQueue:empty { display: none; }
+.accountHubPage .hubOnboardingQueue li { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem 1rem; padding-block:.55rem; border-block-end:1px solid var(--suite-line); }
+.accountHubPage .hubOnboardingQueue button { margin-inline-start:auto; }
 .accountHubPage .hubGrid, .accountHubDialog .hubGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18em), 1fr)); gap: 1em; }
 .accountHubPage .hubField, .accountHubDialog .hubField { min-width: 0; }
 .accountHubPage .hubActions { display: flex; flex-wrap: wrap; gap: .5em; }
@@ -109,8 +114,25 @@ dialog.dialog.accountHubDialog.hubConfirmationDialog { width: min(30em, calc(100
 }
 .accountHubPublic .inputContainer { margin-block-end: 1em; }
 .accountHubPage [hidden], .accountHubPublic [hidden], .accountHubDialog [hidden] { display: none !important; }
-.accountHubPage .hubGroupActions { display: flex; flex-wrap: nowrap; align-items: center; gap: .5em; }
-.accountHubPage .hubGroupActions button { white-space: nowrap; }
+:is(.accountHubPage,.accountHubDialog) .hubGroupActions { display: flex; flex-wrap: wrap; align-items: center; gap: .5em; }
+:is(.accountHubPage,.accountHubDialog) .hubRowSelection { margin: 0; }
+:is(.accountHubPage,.accountHubDialog) .hubRowSelection .checkboxLabel {
+    position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%);
+}
+.accountHubDialog .hubDialogHeader, .accountHubDialog .hubSourceList li {
+    display: flex; align-items: center; justify-content: space-between; gap: .75rem; overflow-wrap: anywhere;
+}
+.accountHubDialog .hubDialogHeader h2 { margin: 0; font-size: 1.25em; }
+.accountHubDialog .hubDialogHeader button, .accountHubDialog .hubSourceList button { flex: none; margin: 0; }
+.accountHubDialog .hubDialogHeader + [role=status]:empty { display: none; }
+dialog.dialog.accountHubDialog.hubSourceDialog { width: min(34rem, calc(100vw - 2rem)); }
+.hubSourceDialog .hubSourceSearch { display: flex; align-items: end; gap: .65rem; margin-block: 1rem; }
+.hubSourceDialog .hubSourceSearch .inputContainer { flex: 1; min-inline-size: 0; margin: 0; }
+.hubSourceDialog .hubSourceSearch button { margin: 0; }
+.hubSourceDialog .hubSourceList { margin: 0; padding: 0; list-style: none; }
+.hubSourceDialog .hubSourceList li { padding-block: .4rem; border-block-start: 1px solid color-mix(in srgb,currentColor 16%,transparent); }
+.hubSourceDialog .hubSourceList li:is(:focus-within,:hover) { background: color-mix(in srgb,currentColor 6%,transparent); }
+.hubSourceDialog .hubSourceList button { min-block-size: 2.5rem; padding: .4em .9em; text-transform: none; }
 .accountHubPage .hubPersonalInviteLink {
     color: inherit;
     color: color-mix(in srgb, var(--jf-palette-primary-main, currentColor), currentColor 70%);

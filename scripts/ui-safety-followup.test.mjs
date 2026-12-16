@@ -23,7 +23,7 @@ function environment(t, html = '<main></main>') {
     dom.window.HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new dom.window.Event('close')); };
     return dom.window;
 }
-const find = (w, label) => [...w.document.querySelectorAll('button')].find(b => b.textContent === label);
+const find = (w, label) => [...w.document.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') || b.textContent) === label);
 async function click(w, label) { const b = find(w, label); assert(b, label); b.click(); await turn(); }
 async function seerr(t, request) {
     const w = environment(t), make = (tag, text) => { const n = w.document.createElement(tag); if (text) n.textContent = text; return n; };

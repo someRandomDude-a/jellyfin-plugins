@@ -9,6 +9,12 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 
 ### Suite usability and notification audit (2026-12-16 UTC)
 
+- Follow-up: removed repeated invitation headings, redundant rule shortcuts
+  and unavailable paging controls. Account actions use short visible labels
+  with the target in the accessible name. Clearing errors requires selection
+  before the confirmation field appears. The focused local browser-model suite
+  passed 391 checks; an additional permission-import test verified the selected
+  source, owner exclusion and draft-only behavior.
 - Administrator switches now cover on/off settings in Account Hub, Deletion
   Requests (including Automatic rules and workflows), Discord Bridge,
   Notifications, and Private SyncPlay. Selection, tri-state inheritance and

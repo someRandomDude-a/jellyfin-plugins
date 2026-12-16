@@ -50,10 +50,10 @@ test('ordinary user invitation creation on HTTP sends bounded intent and keeps t
     };
     try {
         mount(w);
-        await settle(() => [...w.document.querySelectorAll('button')].some(b => b.textContent === 'Create invitation'));
+        await settle(() => w.document.querySelector('.hubInviteCreate button[type=submit]'));
         assert.equal(w.document.querySelector('dialog select'), null);
         assert(![...w.document.querySelectorAll('button')].some(b => b.textContent === 'Pending approvals'));
-        const create = [...w.document.querySelectorAll('button')].find(b => b.textContent === 'Create invitation'); create.click(); create.click();
+        const create = w.document.querySelector('.hubInviteCreate button[type=submit]'); create.click(); create.click();
         await settle(() => release);
         const writes = calls.filter(c => c.options.method === 'POST'); assert.equal(writes.length, 1);
         const body = JSON.parse(writes[0].options.body); assert.equal(body.revision, 7); assert.equal(body.uses, 1); assert.equal(body.expiresInMinutes, 30); assert(!Object.hasOwn(body, 'profileId'));
@@ -118,7 +118,7 @@ test('native session switch clears issued credentials and prevents further write
     w.localStorage.setItem('jellyfin_credentials', JSON.stringify({ Servers: [{ ManualAddress: 'https://example.test/suite', AccessToken: 'first-session' }] }));
     w.fetch = async (url, options) => { if (options.method === 'POST') writes++; return { ok: true, json: async () => ({ ok: true, data: String(url).endsWith('/options') ? { userId: webcrypto.randomUUID(), effective: { allowed: false } } : { items: [] } }) }; };
     try {
-        mount(w); await settle(() => [...w.document.querySelectorAll('h3')].some(h => h.textContent === 'Your invitations'));
+        mount(w); await settle(() => w.document.querySelector('dialog:not([aria-busy]) .hubInviteContent > p'));
         w.localStorage.clear(); w.dispatchEvent(new w.Event('storage')); await turn();
         assert.equal(writes, 0);
         assert.equal(w.document.querySelector('dialog'), null);

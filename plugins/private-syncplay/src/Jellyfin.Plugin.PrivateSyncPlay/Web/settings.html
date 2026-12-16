@@ -84,7 +84,6 @@
         var summary = (visible.length ? '' : 'No matching users. ') + (picked.length ? picked.length + ' selected.' : '')
             + (hiddenPicked ? ' Includes ' + hiddenPicked + ' hidden by search.' : '');
         if (selectionStatus.textContent !== summary) selectionStatus.textContent = summary;
-        bulkToggle.querySelector('span').textContent = 'Edit selected (' + picked.length + ')';
         bulkToggle.hidden = bulkToggle.disabled = !picked.length;
         bulkApply.disabled = !picked.length || !bulkFields.some(function (field) { return field.enabled.checked; });
         bulkReset.disabled = !picked.length; clearSelection.hidden = clearSelection.disabled = !picked.length;
@@ -120,14 +119,14 @@
         var toolbar = UI.element('div', null, parent, 'privateSyncPlayUserToolbar');
         search = UI.field('Search users', 'search', '', toolbar, 'pspUserSearch'); search.oninput = filterUsers;
         search.onkeydown = function (event) { if (event.key === 'Enter') event.preventDefault(); };
-        bulkToggle = command('Edit selected (0)', toolbar, function () {
+        bulkToggle = command('Edit selected', toolbar, function () {
             bulkPanel.hidden = !bulkPanel.hidden;
             bulkToggle.setAttribute('aria-expanded',String(!bulkPanel.hidden));
         });
         bulkToggle.id = 'pspBulkToggle'; bulkToggle.setAttribute('aria-controls','pspBulkPanel'); bulkToggle.setAttribute('aria-expanded','false');
         clearSelection = command('Clear selection', toolbar, function () { rows.forEach(function (row) { row.selected.checked = false; }); search.focus(); });
         clearSelection.id = 'pspClearSelection';
-        undoButton = command('Undo last permission action', toolbar, function () {
+        undoButton = command('Undo permission change', toolbar, function () {
             var snapshot = undo; if (!snapshot) return;
             snapshot.rows.forEach(function (entry) { columns.forEach(function (column) { entry.row.fields[column.key].value = entry.values[column.key]; }); });
             discardUnlisted = snapshot.discardUnlisted; undo = null; markDirty(false);
@@ -144,7 +143,7 @@
             return { key:column.key, enabled:enabled, value:value };
         });
         var bulkActions = UI.element('div', null, bulkPanel, 'privateSyncPlayUserToolbar');
-        bulkApply = command('Apply checked fields to selected users', bulkActions, function () {
+        bulkApply = command('Apply checked fields', bulkActions, function () {
             var targets = selected(); if (!targets.length) return;
             remember(targets);
             targets.forEach(function (row) { bulkFields.forEach(function (field) { if (field.enabled.checked) row.fields[field.key].value = field.value.value; }); });

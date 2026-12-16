@@ -510,7 +510,7 @@
         all.disabled = readAllPending || unreadCount === 0 && ![...localRows, ...rows, focusedRow].some(row => row && !row.read);
         all.className = 'emby-button button-flat notificationReadAll';
         all.dataset.notificationControl = 'read-all';
-        all.hidden=historyView||blockedView;
+        all.hidden=historyView||blockedView||all.disabled&&!readAllPending;
         const toolbar = element('div'); toolbar.className = 'notificationToolbar'; toolbar.append(tabs, all); header.append(toolbar);
         const currentTab = tabControls.find(tab => tab.dataset.notificationView === activeView);
         if (historyView) {
@@ -571,9 +571,9 @@
             const state = element('div');
             state.className = 'notificationInboxState';
             const message = inboxState === 'error' ? 'Could not refresh notifications.' : inboxState === 'loading' ? 'Loading notifications…'
-                : blockedView ? 'No blocked notifications' : historyView ? historySearch
-                    ? hasMore ? 'No matches yet. Search older notifications below.' : 'No more matches'
-                    : 'No notifications in History' : 'You’re all caught up';
+                : blockedView ? 'Nothing blocked' : historyView ? historySearch
+                    ? hasMore ? 'No matches yet' : 'No more matches'
+                    : 'History is empty' : 'You’re all caught up';
             const status = element('p', message); status.setAttribute('role', 'status');
             state.append(icon(inboxState === 'error' ? 'info_outline' : blockedView ? 'notifications_off' : historyView ? 'history' : 'notifications_none'), status);
             if (inboxState === 'error') {
@@ -1296,7 +1296,7 @@
             archiveChoice.value = savedArchiveChoice; archiveChoice.disabled = false;
             rules = [...unique.values()];discordAvailable=current.discordAvailable!==false; loading = false; status.textContent = '';for(const row of view.querySelectorAll('[data-channel=discord]'))row.hidden=!discordAvailable; paint();
         }).catch(() => { if (active()) status.textContent = 'Could not load preferences. Reopen settings to try again.'; });
-        const categoryPanel=element('section');categoryPanel.className='notificationCategorySection';categoryPanel.append(element('h3','Notifications by topic'));view.append(categoryPanel);
+        const categoryPanel=element('section');categoryPanel.className='notificationCategorySection';categoryPanel.append(element('h3','Topics'));view.append(categoryPanel);
         void request('notifications/categories').then(async data=>{
             await preferencesLoaded;
             if(!active())return; catalogs=data.catalogs||[]; deliveryModes = data.deliveryModes || [];

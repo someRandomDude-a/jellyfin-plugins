@@ -617,6 +617,7 @@
         return (parties, canBrowsePrivateParties) => {
             const label = canBrowsePrivateParties ? 'Parties' : 'Public parties';
             heading.textContent = label;
+            heading.hidden = !parties.length;
             scroll.setAttribute('aria-label', label);
             table.setAttribute('aria-label', label);
             scroll.hidden = !parties.length;
@@ -792,8 +793,8 @@
                     });
                 }
                 const updateInvites = me.party.isOwner ? inviteEditor(panel, panel.partyPane) : null;
-                const updateMembers = memberTable(panel, me, disclosure('Party members', panel.partyPane));
-                const updatePermissions = me.party.isOwner ? ownerManagement(panel, me, disclosure('Party permissions', panel.partyPane)) : null;
+                const updateMembers = memberTable(panel, me, disclosure('Members', panel.partyPane));
+                const updatePermissions = me.party.isOwner ? ownerManagement(panel, me, disclosure('Permissions', panel.partyPane)) : null;
                 const footer = UI.element('div', null, panel.partyPane, 'privateSyncPlayFooter');
                 action('Leave party', footer, async () => { await request('SyncPlay/Leave', 'POST'); panel.dialog.close(); }, 'delete', 'leave-party');
                 if (me.party.isOwner) action('End party', footer, () => confirm('End this party?',

@@ -13,6 +13,16 @@ Backend changes also need this handoff when they alter frontend behaviour.
 
 ## Suite settings and notices
 
+- **Account Hub:** In Access templates, create a draft and choose **Import from user**.
+  Search for a member. Each row should show one name and **Import**; a screen
+  reader should identify the source. Check the changes before saving or discard
+  the draft. In People and Seerr, verify that compact actions identify the right
+  account, including long or similar names.
+- **Diagnostics:** Select an error to reveal the clearing controls. Changing
+  selection must clear the typed confirmation. Check an empty search and a
+  failed search. **Deletion Requests:** use the active count to return to
+  active requests, then use the Automatic rules and Manual rules tabs.
+
 - **Administrators:** In Jellyfin Light and Dark, try the switches in Account
   Hub → Invitation settings, Deletion Requests → Automatic rules, Manual rules
   and Connections, Discord Bridge, Notifications, and Private SyncPlay settings
@@ -69,7 +79,7 @@ Backend changes also need this handoff when they alter frontend behaviour.
 - **Administrators, Account Hub → People and Access templates:** Preview access
   changes and confirm them once from the preview. If native Security requires
   verification, complete its prompt before any access changes take effect.
-- **Hosts, Private SyncPlay → Party members:** Check the compact confirmation
+- **Hosts, Private SyncPlay → Members:** Check the compact confirmation
   for kicking a member or revoking a guest link. Cancel or press Escape before
   confirming and verify the participant stays connected.
 
@@ -311,7 +321,8 @@ For the administrator settings simplification pass (November 21):
   Try an unknown variable, then fix it and save; reopen to verify the saved
   template. Check that **Use default** restores the default preview. Try with
   artwork off and on. All previews use synthetic data.
-- **Accounts:** use **Create invitation** for the form, **Invitations** to
+- **Accounts:** use **My invitations** → **New** for the form when links already
+  exist, **Invitations** to
   review existing entries, and **Invitation settings** for defaults and profiles.
   Open a table row with Enter. Choose, create or edit an access template and
   open its **Seerr permissions and quotas** dialog. Check Escape and focus return,
@@ -466,7 +477,7 @@ For the suite wiring and state presentation:
 - In an active party, check that the type badge, viewer-count badge, and
   **SyncPlay settings** share one row. Check the green **Public** and grey
   **Private** badges, and open Jellyfin’s editor from the settings button.
-- As the host, open **Party members** and **Party permissions**. Join and leave
+- As the host, open **Members** and **Permissions**. Join and leave
   in the second profile and check the roster updates without losing the host's
   draft or scroll. Change several party permissions, then close immediately
   and reopen to check that the final values saved. Check that an invalid viewer
@@ -491,6 +502,8 @@ For the suite wiring and state presentation:
 For **My invitations** in Jellyfin Web:
 
 - As a regular user, open the avatar menu and select **My invitations**.
+  Check for one title and a directly usable form on an empty list when allowed.
+  With existing links, expand **New** and check that the link actions are reachable.
   The dialog should open without changing pages. Create a request, verify its
   pending badge, then close with Escape, **Close** or a click outside and check
   focus returns to the avatar. Native Profile, Settings and Sign Out must still work.
