@@ -571,6 +571,7 @@
     const hide = () => { active = false; epoch++; requestsVersion++; busy = false; journalRead = undefined; seerrTest = undefined; deliveryLoad = undefined; pendingCommands.clear(); clearEvidence(); page.setAttribute('aria-busy', 'false'); };
     const show = () => { if (!active) { nativeSession = ApiClient.accessToken?.() ?? null; active = true; } refresh(); if (requestsVisible()) loadRequests(requestOffset); };
     page.addEventListener('pageshow', show); page.addEventListener('viewshow', show);
+    page.addEventListener('suite-session-changed', () => { hide(); el('dqError').textContent = 'Account changed. Reload Deletion Requests.'; });
     page.addEventListener('pagehide', hide); page.addEventListener('viewhide', hide); page.addEventListener('viewdestroy', hide);
     window.addEventListener('pagehide', hide);
     window.addEventListener('hashchange', hide);

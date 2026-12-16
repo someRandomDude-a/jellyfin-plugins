@@ -99,7 +99,10 @@
     .suiteAdmin .suiteExplanation > summary { cursor: pointer; font-weight: 600; width: fit-content; }
     .suiteAdmin .suiteExplanation > :not(summary) { margin-block: .65rem; }
     .suiteAdmin .suiteExplanation li + li { margin-block-start: .4rem; }
-    .suiteAdmin .suiteDiagnostics > form { border: 0; padding: 0; background: none; }
+    .suiteAdmin .suiteDiagnostics > form { display:flex; flex-wrap:wrap; align-items:end; gap:.75rem; border:0; padding:0; background:none; }
+    .suiteAdmin .suiteDiagnostics > form > :is(.inputContainer,.selectContainer) { flex:1 1 10rem; margin:0; }
+    .suiteAdmin .suiteDiagnostics > form > .inputContainer { flex-basis:21rem; }
+    .suiteAdmin .suiteDiagnostics > form > button { margin:0; }
     .suiteAdmin .suiteDiagnostics summary, .suiteAdmin .suiteDiagnostics dd { overflow-wrap: anywhere; }
     .suiteAdmin .suiteDiagnostics dl { display: grid; grid-template-columns: minmax(0, 10rem) minmax(0, 1fr); gap: .5rem 1rem; }
     .suiteAdmin .suiteDiagnostics dd { margin: 0; white-space: pre-wrap; }
@@ -155,7 +158,7 @@
         const wrap = document.createElement('span'), button = document.createElement('button'), tip = document.createElement('span');
         wrap.className = 'suiteHelp'; button.setAttribute('is', 'emby-button'); button.className = 'emby-button button-flat suiteHelpButton'; button.type = 'button'; button.setAttribute('aria-label', label);
         tip.className = 'suiteHelpText'; tip.id = 'suite-help-' + (++sequence); tip.role = 'tooltip'; tip.textContent = text; tip.hidden = true;
-        button.setAttribute('aria-controls', tip.id); button.setAttribute('aria-expanded', 'false');
+        button.setAttribute('aria-controls', tip.id); button.setAttribute('aria-describedby',tip.id); button.setAttribute('aria-expanded', 'false');
         const show = () => {
             tip.hidden = false; button.setAttribute('aria-expanded', 'true'); tip.style.transform = '';
             // A transform can move the painted bubble inside the viewport while
@@ -166,11 +169,12 @@
             tip.style.left = (left - box.left) + 'px';
         };
         const hide = () => { tip.hidden = true; button.setAttribute('aria-expanded', 'false'); };
-        button.onclick = show;
+        let pinned=false;
+        button.onclick = () => { if(pinned&&!tip.hidden){hide();pinned=false;}else{show();pinned=true;} };
         wrap.onmouseenter = show;
         wrap.onmouseleave = () => { if (!wrap.contains(document.activeElement)) hide(); };
         button.onfocus = show;
-        wrap.onfocusout = event => { if (!wrap.contains(event.relatedTarget)) hide(); };
+        wrap.onfocusout = event => { if (!wrap.contains(event.relatedTarget)) {pinned=false;hide();} };
         wrap.onkeydown = event => { if (event.key === 'Escape' && !tip.hidden) { hide(); event.stopPropagation(); } };
         wrap.append(button, tip); return wrap;
     }
@@ -227,7 +231,7 @@
             if(typeof ApiClient==='undefined'||typeof fetch!=='function')return;
             try {const plugins=await jsonGet('Plugins',signal);if(!active())return;if(Array.isArray(plugins))state.plugins=plugins;}catch{/* Do not turn a failed inventory read into a missing plugin. */}
             if(!active())return;
-            const routes={notifications:'Notifications/api/v1/settings/notifications','discord-bridge':'DiscordBridge/admin/v1/settings','deletion-queue':'DeletionQueue/admin/status'};
+            const routes={notifications:'Notifications/api/v1/settings/notifications','discord-bridge':'DiscordBridge/admin/v1/settings','deletion-queue':'DeletionQueue/admin/status?storageOnly=true'};
             await Promise.allSettled(catalog.filter(([id,,guid])=>id===owner&&routes[id]&&state.plugins?.some(p=>p.status==='Active'&&p.id?.replaceAll('-','').toLowerCase()===guid.replaceAll('-',''))).map(async ([id])=>{
                 try {
                     const result=await jsonGet(routes[id],signal);if(!active())return;
@@ -350,14 +354,14 @@
             return wrapper;
         };
         const panel=create('details');panel.className='suiteCard suiteDiagnostics';panel.append(create('summary','Error history'));
-        const form=create('form');form.className='hubGrid';const input=create('input');input.className='emby-input';input.setAttribute('is','emby-input');input.setAttribute('aria-label','Error ID');input.placeholder='Error ID (optional)';input.maxLength=36;input.autocomplete='off';
+        const form=create('form');const input=create('input');input.className='emby-input';input.setAttribute('is','emby-input');input.setAttribute('aria-label','Error ID');input.maxLength=36;input.autocomplete='off';
         const level=create('select');level.className='emby-select';level.setAttribute('is','emby-select');level.setAttribute('aria-label','Level');const allLevels=create('option','All levels');allLevels.value='';level.append(allLevels);
         for(const value of ['debug','info','warning','error','critical']){const option=create('option',value);option.value=value;level.append(option);}
         const button=(text,action)=>{const node=create('button',text);node.type='button';node.className='emby-button raised';node.setAttribute('is','emby-button');node.onclick=action;return node;};
         const status=create('p'),list=create('div'),requests=new Set();status.setAttribute('role','status');let revision,skip=0,generation=0,active=true,busy=false,pendingLoad=false,identityToken=window.ApiClient?.accessToken?.();
         const minimum=create('select');minimum.className='emby-select';minimum.setAttribute('is','emby-select');minimum.setAttribute('aria-label','Minimum recorded diagnostic level');for(const value of ['debug','info','warning','error','critical']){const option=create('option',value);option.value=value;minimum.append(option);}
         const settings=create('details');settings.append(create('summary','Recording settings'),create('p','The level applies to all suite plugins. Each source keeps up to 1,600 records for up to 90 days, with separate limits by severity. Clearing records does not retry actions.'),field('Minimum recorded diagnostic level',minimum));
-        const confirmation=create('input');confirmation.className='emby-input';confirmation.setAttribute('is','emby-input');confirmation.setAttribute('aria-label','Type CLEAR DIAGNOSTICS to clear selected errors');confirmation.placeholder='Type CLEAR DIAGNOSTICS';confirmation.autocomplete='off';
+        const confirmation=create('input');confirmation.className='emby-input';confirmation.setAttribute('is','emby-input');confirmation.setAttribute('aria-label','Type CLEAR DIAGNOSTICS to clear selected errors');confirmation.autocomplete='off';
         const current=()=>active&&root.isConnected;
         async function request(path,body){
             identityChanged();const token=window.ApiClient?.accessToken?.();if(!token)throw Error();const epoch=generation,controller=new AbortController();requests.add(controller);const deadline=setTimeout(()=>controller.abort(),15000);
@@ -367,19 +371,21 @@
             }finally{clearTimeout(deadline);requests.delete(controller);}
         }
         async function load(){
-            identityChanged();if(!current())return;if(busy){pendingLoad=true;return;}if(input.value&&!/^[a-f0-9-]{36}$/i.test(input.value)){status.textContent='Enter a valid error ID.';return;}
+            identityChanged();if(!current())return;if(busy){pendingLoad=true;return;}
+            list.replaceChildren();resetSelection();revision=undefined;
+            if(input.value&&!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(input.value)){status.textContent='Enter a valid error ID.';return;}
             busy=true;const epoch=generation,query={id:input.value,source:owner,level:input.value?'':level.value,skip:String(input.value?0:skip)};status.textContent='Loading diagnostics…';
             try{
                 const data=await request('errors?'+new URLSearchParams(query));
                 if(!current()||epoch!==generation||pendingLoad)return;
-                revision=data.settings.revision;minimum.value=data.settings.minimumLevel;list.replaceChildren();
-                resetSelection();
+                revision=data.settings.revision;minimum.value=data.settings.minimumLevel;
+                newer.hidden=newer.disabled=query.skip==='0';
                 if (!data.items.length) {
-                    status.textContent='No matching retained records. Check the ID, filters or recording level.';
+                    status.textContent='No matching retained records.';
                     return;
                 }
                 const body=create('tbody'),table=create('table'),head=create('thead'),header=create('tr'),selectAll=create('input');selectAll.type='checkbox';selectAll.setAttribute('aria-label','Select all shown errors');
-                for(const label of ['','Time','Level','Error','Details']){const cell=create('th',label);cell.scope='col';header.append(cell);}header.firstChild.append(selectAll);head.append(header);table.append(head,body);list.className='suiteTableWrap';list.append(table);
+                for(const label of ['','Time','Level','Error','Details']){const cell=create('th',label);cell.scope='col';header.append(cell);}header.firstChild.append(selectAll);head.append(header);table.append(head,body);list.className='suiteTableWrap';
                 selectAll.onchange=()=>{for(const input of body.querySelectorAll('[data-diagnostic-id]'))input.checked=selectAll.checked;};
                 table.onchange = () => {
                     confirmation.value = '';
@@ -387,18 +393,27 @@
                 };
                 for(const row of data.items){
                     const entry=create('details'),summary=create('summary'),check=create('input');check.type='checkbox';check.dataset.diagnosticId=row.id;check.setAttribute('aria-label','Select error '+row.id);
-                     summary.textContent='Inspect';entry.append(summary);entry.open=!!query.id;
+                    summary.textContent='Inspect';entry.append(summary);
                     check.onchange=()=>{const inputs=[...body.querySelectorAll('[data-diagnostic-id]')];selectAll.checked=inputs.every(i=>i.checked);selectAll.indeterminate=inputs.some(i=>i.checked)&&!selectAll.checked;};
-                    const details=create('dl');for(const [label,value]of [['Error ID',row.id],['Plugin',row.source],['Plugin version',row.pluginVersion],['Level',row.level],['Code',row.code],['Status',row.statusCode],['Operation',row.operation],['Exception type',row.exceptionType]])if(value){details.append(create('dt',label),create('dd',String(value)));}entry.append(details);
-                    if(row.frames){const frames=create('pre');frames.dataset.suiteJsonSkip='true';frames.tabIndex=0;frames.setAttribute('aria-label','Stack trace');renderCode(frames,row.frames);entry.append(frames);}
+                    const inspect=()=>{
+                        if(!entry.open)return;
+                        entry.removeEventListener('toggle',inspect);
+                        const details=create('dl');
+                        for(const [label,value]of [['Error ID',row.id],['Plugin',row.source],['Plugin version',row.pluginVersion],['Status',row.statusCode],['Operation',row.operation],['Exception type',row.exceptionType]])
+                            if(value!=null&&value!=='')details.append(create('dt',label),create('dd',String(value)));
+                        entry.append(details);
+                        if(row.frames){const frames=create('pre');frames.dataset.suiteJsonSkip='true';frames.tabIndex=0;frames.setAttribute('aria-label','Stack trace');renderCode(frames,row.frames);entry.append(frames);}
+                    };
+                    if(query.id){entry.open=true;inspect();}else entry.addEventListener('toggle',inspect);
                      const tr=create('tr');for(const value of [check,new Date(row.createdAt).toLocaleString(),badge(row.level,['error','critical'].includes(row.level)?'danger':row.level==='warning'?'warning':'neutral'),row.code,entry]){const cell=create('td');cell.append(value instanceof Node?value:document.createTextNode(String(value??'—')));tr.append(cell);}body.append(tr);
                 }
-                status.textContent=data.items.length===1?'1 record shown.':data.items.length+' records shown.';
+                list.append(table);
+                status.textContent=query.id?'1 record shown.':`Records ${Number(query.skip)+1}–${Number(query.skip)+data.items.length}`;
                 older.hidden=older.disabled=data.items.length<100;
             }catch(error){if(current()&&epoch===generation&&!pendingLoad)status.textContent=error?.diagnosticKind==='busy'?'Diagnostics are busy. Use Search errors again after the current operation finishes. No plugin actions were retried.':error?.diagnosticKind==='storage'?'Diagnostics storage needs recovery. Check access to the original store. If it is missing or incompatible, stop Jellyfin and restore its original diagnostics database and marker; do not reset history. No plugin actions were retried.':'Diagnostics are unavailable or administrator authorization is required. No plugin actions were retried.';}
             finally{if(epoch===generation){busy=false;if(pendingLoad){pendingLoad=false;void load();}}}
         }
-        form.onsubmit=event=>{event.preventDefault();event.stopPropagation();skip=0;void load();};const search=button('Search errors');search.type='submit';form.append(field('Error ID',input),field('Level',level),search);
+        form.onsubmit=event=>{event.preventDefault();event.stopPropagation();skip=0;void load();};const search=button('Search errors');search.type='submit';form.append(field('Error ID (optional)',input),field('Level',level),search);
         const saveLevel=button('Save recording level',async()=>{
             if(saveLevel.disabled||!canMutate())return;
             const epoch=generation;saveLevel.disabled=true;
@@ -408,6 +423,7 @@
         });
         settings.append(saveLevel);
         function canMutate(){identityChanged();return current()&&panel.open&&revision!==undefined&&!busy;}
+        const newer=button('Newer errors',()=>{skip=Math.max(0,skip-100);void load();});
         const older=button('Older errors',()=>{skip+=100;void load();});
         const clear=button('Clear selected errors',async()=>{
             if(clear.disabled||!canMutate())return;
@@ -421,28 +437,28 @@
         function resetSelection(){
             confirmation.value='';
             removeSelected.hidden=true;
+            newer.hidden=newer.disabled=true;
             older.hidden=older.disabled=true;
         }
         resetSelection();
-        panel.append(form,status,list,older,removeSelected,settings);host.append(panel);
+        panel.append(form,status,list,newer,older,removeSelected,settings);host.append(panel);
         panel.addEventListener('toggle',()=>{if(panel.open&&revision===undefined)void load();});
-        const hide=()=>{active=false;generation++;busy=false;pendingLoad=false;for(const request of requests)request.abort();requests.clear();list.replaceChildren();resetSelection();revision=undefined;identityToken=undefined;};
+        const hide=()=>{active=false;generation++;busy=false;pendingLoad=false;for(const request of requests)request.abort();requests.clear();list.replaceChildren();resetSelection();revision=undefined;status.textContent='';};
         root.addEventListener('suite-diagnostics-hide',hide);root.addEventListener('suite-diagnostics-destroy',()=>{hide();window.removeEventListener('storage',identityChanged);window.removeEventListener('focus',identityChanged);});root.addEventListener('suite-diagnostics-show',()=>{const wasActive=active;active=true;identityChanged();if(panel.open&&!wasActive)void load();});
-        function identityChanged(){const token=window.ApiClient?.accessToken?.();if(token===identityToken)return;identityToken=token;generation++;busy=false;pendingLoad=false;for(const request of requests)request.abort();requests.clear();list.replaceChildren();resetSelection();revision=undefined;status.textContent='Your session changed. Reopen diagnostics with an administrator account.';}window.addEventListener('storage',identityChanged);window.addEventListener('focus',identityChanged);
+        function identityChanged(){const token=window.ApiClient?.accessToken?.();if(token===identityToken)return;identityToken=token;generation++;busy=false;pendingLoad=false;for(const request of requests)request.abort();requests.clear();list.replaceChildren();resetSelection();revision=undefined;skip=0;input.value='';level.value='';minimum.value='';settings.open=false;status.textContent='Your session changed. Reopen diagnostics with an administrator account.';}window.addEventListener('storage',identityChanged);window.addEventListener('focus',identityChanged);
     }
     const diagnosticMounts=new WeakMap();
     function mountDiagnostics(root,owner){
         owner=({discord:'discord-bridge'})[owner]||owner;
         const existing=diagnosticMounts.get(root);if(existing)return existing;
         if(!catalog.some(([id])=>id===owner)||!root.isConnected)return;
-        const heading=document.createElement('h2');heading.textContent='Diagnostics';
         const status=document.createElement('details');status.dataset.suiteStatus='';status.className='suiteCard';
         const caption=document.createElement('summary');caption.textContent=owner==='deletion-queue'?'Plugin status and scheduled tasks':'Plugin status';
         const badges=document.createElement('div');badges.dataset.suiteIntegrations='';status.append(caption,badges);
         if(owner==='deletion-queue'){const jobs=document.createElement('div');jobs.dataset.suiteJobs='';status.append(jobs);}
-        const errors=document.createElement('div');errors.dataset.suiteErrors='';root.prepend(heading);root.append(status,errors);
+        const errors=document.createElement('div');errors.dataset.suiteErrors='';root.append(status,errors);
         statusWidgets(root,owner);diagnostics(root,owner);
-        const dispose=()=>{root.dispatchEvent(new Event('suite-diagnostics-destroy'));diagnosticMounts.delete(root);heading.remove();status.remove();errors.remove();};
+        const dispose=()=>{root.dispatchEvent(new Event('suite-diagnostics-destroy'));diagnosticMounts.delete(root);status.remove();errors.remove();};
         diagnosticMounts.set(root,dispose);return dispose;
     }
     function localTabs(page){
@@ -470,6 +486,21 @@
     function mount() {
         for (const root of document.querySelectorAll('.suiteAdmin')) {
             if (mounted.has(root)) continue; mounted.add(root);
+            let session=window.ApiClient?.accessToken?.();
+            const checkSession=()=>{
+                const next=window.ApiClient?.accessToken?.();
+                if(session===next)return;
+                session=next;
+                root.querySelector('.suiteRequestError')?.remove();
+                root.dispatchEvent(new Event('suite-session-changed'));
+            };
+            window.addEventListener('focus',checkSession);
+            window.addEventListener('storage',checkSession);
+            root.addEventListener('viewshow',checkSession,true);
+            root.addEventListener('viewdestroy',()=>{
+                window.removeEventListener('focus',checkSession);
+                window.removeEventListener('storage',checkSession);
+            },{once:true});
             localTabs(root);
             const viewers=new WeakMap(),formatted=new WeakMap(),parts=new Set(),editPreviews=new Set();
             function showJson(pre){

@@ -9,6 +9,14 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 
 ### v1.3.1 candidate
 
+- In a synthetic jsdom catalog with 100 notification types, the catalog
+  contained 407 elements on opening instead of 5,507, and 458 after opening
+  one editor. Both runs used four mock reads. This measures DOM construction,
+  not browser latency or server resource usage. Editors retain drafts on collapse.
+- Diagnostics builds record details on demand, clears selections before a
+  search and drops the previous account's search ID on session change.
+  The Deletion Requests storage badge uses an administrator-only storage
+  read without projecting accounts, proposals or journal entries.
 - Diagnostics cleanup runs on startup and retained writes. It targets only
   the suite diagnostics database. See [retention](../main/plugin-storage-recovery.md#diagnostic-retention).
   No new persistence revision since v1.2.2.

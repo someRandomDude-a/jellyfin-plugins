@@ -172,11 +172,19 @@ test('bulk permission denial cannot silently save an invalid explicit creation d
         p.change(p.field(ids.alice,'DefaultMode'),'Inherit');await p.submit();assert.equal(p.fixture.writes.length,1);
     }finally{p.close();}
 });
+test('a different native session cannot submit the previous administrator’s overrides',async()=>{
+    const p=await settings();try{
+        p.change(p.field(ids.bob,'GuestInvites'),'Deny');
+        p.w.ApiClient.accessToken=()=> 'different-session';await p.submit();
+        assert.equal(p.fixture.writes.length,0);assert(!p.row(ids.bob));
+        assert.match(p.d.getElementById('pspForm').textContent,/Account changed/);
+    }finally{p.close();}
+});
 test('unsaved edits survive viewshow and server save failure; saving blocks concurrent edits/submissions',async()=>{
     const p=await settings();try{
         p.change(p.field(ids.bob,'GuestInvites'),'Deny');const reads=p.fixture.reads;
         p.d.getElementById('privateSyncPlaySettings').dispatchEvent(new p.w.Event('viewshow'));await tick();assert.equal(p.fixture.reads,reads);
-        p.fixture.fail=true;await p.submit();assert(p.d.getElementById('pspResult').textContent.includes('Save failed'));assert.equal(p.field(ids.bob,'GuestInvites').value,'Deny');
+        p.fixture.fail=true;await p.submit();assert(p.d.getElementById('pspResult').textContent.includes('Save unconfirmed'));assert.equal(p.field(ids.bob,'GuestInvites').value,'Deny');
         assert.equal(p.d.querySelector('fieldset').disabled,false);
         p.fixture.fail=false;p.fixture.hold=true;await p.submit();
         assert.equal(p.d.querySelector('fieldset').disabled,true);const writes=p.fixture.writes.length;await p.submit();assert.equal(p.fixture.writes.length,writes);

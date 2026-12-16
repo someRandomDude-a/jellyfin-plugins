@@ -323,7 +323,7 @@ Use absolute paths. Where paths already match, leave mappings empty. A mapping d
             for (const card of cards) card.key.value = '';
         }
     });
-    for (const event of ['pagehide', 'viewhide', 'viewdestroy']) page.addEventListener(event, hide);
+    for (const event of ['pagehide', 'viewhide', 'viewdestroy', 'suite-session-changed']) page.addEventListener(event, hide);
     window.addEventListener('pagehide', hide); window.addEventListener('hashchange', hide);
     load();
 })();

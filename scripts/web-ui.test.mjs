@@ -665,13 +665,17 @@ const workspaceScript = code => code.replace(/^import[^\r\n]*\r?\n/, 'const moun
 notificationTest('Notification settings use native fields and erase unsaved secrets on cleanup', async () => {
     const dom = new JSDOM('<main></main>', { runScripts: 'outside-only', url: 'https://example.test/web/' });
     const { window } = dom; window.eval(await source('modules/notifications/src/AccountHub.Notifications/Web/settings.js'));
-    const cleanup = await window.AccountHubNotificationSettings.mount(window.document.querySelector('main'), async path => path.includes('deliveries') ? { deliveries: [] } : { revision: 0, notificationDays: 90, routes: [] });
+    const diagnostics = window.document.createElement('section');
+    const cleanup = await window.AccountHubNotificationSettings.mount(window.document.querySelector('main'), async path => path.includes('deliveries') ? { deliveries: [] } : { revision: 0, notificationDays: 90, routes: [] }, { diagnostics });
     [...window.document.querySelectorAll('button')].find(n => n.textContent === 'Add signed webhook').click(); await turn();
     assert.equal(window.document.querySelectorAll('textarea').length, 0);
     assert(window.document.querySelector('select.emby-select'));
     const [destination, secret] = window.document.querySelectorAll('input[type=password]');
     destination.value = 'https://example.test/unsaved-test-destination';
     secret.value = 'unsaved-test-secret';
+    diagnostics.dispatchEvent(new window.Event('suite-diagnostics-show'));
+    assert.equal(destination.value, '');assert.equal(secret.value, '');
+    destination.value = 'https://example.test/another-draft';secret.value = 'another-draft';
     cleanup();
     assert.equal(destination.value, '');
     assert.equal(secret.value, '');
@@ -687,6 +691,7 @@ notificationTest('Registered notification layout editor saves only layout with t
         return path.includes('deliveries') ? { deliveries: [] } : { revision: 0, notificationDays: 90, routes: [] };
     });
     const panel = window.document.querySelector('details'); panel.open = true; panel.dispatchEvent(new window.Event('toggle')); await turn();
+    const entry = panel.querySelector('[data-notification-type]'); entry.open = true; entry.dispatchEvent(new window.Event('toggle'));
     const save = [...panel.querySelectorAll('button')].find(button => button.textContent === 'Save layout'); save.click(); await turn(); save.click(); await turn();
     assert.equal(writes[0].revision, 4); assert.equal(writes[1].revision, 5);
     assert.deepEqual(Object.keys(writes[0]).sort(), ['layout', 'revision', 'source', 'type']);
@@ -714,7 +719,9 @@ notificationTest('Notification catalog opening during initial fetch shares the r
         return path.includes('deliveries') ? { deliveries: [] } : { revision: 0, routes: [], notificationDays: 90 };
     });
     await turn(); const panel = w.document.querySelector('details'); panel.open = true; panel.dispatchEvent(new w.Event('toggle')); await turn(); assert.equal(reads, 1);
-    release(); const cleanup = await mounted; const length = panel.querySelector('input[type=number]'); length.value = '220';
+    release(); const cleanup = await mounted; await turn();
+    const entry = panel.querySelector('[data-notification-type]'); entry.open = true; entry.dispatchEvent(new w.Event('toggle'));
+    const length = panel.querySelector('input[type=number]'); length.value = '220';
     panel.open = false; panel.open = true; panel.dispatchEvent(new w.Event('toggle')); await turn(); assert.equal(reads, 1); assert.equal(length.value, '220');
     cleanup(); dom.window.close();
 });
@@ -729,6 +736,7 @@ notificationTest('Opening the catalog before initial settings finish does not tr
         return { deliveries: [] };
     });
     const panel = root.querySelector('details'); panel.open = true; panel.dispatchEvent(new w.Event('toggle')); await turn();
+    const entry = panel.querySelector('[data-notification-type]'); entry.open = true; entry.dispatchEvent(new w.Event('toggle'));
     const layoutSelect=()=>w.document.getElementById([...panel.querySelectorAll('label')].find(label=>label.textContent==='Layout').htmlFor);
     const density = layoutSelect(); assert(density); assert.equal(reads, 1);
     assert.equal(root.getAttribute('aria-busy'), 'true'); assert(density.matches(':disabled'));
@@ -740,7 +748,9 @@ notificationTest('Opening the catalog before initial settings finish does not tr
     button('Reload saved routing').click(); await turn(); await turn();
     assert.equal(reads, 1); assert.equal(layoutSelect(), density);
     button('Reload saved notification types').click(); await turn(); await turn();
+    const reloaded = panel.querySelector('[data-notification-type]'); reloaded.open = true; reloaded.dispatchEvent(new w.Event('toggle'));
     assert.equal(reads, 2); assert.notEqual(layoutSelect(), density); // Only an explicit reload of this section discards its drafts.
+    assert.equal(layoutSelect().value, 'compact');
     cleanup(); dom.window.close();
 });
 notificationTest('Aborting a pending notification settings mount cannot clear the next editor', async () => {
@@ -902,7 +912,16 @@ discordTest('Discord library controls load explicit scopes safely, without requi
     window.eval(window.document.querySelector('script').textContent); await turn(); await turn();
     const folders = window.document.querySelector('.bridgeLibraryFolders'); assert.equal(folders.selectedOptions[0].value, id); assert.equal(folders.querySelector('img'), null);
     assert.equal(window.document.querySelector('.bridgeLibraryEnabled').disabled, false); assert.equal(window.document.querySelector('.bridgeUrl').required, false);
-    assert.match(window.document.querySelector('.bridgeLibraryHealth').textContent, /uncertainDiscord/); dom.window.close();
+    assert.match(window.document.querySelector('.bridgeLibraryHealth').textContent, /uncertainDiscord/);
+    window.eval(await source('shared/Web/admin-ui.js'));
+    const token=window.document.querySelector('.bridgeToken'),proof=window.document.querySelector('.bridgeProof');
+    token.value='synthetic-draft';proof.value='123456';
+    window.dispatchEvent(new window.Event('focus'));assert.equal(token.value,'synthetic-draft');
+    window.ApiClient.accessToken=()=> 'changed';
+    window.dispatchEvent(new window.Event('storage'));
+    assert.equal(token.value,'');assert.equal(proof.value,'');
+    assert.equal(window.document.querySelector('.bridgeLibraryHealth').childElementCount,0);
+    assert(token.closest('form').hidden);dom.window.close();
 });
 
 async function workspaceFixture(t, lineEnding, { loadModule = async () => ({ mountSeerrSettings: async () => () => {} }), accessToken = () => 'test' } = {}) {

@@ -100,6 +100,13 @@
                         fields.destination.input.value = route.channel === 'webhook' ? route.destination : '';
                 }
             };
+            const clearDraftCredentials = () => {
+                const changed = routes.some(({route,fields}) => fields.secret.input.value ||
+                    (fields.channel.value() === 'webhook' && fields.destination.input.value !== (route.channel === 'webhook' ? route.destination : '')));
+                eraseSecrets();
+                if (changed) status.textContent = 'Unsaved webhook credentials cleared. Enter them again before saving.';
+            };
+            diagnostics?.addEventListener('suite-diagnostics-show', clearDraftCredentials);
             const newRoute = async channel => {
                 if (channel === 'discord' && !discordAvailable) return;
                 await loadTypes().catch(() => {});
@@ -227,18 +234,22 @@
                     const entry = make('details'), typeSummary = make('summary'); entry.className = 'notificationRegisteredType'; entry.dataset.notificationType = type.type;
                      const deliverySummary = make('small');
                      typeSummary.append(make('span', type.name), deliverySummary); entry.append(typeSummary); plugin.append(entry);
-                     const section = make('fieldset'); section.className = 'notificationTypeSection';
-                      section.append(make('legend', type.name));
-                      section.dataset.help = type.trigger + ' Recipients: ' + ({ 'administrators': 'Administrators', 'explicit-users': 'Selected users', 'event': 'Depends on the event' }[type.recipients] || type.recipients) + '.';
                      const defaultValues = type.defaults || { inApp: true, discord: false, importance: type.recipients === 'administrators' ? 'high' : 'normal' };
-                     const inAppDefault = control('Inbox & push by default', defaultValues.inApp), discordDefault = control('Discord direct messages by default', defaultValues.discord);
-                     const importanceDefault = control('Default delivery mode', defaultValues.importance, modes);
                      const updateDeliverySummary = defaults => {
                          const label = modes.find(mode => mode.value === defaults?.importance)?.label;
                           deliverySummary.textContent = (defaults?.inApp === false ? 'Inbox & push off' : label || (defaultValues.importance === 'high' ? 'Important Push' : 'Push')) +
                              (discordAvailable && defaults?.discord ? ' · Discord DMs' : '');
                      };
-                      updateDeliverySummary(type.defaults);
+                      updateDeliverySummary(defaultValues);
+                      entry.addEventListener('toggle', openEditor);
+                      function openEditor() {
+                      if (disposed || !entry.open || !catalogList.contains(entry)) return;
+                      entry.removeEventListener('toggle', openEditor);
+                      const section = make('fieldset'); section.className = 'notificationTypeSection';
+                      section.append(make('legend', 'Delivery defaults'));
+                      section.dataset.help = type.trigger + ' Recipients: ' + ({ 'administrators': 'Administrators', 'explicit-users': 'Selected users', 'event': 'Depends on the event' }[type.recipients] || type.recipients) + '.';
+                      const inAppDefault = control('Inbox & push', defaultValues.inApp), discordDefault = control('Discord direct messages', defaultValues.discord);
+                      const importanceDefault = control('Default delivery mode', defaultValues.importance, modes);
                       const defaultsPanel = make('div'); defaultsPanel.className = 'notificationTypeDefaults';
                       const defaultsFeedback=make('p');defaultsFeedback.setAttribute('role','status');
                      discordDefault.root.hidden = !discordAvailable;
@@ -252,13 +263,7 @@
                     const preview = make('div'); preview.setAttribute('aria-label', 'Simulated ' + type.name); preview.className = 'notificationTypePreview';
                     let canvas = type.layout.canvas || null;
                     const drawPreview = () => { if (window.NotificationCard) window.NotificationCard.render(preview, simulated, { canvas: canvas || undefined, simulated: true }); else preview.textContent = simulated.title + ' — ' + simulated.body; };
-                     function firstPreview() {
-                         if (disposed || !entry.open) return;
-                         entry.removeEventListener('toggle', firstPreview);
-                         drawPreview();
-                     }
-                     entry.addEventListener('toggle', firstPreview);
-                     section.append(make('h4', 'Example notification'), preview);
+                     section.append(make('h4', 'Preview'), preview);
                     const studio = make('details'), studioRoot = make('div'); studio.append(make('summary', 'Notification Studio'), studioRoot); section.append(studio);
                     let studioCleanup;
                     studio.addEventListener('toggle', () => { if (disposed || !studio.open || studioCleanup) return; if (!window.NotificationStudio) { studioRoot.textContent = 'Open Notifications in Dashboard → Plugins to use the full studio.'; return; } studioCleanup = window.NotificationStudio.mount(studioRoot, simulated, canvas, value => { canvas = value; drawPreview(); }); studios.push(() => { studioCleanup?.(); studioCleanup = null; }); });
@@ -277,6 +282,8 @@
                         const savedCanvas=studioCleanup?.getCanvas?.()||canvas;
                          await request('settings/notifications/types/layout', 'PUT', { source: catalog.source, type: type.type, revision: catalog.revision, layout: { density: density.value(), summaryLength: length.value(), expandable: expand.value(), messageTemplate: message.value() || null, toastSeconds: toast.value(),expireAfterViewHours:expiry.value()||null, canvas:savedCanvas } }); catalog.revision++;studioCleanup?.markSaved?.(savedCanvas||window.NotificationCard.defaults());return 'Layout saved.';
                      },layoutFeedback),layoutFeedback); entry.append(section);
+                     drawPreview();
+                     }
                     }
                 }
                 if (!data.catalogs?.length) catalogList.append(make('p', 'No plugin notification types registered yet.'));
@@ -294,7 +301,7 @@
             editor.replaceChildren(catalogPanel, pushPanel, libraryPanel, routesPanel);
             if (!diagnostics) editor.append(deliveryPanel);
             root.replaceChildren(editor);
-            const cleanup = () => { if (disposed) return; disposed = true; signal?.removeEventListener('abort', cleanup); for (const close of studios) close(); studios.length = 0; eraseSecrets(); deliveryPanel.remove(); root.replaceChildren(); root.removeAttribute('aria-busy'); };
+            const cleanup = () => { if (disposed) return; disposed = true; signal?.removeEventListener('abort', cleanup); diagnostics?.removeEventListener('suite-diagnostics-show',clearDraftCredentials); for (const close of studios) close(); studios.length = 0; eraseSecrets(); deliveryPanel.remove(); root.replaceChildren(); root.removeAttribute('aria-busy'); };
             signal?.addEventListener('abort', cleanup, { once: true });
             if (signal?.aborted) cleanup();
             try { await loadSettings(); }

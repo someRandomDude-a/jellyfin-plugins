@@ -13,6 +13,11 @@ Backend changes also need this handoff when they alter frontend behaviour.
 
 ## Suite settings and notices
 
+- **Account changes:** With a disposable administrator, edit a watch party
+  override or guest player layout. Switch accounts and return to the page.
+  Check that a previous draft cannot be saved under the new login. In
+  Discord Bridge and Notifications, enter dummy credentials and open
+  Diagnostics. Check they are cleared and the settings explain why.
 - **Toolbar:** Check Home and Account Hub with and without a profile picture.
   Watch parties should fit beside the native buttons, including with GlassFin
   and Purple Stained Glass. On a phone, check that the party name uses the
@@ -20,9 +25,12 @@ Backend changes also need this handoff when they alter frontend behaviour.
 - **People:** Toggle the dashboard sidebar. Check that each username, access
   template and action remains readable in both the cards and the wide table.
   A redeemed invitation should show **Fully used** in both views.
-- **Diagnostics:** Expand **Recording settings** in each plugin. Check that
-  retention is explained beside the shared level and that selecting a row
-  reveals the clearing controls. Use only disposable diagnostic records.
+- **Notifications:** Expand one notification type. Edit its layout, collapse
+  and reopen it, then check the draft survived. Explicitly reload saved types
+  and check the saved layout returns.
+- **Diagnostics:** In each plugin, open **Error history** and **Inspect** a
+  record. Check the shared level and retention under **Recording settings**.
+  Use only disposable diagnostic records.
 - **Account Hub:** In Access templates, create a draft and choose **Import from user**.
   Search for a member. Each row should show one name and **Import**; a screen
   reader should identify the source. Check the changes before saving or discard
@@ -30,7 +38,8 @@ Backend changes also need this handoff when they alter frontend behaviour.
   account, including long or similar names.
 - **Diagnostics:** Select an error to reveal the clearing controls. Changing
   selection must clear the typed confirmation. Check an empty search and a
-  failed search. **Deletion Requests:** use the active count to return to
+  failed search. Check that switching accounts clears the previous search ID.
+- **Deletion Requests:** use the active count to return to
   active requests, then use the Automatic rules and Manual rules tabs.
 
 - **Administrators:** In Jellyfin Light and Dark, try the switches in Account

@@ -14,6 +14,17 @@
     // Reveal filtered invalid rows before asking the browser to focus their validation message.
     form.noValidate = true;
     var config, rows = [], feedback, UI, loading, editor, save, saving = false, dirty = false;
+    var session = ApiClient.accessToken?.(), accountId = ApiClient.getCurrentUserId?.(), expired = false;
+    function currentSession() {
+        if (expired) return false;
+        if (page.isConnected && session === ApiClient.accessToken?.() && accountId === ApiClient.getCurrentUserId?.()) return true;
+        expired = true; session = config = undo = editor = null; rows = [];
+        form.replaceChildren(); form.setAttribute('aria-busy', 'false');
+        var alert = document.createElement('p'); alert.setAttribute('role','alert');
+        alert.textContent = 'Account changed. Reload watch party settings.'; form.append(alert);
+        return false;
+    }
+    page.addEventListener('suite-session-changed', currentSession);
     var search, selectAll, selectionStatus, bulkToggle, bulkPanel, bulkApply, bulkReset, clearSelection, undoButton, resetAll, discardButton;
     var bulkFields = [], undo, discardUnlisted = false;
     var columns = [
@@ -211,10 +222,13 @@
     }
     async function readSettings() {
         UI = await loadUI();
+        if (!currentSession()) return;
         var nextConfig = await ApiClient.getPluginConfiguration(id);
+        if (!currentSession()) return;
         // Existing overrides participate in default-mode validation, even while
         // the section is collapsed. A fresh setup needs no user directory yet.
         var users = (nextConfig.Users || []).length ? await ApiClient.getUsers() : null;
+        if (!currentSession()) return;
         config = nextConfig; form.replaceChildren(); rows = []; dirty = false; undo = null; discardUnlisted = false;
         selectAll = discardButton = null;
         editor = UI.element('fieldset', null, form, 'privateSyncPlaySettingsEditor');
@@ -238,6 +252,7 @@
          UI.select('Notification routing', ['Auto','Local','Hub','Disabled'], enumValue(config.NotificationMode ?? 'Auto',['Auto','Local','Hub','Disabled']), delivery, 'NotificationMode').onchange = function () { markDirty(false); };
         try {
             var health = await ApiClient.ajax({ type:'GET', url:ApiClient.getUrl('PrivateSyncPlay/admin/dependencies'), dataType:'json' });
+            if (!currentSession()) return;
             var dependencies = health.data?.items || [], hub = dependencies.find(function (item) { return item.id === 'account-hub'; });
              dependencyStatus.textContent = hub && !hub.available ? hub.fix : '';
             if (hub && !hub.available) {
@@ -245,6 +260,7 @@
                 page.querySelector('#NotificationMode option[value="Hub"]').disabled = true;
             }
         } catch {
+             if (!currentSession()) return;
              dependencyStatus.textContent = 'Shared publishing unavailable. Check installed plugins.';
             ['HubIntegrationEnabled','PublishAudit'].forEach(function (key) { page.querySelector('#'+key).disabled = true; });
             page.querySelector('#NotificationMode option[value="Hub"]').disabled = true;
@@ -256,13 +272,13 @@
             var retryUsers = UI.button('Retry loading users', overrides);
             retryUsers.hidden = true;
             var readUsers = async function () {
-                if (!overrides.open || !userStatus.isConnected || retryUsers.disabled) return;
+                if (!overrides.open || !userStatus.isConnected || retryUsers.disabled || !currentSession()) return;
                 var account = ApiClient.getCurrentUserId?.();
                 retryUsers.hidden = retryUsers.disabled = true;
                 UI.message(userStatus, 'Loading users…');
                 try {
                     var directory = await ApiClient.getUsers();
-                    if (!userStatus.isConnected || account !== ApiClient.getCurrentUserId?.()) return;
+                    if (!currentSession() || !userStatus.isConnected || account !== ApiClient.getCurrentUserId?.()) return;
                     userTable(directory, overrides);
                     overrides.removeEventListener('toggle', readUsers);
                     userStatus.remove(); retryUsers.remove();
@@ -281,11 +297,12 @@
         validateDefaults();
     }
     function load() {
-        if (loading || saving) return loading;
+        if (!currentSession() || loading || saving) return loading;
         form.setAttribute('aria-busy', 'true');
         var previousEditor = editor;
         if (previousEditor) previousEditor.disabled = true;
         loading = readSettings().catch(function (error) {
+            if (!currentSession()) return;
             var target = feedback?.isConnected ? feedback : form.querySelector('[role=status]');
             if (!target) { target = document.createElement('p'); target.className = 'fieldDescription'; form.prepend(target); }
             target.setAttribute('role','alert');
@@ -304,13 +321,13 @@
         });
         return loading;
     }
-    function refresh() { if (!dirty && !saving) void load(); }
+    function refresh() { if (currentSession() && !dirty && !saving) void load(); }
     page.addEventListener('viewshow', refresh);
      form.addEventListener('invalid', function (event) {
          for (var section = event.target.closest('details'); section; section = section.parentElement.closest('details')) section.open = true;
      }, true);
      form.addEventListener('submit', async function (event) {
-         event.preventDefault(); if (!config || !UI || !dirty || saving || loading) return;
+         event.preventDefault(); if (!currentSession() || !config || !UI || !dirty || saving || loading) return;
         validateDefaults();
         var invalid = rows.find(function (row) { return !row.fields.DefaultMode.validity.valid; });
          if (invalid) {
@@ -332,7 +349,11 @@
         });
         saving = true; editor.disabled = true; form.setAttribute('aria-busy', 'true');
         try {
-             await ApiClient.updatePluginConfiguration(id, next); config = await ApiClient.getPluginConfiguration(id);
+             await ApiClient.updatePluginConfiguration(id, next);
+             if (!currentSession()) return;
+             var verified = await ApiClient.getPluginConfiguration(id);
+             if (!currentSession()) return;
+             config = verified;
              var savedUsers = new Map((config.Users || []).map(function (user) { return [userKey(user.UserId), user]; }));
              rows.forEach(function(row) {
                  row.original = savedUsers.get(userKey(row.id)) || {};
@@ -341,8 +362,8 @@
              dirty = false; save.disabled = true; undo = null; discardUnlisted = false; updateSelection();
              UI.message(feedback, 'Saved.');
         }
-        catch (error) { var mapped = UI.authError(error); UI.message(feedback, mapped?.code === 'two_factor_required' ? mapped.message : 'Save failed. Reload settings if another administrator changed them; check limits and allowed default modes.', true); }
-        finally { saving = false; editor.disabled = false; form.setAttribute('aria-busy', 'false'); }
+        catch (error) { if (!currentSession()) return; var mapped = UI.authError(error); UI.message(feedback, mapped?.code === 'two_factor_required' ? mapped.message : 'Save unconfirmed. Check the saved settings before trying again.', true); }
+        finally { saving = false; if (editor) editor.disabled = false; form.setAttribute('aria-busy', 'false'); }
     });
     refresh();
 })();
