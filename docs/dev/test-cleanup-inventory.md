@@ -9,7 +9,7 @@
 | Invitation, recovery, scoped approval and SyncPlay admission | Keep | Verify real role, factor, session and media boundaries. Retain the legacy User Manager compatibility tests for code Account Hub still uses. |
 | Workflow movement draft test in `scripts/deletion-workflows-ui.test.mjs` | Replaced | Verify Undo cancels disconnection and Redo saves exactly the wire removal on explicit save. Typed wire gestures retain their own coverage. Review canvas movement manually. |
 | Literal block type-lock test in `scripts/deletion-workflows-ui.test.mjs` | Updated | Assert that a wired Boolean exposes only True/False choices while an unwired literal can still change its type. The old absence-of-select assertion no longer represents the contract. |
-| Legacy `plugins/deletion-queue/test-infrastructure/smoke.py` dashboard text assertions | Replaced | Check controller loading and private state exclusion in both resources. Retain standalone startup and API checks. |
+| Legacy `plugins/deletion-queue/test-infrastructure/smoke.py` dashboard text assertions | Replaced | Check controller loading and private state exclusion in both resources. Retain standalone startup and API checks. Verify synthetic Seerr settings before saving and reject unsupported execution. |
 
 The artwork editor's unused checkbox branch and retired collection-preset import
 limit branch were removed. Legacy mixed preset documents still reject atomically

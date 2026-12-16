@@ -1,8 +1,11 @@
 """Isolated Jellyfin integration checks. Never point this at an existing server."""
 import json
+import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 BASE = "http://127.0.0.1:8096"
 AUTH = 'MediaBrowser Client="DeletionQueueSmoke", Device="IsolatedFixture", DeviceId="dq-smoke", Version="0.1"'
@@ -26,7 +29,7 @@ def call(method, path, data=None, token=None, expected=200, origin=None):
         response = error
     body = response.read()
     allowed = (expected,) if isinstance(expected, int) else expected
-    assert response.code in allowed, (method, path, response.code, body[:300])
+    assert response.code in allowed, (method, path, response.code)
     try:
         return json.loads(body)
     except (ValueError, UnicodeDecodeError):
@@ -35,14 +38,15 @@ def call(method, path, data=None, token=None, expected=200, origin=None):
 
 for attempt in range(90):
     try:
-        info = call("GET", "/System/Info/Public")
+        call("GET", "/Startup/Configuration")
         break
     except (OSError, AssertionError):
         time.sleep(1)
 else:
     raise RuntimeError("Isolated Jellyfin did not start")
 
-assert not value(info, "StartupWizardCompleted"), "Refusing to modify an already-configured Jellyfin instance"
+info = call("GET", "/System/Info/Public")
+assert value(info, "StartupWizardCompleted") is False, "Refusing to modify an already-configured Jellyfin instance"
 call("POST", "/Startup/Configuration", {"UICulture": "en-US", "MetadataCountryCode": "US", "PreferredMetadataLanguage": "en"}, expected=204)
 call("GET", "/Startup/User")
 call("POST", "/Startup/User", {"Name": "dq-admin", "Password": "SyntheticFixture123!"}, expected=204)
@@ -84,7 +88,6 @@ call("GET", "/DeletionQueue/admin/status", token=viewer_token, expected=(401, 40
 call("GET", "/web/ConfigurationPages", token=viewer_token, expected=(401, 403))
 print("PASS: ordinary user queue access; native admin page discovery and private evidence are elevated")
 
-import uuid
 command = str(uuid.uuid4())
 pref = call("GET", "/DeletionQueue/me/preferences", token=viewer_token)
 body = {"commandId": command, "revision": value(pref, "Revision"), "delayHours": 96, "notifications": False}
@@ -97,18 +100,40 @@ print("PASS: explicit preferences, command replay refusal and cross-origin mutat
 
 secret = "SYNTHETIC-SEERR-KEY-DO-NOT-LOG"
 connection = value(status, "Seerr")
-call("PATCH", "/DeletionQueue/admin/seerr", {"commandId": str(uuid.uuid4()), "revision": value(connection, "Revision"),
-     "baseUrl": "http://127.0.0.1:59999", "apiKey": secret}, admin, expected=204)
+
+
+class SeerrSettings(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/api/v1/settings/jellyfin" or self.headers.get("X-Api-Key") != secret:
+            self.send_error(403)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps({"serverId": value(info, "Id")}).encode())
+
+
+with HTTPServer(("127.0.0.1", 0), SeerrSettings) as provider:
+    worker = threading.Thread(target=provider.serve_forever, daemon=True)
+    worker.start()
+    try:
+        call("PATCH", "/DeletionQueue/admin/seerr", {"commandId": str(uuid.uuid4()), "revision": value(connection, "Revision"),
+             "baseUrl": f"http://127.0.0.1:{provider.server_port}", "apiKey": secret}, admin, expected=204)
+    finally:
+        provider.shutdown()
+        worker.join()
 policy = value(status, "Policy")
-policy["AutomaticDeletion"] = True
-call("PATCH", "/DeletionQueue/admin/policy", {"commandId": str(uuid.uuid4()), "revision": value(policy, "Revision"), "policy": policy}, admin, expected=204)
+policy[next(key for key in policy if key.lower() == "automaticdeletion")] = True
+denial = call("PATCH", "/DeletionQueue/admin/policy", {"commandId": str(uuid.uuid4()), "revision": value(policy, "Revision"), "policy": policy}, admin, expected=409)
+assert value(denial, "Code") == "SeerrExecutionNotSupported"
 new_status = call("GET", "/DeletionQueue/admin/status", token=admin)
-assert value(value(new_status, "Policy"), "AutomaticDeletion") is True
+assert value(value(new_status, "Seerr"), "KeyConfigured") is True
+assert value(value(new_status, "Policy"), "AutomaticDeletion") is False
 assert value(new_status, "ExecutionAvailable") is True
 assert value(value(new_status, "Policy"), "SeerrManagedDeletionAcknowledged") is False
 assert secret not in json.dumps(new_status)
 call("POST", "/DeletionQueue/admin/execute", {}, admin, expected=404)
-print("PASS: explicit opt-in does not bypass missing safety contracts; credentials are not returned")
+print("PASS: verified Seerr metadata connection cannot enable removal; credentials are not returned")
 
 before = value(new_status, "Journal")
 for path in ("/DeletionQueue/proposals", "/DeletionQueue/me/preferences", "/DeletionQueue/me/notices"):

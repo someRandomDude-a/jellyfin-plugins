@@ -46,12 +46,21 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
   tests passed, including owned collection membership and original artwork
   restoration. Local .NET runs also passed for Account Hub, Automatic Deletion
   Requests, Discord Bridge, Notifications and Private SyncPlay. The live Arr
-  test was skipped in the local rules suite. The full Deletion Queue .NET rerun
-  timed out; the focused presentation suite and installed workflow checks are
-  the current evidence for that component.
+  test was skipped in the local rules suite. The longer Deletion Queue rerun
+  passed all 632 tests in 4.29 minutes. The standalone Docker smoke test now
+  waits for wizard readiness and verifies that a synthetic Seerr metadata
+  connection keeps credentials private and cannot enable Seerr execution.
 - The v1.3.0 candidate adds wrapping tabs, narrow-screen touch targets and
   reduced-motion support. All 74 focused frontend, route and documentation
   checks passed, including explicit save of a disconnected draft workflow.
+  All five packages validated for Linux x64, Linux ARM64 and Windows x64.
+  On Linux x64, installed permissions, wiring, consent, approval, draft
+  navigation and Diagnostics checks passed. Chromium opened each plugin's
+  Diagnostics tab at 390 CSS pixels. With Ultrachromic base and light (390px)
+  or dark (1280px) CSS at `ccbd43f3f0f107b8a4967e0a684553cfe60eed8f`,
+  members opened and dismissed the inbox and Deletion Requests popover.
+  External background images were excluded. This samples two skin layouts;
+  physical devices and other skins remain unverified.
   Use the [manual checklist](ui-checklist.md#suite-settings-and-notices) for visual,
   touch and skin acceptance.
 
