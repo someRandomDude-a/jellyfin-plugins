@@ -7,6 +7,26 @@ and obtain a consistent backup with its **original keys and installation identit
 Use compatible plugin versions and stop Jellyfin before restoration. There is no
 safe empty-database, new-key or identity-reset substitute for a missing backup.
 
+## Diagnostic retention
+
+**Diagnostics → Error history** reads `SuiteDiagnostics/diagnostics.db`.
+Each source retains the newest records in each category for up to 90 days:
+
+| Debug | Info | Warning | Error | Critical |
+| ---: | ---: | ---: | ---: | ---: |
+| 64 | 128 | 512 | 768 | 128 |
+
+New records omit stack frames if the serialized entry would exceed 8 KiB.
+Repeated background warnings and errors are sampled; user-facing failures
+still get individual IDs. Startup applies the limits to existing history.
+New writes prune expired records and enforce the affected category's limit.
+SQLite reuses freed pages. Startup compacts this database only when more
+than half its pages are free and at least 4 MiB can be reclaimed.
+
+These limits do not prune configurations, audit chains, approvals, recovery
+evidence or delivery claims. Jellyfin and the container runtime manage their
+own log files and rotation. Do not delete their files to clear plugin history.
+
 ## Backup and restore
 
 Stop Jellyfin before making a filesystem backup or restoring plugin state. Back up the complete plugin-owned directories, including database sidecars, encryption keys, `installation.id`, and Deletion Queue's authenticated head/checkpoint artifacts. Keep backups private: they contain credentials and user data. Do not upload them as test evidence.

@@ -412,8 +412,6 @@ ${JSON.stringify({ version: 1, format: 'deletion-requests-presets', ...sample },
                     if ((get(result, 'collectionPresets') || []).length)
                         throw Object.assign(new Error(), { importMessage: 'Choose collections directly in workflow blocks. Nothing imported.' });
                      const incoming = get(result, group.key) ?? [];
-                     if (exportSet(group).length + incoming.length > 25)
-                         throw Object.assign(new Error(), { importMessage: 'This import would exceed the preset limit. Nothing imported.' });
                      for (const preset of incoming) {
                          const id = newId();
                          const { Id, ...value } = preset;

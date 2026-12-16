@@ -40,7 +40,7 @@ public static class RuleEngine
     public static void Validate(Configuration config)
     {
         if(config is not null && (config.View is null || !float.IsFinite(config.View.Zoom) || config.View.Zoom is <.25f or >2 || !float.IsFinite(config.View.PanX) || !float.IsFinite(config.View.PanY) || Math.Abs(config.View.PanX)>10000 || Math.Abs(config.View.PanY)>10000))throw new InvalidOperationException("Invalid canvas view");
-        if (config is null || config.Revision < 0 || config.Rules is null || config.Rules.Length > 50 || config.Rules.Any(r => r is null) || config.IntervalHours is < 1 or > 168 ||
+        if (config is null || config.Revision < 0 || config.Rules is null || config.Rules.Any(r => r is null) || config.IntervalHours is < 1 or > 168 ||
             config.Enabled && (config.ActorId == Guid.Empty || config.Filters is null && config.LibraryId == Guid.Empty) ||
             config.Rules.Select(r => r.Id).Distinct().Count() != config.Rules.Length) throw new InvalidOperationException("Invalid rule configuration");
         foreach (var r in config.Rules) {
@@ -95,10 +95,11 @@ public static class RuleEngine
             if (r.Circuit is not null) CircuitRules.Validate(r.Circuit);
         }
         if (config.Filters is not null) {
-            if(config.Filters.Length>50 || config.Filters.Any(f=>f is null) || config.Filters.Select(f=>f.Id).Distinct().Count()!=config.Filters.Length)throw new InvalidOperationException("Invalid library filters");
+            if(config.Filters.Any(f=>f is null) || config.Filters.Select(f=>f.Id).Distinct().Count()!=config.Filters.Length)throw new InvalidOperationException("Invalid library filters");
+            var ruleIds = config.Rules.Select(r=>r.Id).ToHashSet(StringComparer.Ordinal);
             foreach(var filter in config.Filters) {
-                if(config.Rules.Any(r=>r.Id==filter.Id))throw new InvalidOperationException("Card types must have distinct identities");
-                if(filter.Id is not {Length:>0 and <=100} || !filter.Id.All(c=>char.IsAsciiLetterOrDigit(c)||c is '-' or '_') || filter.Name is not {Length:>0 and <=100} || filter.LibraryId==Guid.Empty || filter.Predicate is null || filter.Outputs is null || filter.Outputs.Length>50 || filter.Outputs.Distinct().Count()!=filter.Outputs.Length || filter.Outputs.Any(id=>!config.Rules.Any(r=>r.Id==id)) || !float.IsFinite(filter.X) || !float.IsFinite(filter.Y) || Math.Abs(filter.X)>10000 || Math.Abs(filter.Y)>10000)throw new InvalidOperationException("Invalid library filter");
+                if(ruleIds.Contains(filter.Id))throw new InvalidOperationException("Card types must have distinct identities");
+                if(filter.Id is not {Length:>0 and <=100} || !filter.Id.All(c=>char.IsAsciiLetterOrDigit(c)||c is '-' or '_') || filter.Name is not {Length:>0 and <=100} || filter.LibraryId==Guid.Empty || filter.Predicate is null || filter.Outputs is null || filter.Outputs.Distinct().Count()!=filter.Outputs.Length || filter.Outputs.Any(id=>!ruleIds.Contains(id)) || !float.IsFinite(filter.X) || !float.IsFinite(filter.Y) || Math.Abs(filter.X)>10000 || Math.Abs(filter.Y)>10000)throw new InvalidOperationException("Invalid library filter");
                 if(filter.Description is null || filter.Description.Length>1000)throw new InvalidOperationException("Invalid card description");
             if (filter.Predicate.TargetScope is not null) throw new InvalidOperationException("Library inputs inherit the rule target scope");
             if (filter.Predicate.Circuit?.Nodes.Any(CircuitRules.Presentation) == true)

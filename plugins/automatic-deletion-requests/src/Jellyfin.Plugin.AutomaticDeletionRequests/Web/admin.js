@@ -77,9 +77,28 @@
     for(const name of ['click','pointerdown','pointerup','keydown'])page.addEventListener(name,event=>{if(active&&(ApiClient.accessToken?.()??null)!==session){hide();event.preventDefault();event.stopImmediatePropagation();}},true);
     page.addEventListener('keydown',event=>{if(!window.RemovalCanvas.saveShortcut(event)||!event.target.closest('.ar-circuit'))return;event.preventDefault();event.stopPropagation();if(!event.repeat&&active&&!mutationBusy&&revision!==null&&!page.closest('[hidden]')){if(event.target.matches('input,select,textarea,[contenteditable=true]'))event.target.blur();el('arForm').requestSubmit();}},true);
     el('arEnabled').addEventListener('change',()=>sync());el('arHours').addEventListener('input',()=>sync());
+    function cardPosition(index, rule = false) {
+        const cascade = Math.floor(index / 600);
+        const x = (rule ? 540 : 40) + Math.floor(index / 60) % 10 * 960 + cascade % 20 * 18;
+        const y = 40 + index % 60 * 160 + Math.floor(cascade / 20) % 20 * 18;
+        return rule ? { canvasX:x, canvasY:y } : { x, y };
+    }
     function migrateFilters(){
-        if(filters===null){filters=[];for(const r of rules){const libraryId=r.libraryId||legacyLibrary||firstLibrary();let filter=filters.find(f=>f.libraryId===libraryId);if(!filter){filter={id:'library-'+libraryId.replaceAll('-','').toLowerCase(),name:nativeLibraries.find(l=>l.id===libraryId)?.name||'Library',description:'',libraryId,predicate:defaultPredicate(),outputs:[],x:40,y:40+filters.length*160};filters.push(filter);}filter.outputs.push(r.id);}}
-        for(const library of nativeLibraries){const id='library-'+library.id.replaceAll('-','').toLowerCase();if(filters.some(f=>f.id===id)||filters.length>=50)continue;filters.push({id,name:library.name,description:'',libraryId:library.id,predicate:defaultPredicate(),outputs:[],x:40,y:40+filters.length*160});}
+        const legacy = filters === null;
+        filters ??= [];
+        const byId = new Map(filters.map(filter => [filter.id, filter]));
+        const names = new Map(nativeLibraries.map(library => [library.id, library.name]));
+        function ensure(libraryId) {
+            const id = 'library-' + libraryId.replaceAll('-','').toLowerCase();
+            if (!byId.has(id)) {
+                const filter = {id,name:names.get(libraryId)||'Library',description:'',libraryId,predicate:defaultPredicate(),outputs:[],...cardPosition(filters.length)};
+                byId.set(id,filter);
+                filters.push(filter);
+            }
+            return byId.get(id);
+        }
+        if (legacy) for (const rule of rules) ensure(rule.libraryId||legacyLibrary||firstLibrary()).outputs.push(rule.id);
+        for (const library of nativeLibraries) ensure(library.id);
     }
     const node = (tag, text) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; return e; };
     const normalize = value => Array.isArray(value) ? value.map(normalize) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key[0].toLowerCase() + key.slice(1), key.toLowerCase()==='trace' ? item : key.toLowerCase()==='sources'&&item ? Object.fromEntries(Object.entries(item).map(([id,position])=>[id,normalize(position)])) : normalize(item)])) : value;
@@ -459,8 +478,8 @@
     el('arNewCreate').onclick=()=>{
         const title=el('arNewTitle');if(!title.reportValidity())return;
         const type=el('arNewType').value;const card={id:newId(),name:title.value.trim(),description:el('arNewDescription').value};if(!card.name)return;
-        if(type==='filter'){if(filters.length>=50)return;filters.push({...card,libraryId:firstLibrary(),predicate:defaultPredicate(),outputs:[],x:40,y:40+filters.length*160});}
-        else{if(rules.length>=50)return;rules.push({...card,targetScope:'season',enabled:false,reviewBeforeSubmission:true,match:'all',conditions:[{field:'added',operator:'older-days',value:90}],canvasX:540,canvasY:40+rules.length*160});}
+        if(type==='filter')filters.push({...card,libraryId:firstLibrary(),predicate:defaultPredicate(),outputs:[],...cardPosition(filters.length)});
+        else rules.push({...card,targetScope:'season',enabled:false,reviewBeforeSubmission:true,match:'all',conditions:[{field:'added',operator:'older-days',value:90}],...cardPosition(rules.length,true)});
         selected={kind:type,id:card.id};dialog.close();title.value='';el('arNewDescription').value='';render();
     };
     function ruleDocument(rules, filters) {
@@ -492,9 +511,6 @@
                 input.outputs.push(rule.id);
             }
         }
-        if ((!replace ? rules.length : 0) + incoming.length > 50 ||
-            (!replace ? filters.length : 0) + inputs.length > 50)
-            throw Object.assign(new Error(), { importMessage: 'The draft would exceed 50 rules or 50 library inputs. Nothing imported.' });
         if (replace) {
             if (!await window.DeletionRequestsUI?.confirm('Replace the current draft with this import and turn off scheduled rules? Saved rules change only after Save.') || !current() || baseRevision !== revision) return 'Import cancelled.';
             el('arEnabled').checked = false;

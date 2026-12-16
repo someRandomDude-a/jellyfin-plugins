@@ -17,6 +17,12 @@ Backend changes also need this handoff when they alter frontend behaviour.
   Watch parties should fit beside the native buttons, including with GlassFin
   and Purple Stained Glass. On a phone, check that the party name uses the
   available width. Switch accounts and check the bell shows only the new inbox.
+- **People:** Toggle the dashboard sidebar. Check that each username, access
+  template and action remains readable in both the cards and the wide table.
+  A redeemed invitation should show **Fully used** in both views.
+- **Diagnostics:** Expand **Recording settings** in each plugin. Check that
+  retention is explained beside the shared level and that selecting a row
+  reveals the clearing controls. Use only disposable diagnostic records.
 - **Account Hub:** In Access templates, create a draft and choose **Import from user**.
   Search for a member. Each row should show one name and **Import**; a screen
   reader should identify the source. Check the changes before saving or discard

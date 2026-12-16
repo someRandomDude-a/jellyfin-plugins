@@ -7,6 +7,20 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 
 ## Current suite
 
+### v1.3.1 candidate
+
+- Diagnostics cleanup runs on startup and retained writes. It targets only
+  the suite diagnostics database. See [retention](../main/plugin-storage-recovery.md#diagnostic-retention).
+  No new persistence revision since v1.2.2.
+- Removed fixed catalog counts for rules, library inputs, presets, access
+  templates and invitation profiles. Per-request, graph complexity, execution,
+  backup and authenticated state limits still apply. Automatic rule validation
+  indexes rule identifiers once for library reference checks.
+- With the GlassFin styles below the People list previously squeezed names
+  into single-character columns beside the sidebar. The pane now switches
+  between cards and a table based on available width. Redeemed links show
+  “Fully used” instead of an unknown status.
+
 ### Suite usability and notification audit (2026-12-16 UTC)
 
 - Installed Chromium with locally captured GlassFin 01.14.3 and Purple
@@ -65,7 +79,7 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
   passed all 632 tests in 4.29 minutes. The standalone Docker smoke test now
   waits for wizard readiness and verifies that a synthetic Seerr metadata
   connection keeps credentials private and cannot enable Seerr execution.
-- The v1.3.0 candidate adds wrapping tabs, narrow-screen touch targets and
+- The earlier v1.3.0 build added wrapping tabs, narrow-screen touch targets and
   reduced-motion support. All 74 focused frontend, route and documentation
   checks passed, including explicit save of a disconnected draft workflow.
   All five packages validated for Linux x64, Linux ARM64 and Windows x64.

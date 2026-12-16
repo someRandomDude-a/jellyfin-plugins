@@ -22,6 +22,9 @@
 .accountHubPage .hubLinkState [data-linked="true"] { color: color-mix(in srgb, var(--jf-palette-success-main, currentColor) 65%, currentColor); }
 .accountHubPage .hubLinkState [data-linked="false"] { color: color-mix(in srgb, var(--jf-palette-error-main, currentColor) 65%, currentColor); }
 .accountHubPage .hubPeopleList { container: hub-people / inline-size; }
+.accountHubPage .hubPeopleTable .hubRowSelect { position: relative; }
+.accountHubPage .hubPeopleTable .hubRowSelect .selectArrowContainer { position: absolute; inset: auto .5rem .48rem auto; pointer-events: none; }
+.accountHubPage .hubPeopleTable thead .checkboxContainer { margin: 0; }
 @container hub-people (width >= 68rem) {
     .accountHubPage .hubPeopleTable table { table-layout: fixed; }
     .accountHubPage .hubPeopleTable th { box-sizing: border-box; }
@@ -96,7 +99,7 @@ dialog.dialog.accountHubDialog.hubConfirmationDialog { width: min(30em, calc(100
     .accountHubPage .hubPeopleTable th { background: none; border: 0; padding: .4rem 0; }
     .accountHubPage .hubPeopleTable th:not(:first-child) { position: absolute; inline-size: 1px; block-size: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
     .accountHubPage .hubPeopleTable thead .checkboxLabel { position: static; clip-path: none; }
-    .accountHubPage .hubPeopleTable tbody { display: grid; gap: .75rem; }
+    .accountHubPage .hubPeopleTable tbody { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr)); gap: .75rem; }
     .accountHubPage .hubPeopleTable tbody tr {
         display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
         align-items: center; gap: .5rem; padding: .8rem;
@@ -110,7 +113,7 @@ dialog.dialog.accountHubDialog.hubConfirmationDialog { width: min(30em, calc(100
     .accountHubPage .hubPeopleTable :is(.hubActions,.hubRowSelect,.hubLinkedAccounts) { min-inline-size: 0; max-inline-size: none; }
     .accountHubPage .hubPeopleTable .hubRowSelect > label { position: static; clip-path: none; }
     .accountHubPage .hubPeopleTable .hubRowSelect { margin-block: .15rem; }
-    .accountHubPage .hubLinkedAccounts { display: flex; flex-wrap: wrap; }
+    .accountHubPage .hubLinkedAccounts { display: flex; flex-wrap: wrap; column-gap: 1rem; }
     .accountHubPage .hubLinkedAccounts details { flex-basis: 100%; }
     .accountHubPage .hubPeopleTable :is(button, summary) { min-block-size: 2.5rem; align-content: center; }
 }

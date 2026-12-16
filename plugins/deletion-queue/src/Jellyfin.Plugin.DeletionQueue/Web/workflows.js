@@ -848,7 +848,6 @@
             { label: 'Non-administrator', value: 'non-administrator' }, { label: 'Fallback', value: 'Default' }
         ], 'Users', () => {});
         button(section, 'Add manual rule', () => {
-            if (config.entryPoints.length === 100) { status.textContent = 'Manual rule limit: 100.'; return; }
             const option = starter.value, property = ['administrator', 'non-administrator'].includes(option);
             selectedEntry = newId();
             const id = manualGraphId(selectedEntry);

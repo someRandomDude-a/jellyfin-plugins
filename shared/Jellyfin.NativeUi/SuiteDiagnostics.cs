@@ -18,6 +18,19 @@ using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.PluginSupport;
 
+// One instance per worker failure path. Throttle before calling the host logger,
+// not just the suite's own diagnostics provider.
+internal sealed class WorkerWarning
+{
+    private long next;
+    internal bool Due()
+    {
+        var now=Environment.TickCount64;
+        var expected=Interlocked.Read(ref next);
+        return now>=expected && Interlocked.CompareExchange(ref next,now+300000,expected)==expected;
+    }
+}
+
 // Compiled into each independent plugin. Only framework JSON delegates cross
 // load contexts; one owner registration and one server-wide SQLite file are used.
 internal static class SuiteDiagnostics
@@ -37,7 +50,7 @@ internal static class SuiteDiagnostics
         services.AddKeyedSingleton<Func<string,bool>>(ServiceKey+".Category."+source,(_,_)=>name=>typeof(SuiteDiagnostics).Assembly.GetType(name,false) is not null);
         if(services.Any(value=>value.ServiceType==typeof(Func<string,string>)&&Equals(value.ServiceKey,ServiceKey)))return;
         services.AddKeyedSingleton<Func<string,string>>(ServiceKey,(provider,_)=>{
-            var paths=provider.GetRequiredService<IApplicationPaths>();var store=new DiagnosticStore(Path.Combine(paths.PluginConfigurationsPath,"SuiteDiagnostics"));
+            var store=provider.GetRequiredService<DiagnosticStore>();
             return payload=>{var value=JsonSerializer.Deserialize<DiagnosticRecord>(payload,Json)??throw new ArgumentException("Missing diagnostic");return store.Record(value);};
         });
         services.AddSingleton(provider=>new DiagnosticStore(Path.Combine(provider.GetRequiredService<IApplicationPaths>().PluginConfigurationsPath,"SuiteDiagnostics")));
@@ -63,6 +76,14 @@ internal static class SuiteDiagnostics
         first=(context.GetEndpoint() as Microsoft.AspNetCore.Routing.RouteEndpoint)?.RoutePattern.RawText?.Split('/',StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
         return Plugins.FirstOrDefault(value=>string.Equals(value.Value.Prefix,first,StringComparison.OrdinalIgnoreCase)).Key;
     }
+    private static long nextStorageWarning;
+    private static void StorageWarning(IServiceProvider services)
+    {
+        var now=Environment.TickCount64;
+        var next=Interlocked.Read(ref nextStorageWarning);
+        if(now>=next && Interlocked.CompareExchange(ref nextStorageWarning,now+60000,next)==next)
+            services.GetService<ILoggerFactory>()?.CreateLogger("SuiteDiagnostics").LogWarning("Diagnostics storage unavailable. Check the original diagnostics database. No application action was retried.");
+    }
     internal static string Record(HttpContext context,string source,string code,Exception? error=null)
     {
         if(context.Items.TryGetValue(ServiceKey,out var prior)&&prior is string existing)return existing;
@@ -73,14 +94,14 @@ internal static class SuiteDiagnostics
         var frames=error is null?null:string.Join('\n',new System.Diagnostics.StackTrace(error,false).GetFrames().Take(16).Select(frame=>frame.GetMethod()).Where(method=>method is not null).Select(method=>method!.DeclaringType?.FullName+"."+method.Name));
         var row=new DiagnosticRecord(id,source,context.Response.StatusCode>=500?"error":"warning",code,operation,DateTimeOffset.UtcNow,error?.GetType().FullName,frames){IsFailure=true,StatusCode=context.Response.StatusCode,PluginVersion=context.RequestServices.GetKeyedService<Func<string>>(ServiceKey+".Version."+source)?.Invoke()};
         try {context.RequestServices.GetRequiredKeyedService<Func<string,string>>(ServiceKey)(JsonSerializer.Serialize(row,Json));}
-        catch {context.RequestServices.GetService<ILoggerFactory>()?.CreateLogger("SuiteDiagnostics").LogWarning("Diagnostic {ErrorId} could not be stored. Restore the original shared diagnostics storage; no application action was retried.",id);}
+        catch {StorageWarning(context.RequestServices);}
         return id;
     }
     internal static string Record(IServiceProvider services,string source,string code,string operation)
     {
         var id=Guid.NewGuid().ToString("D");
         try {services.GetRequiredKeyedService<Func<string,string>>(ServiceKey)(JsonSerializer.Serialize(new DiagnosticRecord(id,source,"warning",DiagnosticStore.Code(code),operation,DateTimeOffset.UtcNow){IsFailure=true,PluginVersion=services.GetKeyedService<Func<string>>(ServiceKey+".Version."+source)?.Invoke()},Json));}
-        catch {services.GetService<ILoggerFactory>()?.CreateLogger("SuiteDiagnostics").LogWarning("Diagnostic {ErrorId} could not be stored. No operation was replayed.",id);}
+        catch {StorageWarning(services);}
         return id;
     }
     internal static string WithErrorId(IServiceProvider services,string source,string operation,string reply)
@@ -108,6 +129,8 @@ internal static class SuiteDiagnostics
     {
         public DiagnosticsStartup() { }
         public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next)=>app=>{
+            try { app.ApplicationServices.GetRequiredService<DiagnosticStore>().Maintain(); }
+            catch { StorageWarning(app.ApplicationServices); }
             app.Use(async(context,following)=>{
                 context.Response.OnStarting(()=>{if(context.Response.StatusCode>=400&&Source(context) is {} source){var id=Record(context,source,"http_"+context.Response.StatusCode);context.Response.Headers["X-Suite-Error-Id"]=id;}return Task.CompletedTask;});
                 await following();
@@ -121,11 +144,20 @@ internal static class SuiteDiagnostics
     }
     private sealed class DiagnosticLogger(IServiceProvider services,string category):ILogger
     {
+        private readonly object gate=new();
+        private (LogLevel Level,int Event,Type? Error,long Until)? last;
         private readonly string? source=category.StartsWith("AccountHub.Notifications",StringComparison.Ordinal)?"notifications":category.StartsWith("AccountHub",StringComparison.Ordinal)?"account-hub":Plugins.FirstOrDefault(plugin=>category.StartsWith("Jellyfin.Plugin."+plugin.Value.Prefix,StringComparison.Ordinal)).Key;
         public IDisposable? BeginScope<TState>(TState state)where TState:notnull=>null;
         public bool IsEnabled(LogLevel level)=>source is not null&&level is >=LogLevel.Debug and <LogLevel.None;
         public void Log<TState>(LogLevel level,EventId eventId,TState state,Exception? error,Func<TState,Exception?,string> formatter){
             if(!IsEnabled(level))return;
+            // Sample repeated background warnings only. Request failures retain individual IDs.
+            if(level>=LogLevel.Warning) lock(gate) {
+                var now=Environment.TickCount64;
+                if(last is {} prior && prior.Level==level && prior.Event==eventId.Id &&
+                   prior.Error==error?.GetType() && now<prior.Until)return;
+                last=(level,eventId.Id,error?.GetType(),now+10000);
+            }
             // Never call the formatter or serialize state/scope arguments. Those
             // may contain tokens, passwords, request payloads or private names.
             var name=level switch{LogLevel.Debug=>"debug",LogLevel.Information=>"info",LogLevel.Warning=>"warning",LogLevel.Critical=>"critical",_=>"error"};

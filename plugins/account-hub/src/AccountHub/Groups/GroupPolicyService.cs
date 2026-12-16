@@ -80,10 +80,13 @@ public sealed class GroupPolicyService(HubPaths paths, IGroupPolicyNative native
     }, ct);
     public Task<object> CatalogAsync(CancellationToken ct = default) => Locked<object>(async db =>
     {
-        var items = await db.Groups.AsNoTracking().OrderBy(group => group.NameKey).Take(UpdateLimit + 1).ToArrayAsync(ct);
-        if (items.Length > UpdateLimit) throw new HubException("template_capacity", "Too many access templates to list");
-        foreach (var item in items) GroupPolicyStorage.Validate(item);
-        return new { items = items.Select(item => new { item.Id, item.Name, item.IsSystem, item.Revision, GroupPolicyStorage.Settings(item).AllowInvitationCreation }).ToArray() };
+        var items = new List<object>();
+        await foreach (var item in db.Groups.AsNoTracking().OrderBy(group => group.NameKey).AsAsyncEnumerable().WithCancellation(ct))
+        {
+            GroupPolicyStorage.Validate(item);
+            items.Add(new { item.Id, item.Name, item.IsSystem, item.Revision, GroupPolicyStorage.Settings(item).AllowInvitationCreation });
+        }
+        return new { items };
     }, ct);
 
     internal Task<T> ClaimInvitationOwnerAsync<T>(Guid id, Func<Task<T>> claim, CancellationToken ct) => Locked(async db =>
@@ -180,7 +183,6 @@ public sealed class GroupPolicyService(HubPaths paths, IGroupPolicyNative native
             var queued = 0;
             if (group is null)
             {
-                if (await db.Groups.CountAsync(ct) >= UpdateLimit) throw new HubException("template_capacity", "Access template limit reached");
                 group = new PolicyGroup { Id = id };
                 db.Groups.Add(group);
             }

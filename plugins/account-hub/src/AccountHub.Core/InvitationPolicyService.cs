@@ -58,7 +58,7 @@ public sealed class InvitationPolicyService(HubStore store, CommandGate commands
 
     public static void Validate(InvitationPolicy value)
     {
-        if (value.Version != 1 || value.Profiles is null || value.Users is null || value.Profiles.Length > 100 || value.Users.Length > 10000 ||
+        if (value.Version != 1 || value.Profiles is null || value.Users is null || value.Users.Length > 10000 ||
             value.Profiles.Any(p => p is null) || value.Users.Any(u => u is null) ||
             value.Profiles.Select(p => p.Id).Distinct().Count() != value.Profiles.Length ||
             value.Users.Select(u => u.UserId).Distinct().Count() != value.Users.Length)

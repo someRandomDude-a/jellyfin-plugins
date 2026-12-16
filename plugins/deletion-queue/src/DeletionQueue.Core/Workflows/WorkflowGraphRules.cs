@@ -193,15 +193,17 @@ public static class WorkflowGraphRules
     public static void Validate(WorkflowConfiguration configuration)
     {
         if (configuration is null || configuration.Version != 1 || configuration.Revision < 0 ||
-            configuration.Handlers is null || configuration.EntryPoints is null || configuration.Handlers.Length > 50 || configuration.EntryPoints.Length > 100 ||
+            configuration.Handlers is null || configuration.EntryPoints is null ||
             configuration.Handlers.Any(h => h is null || !Identifier(h.Id) || h.Name is not { Length: > 0 and <= 100 } ||
                  h.Description?.Length > 1000 || h.ManualPriority is < -1000000 or > 1000000 || h.AutomaticPriority is < -1000000 or > 1000000) ||
-            configuration.Handlers.Select(h => h.Id).Distinct().Count() != configuration.Handlers.Length ||
-            configuration.EntryPoints.Any(e => e is null || !Identifier(e.Id) || !Enum.IsDefined(e.Kind) || !Enum.IsDefined(e.Authority) || e.Users is null ||
+            configuration.Handlers.Select(h => h.Id).Distinct().Count() != configuration.Handlers.Length)
+            throw new QueueException("InvalidWorkflowConfiguration");
+        var handlerIds = configuration.Handlers.Select(h=>h.Id).ToHashSet(StringComparer.Ordinal);
+        if (configuration.EntryPoints.Any(e => e is null || !Identifier(e.Id) || !Enum.IsDefined(e.Kind) || !Enum.IsDefined(e.Authority) || e.Users is null ||
                 e.Users.Length > MaximumRecipients || e.Users.Contains(Guid.Empty) || e.Property?.Length > 100 ||
                 e.Name?.Length > 100 || e.Description?.Length > 1000 || e.Priority is < -1000000 or > 1000000 ||
                 e.Kind == EntryPointKind.Property && string.IsNullOrWhiteSpace(e.Property) ||
-                !configuration.Handlers.Any(h => h.Id == e.HandlerId)) ||
+                !handlerIds.Contains(e.HandlerId)) ||
             configuration.EntryPoints.Select(e => e.Id).Distinct().Count() != configuration.EntryPoints.Length)
             throw new QueueException("InvalidWorkflowConfiguration");
         foreach (var handler in configuration.Handlers) Validate(handler.Graph, handler.Enabled);

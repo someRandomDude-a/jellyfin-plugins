@@ -134,7 +134,7 @@ public sealed record RuleWorkflows(long Revision, ManualRule[] Manual, Automatic
 
     public void Validate(WorkflowConfiguration? published = null)
     {
-        if (Version != 1 || Revision < 0 || Manual is not { Length: <= 100 } || Automatic is not { Length: <= 50 } ||
+        if (Version != 1 || Revision < 0 || Manual is null || Automatic is null ||
             Manual.Any(rule => rule is null || !WorkflowGraphRules.Identifier(rule.Id) ||
                 rule.Name is not { Length: > 0 and <= 100 } || rule.Description?.Length > 1000 ||
                 !Enum.IsDefined(rule.Authority) || !Enum.IsDefined(rule.Kind) ||

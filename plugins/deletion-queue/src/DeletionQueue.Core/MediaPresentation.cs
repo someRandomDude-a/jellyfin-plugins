@@ -102,16 +102,16 @@ public sealed record MediaPresentationSettings(long Revision = 0, bool Collectio
         Portrait.Validate(); Landscape.Validate();
         if (ArtworkPresets is { } artwork)
         {
-            if (artwork.Length > 25 || artwork.Any(p => p is null) || artwork.Select(p => p.Id).Distinct().Count() != artwork.Length)
+            if (artwork.Any(p => p is null) || artwork.Select(p => p.Id).Distinct().Count() != artwork.Length)
                 throw new QueueException("InvalidArtworkPreset");
             foreach (var preset in artwork) preset.Validate();
         }
-        if (CollectionPresets is { } collections && (collections.Length > 50 ||
+        if (CollectionPresets is { } collections && (
             collections.Any(p => p is null || !Workflows.WorkflowGraphRules.Identifier(p.Id) || string.IsNullOrWhiteSpace(p.Name) ||
                 p.Name.Length > 100 || p.CollectionId == Guid.Empty) || collections.Select(p => p.Id).Distinct().Count() != collections.Length))
             throw new QueueException("InvalidCollectionPreset");
         if (HandlerArtwork is not { } profiles) return;
-        if (profiles.Count > 50 || profiles.Any(pair => !Workflows.WorkflowGraphRules.Identifier(pair.Key) ||
+        if (profiles.Any(pair => !Workflows.WorkflowGraphRules.Identifier(pair.Key) ||
                 pair.Value?.Portrait is null || pair.Value.Landscape is null))
             throw new QueueException("InvalidPresentationSettings");
         foreach (var profile in profiles.Values) { profile.Portrait.Validate(); profile.Landscape.Validate(); }

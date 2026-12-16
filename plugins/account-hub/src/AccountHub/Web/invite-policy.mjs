@@ -148,7 +148,6 @@ export async function mountInvitationPolicy(root, api) {
     }
     drawProfiles();
     button(panel, 'Add invite profile', () => {
-        if (settings.profiles.length >= 100) throw Error('Maximum 100 profiles.');
         editProfile({ id: newId(), name: 'New invite profile', groupId: null, minUses: 1, maxUses: 1, defaultUses: 1,
             minExpiryMinutes: 15, maxExpiryMinutes: 10080, defaultExpiryMinutes: 10080, dailyLimit: 5, approval: null, requireDiscord: false, seerr: null });
     });

@@ -56,13 +56,14 @@ public sealed class NotificationLibraryWorker(IServiceProvider services, ILogger
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         var failures = 0;
+        var warning = new Jellyfin.PluginSupport.WorkerWarning();
         while (!ct.IsCancellationRequested)
         {
             try {
                 using var worker = new LibraryNoticeWorker(services,services.GetRequiredService<LibraryNotifications>(),logging.CreateLogger<LibraryNoticeWorker>(),Registrator.LibraryStoreKey);
                 await worker.StartAsync(ct); try { if(worker.ExecuteTask is { } task) await task; } finally { await worker.StopAsync(CancellationToken.None); }
             } catch(OperationCanceledException) when(ct.IsCancellationRequested) { break; }
-            catch { logging.CreateLogger<NotificationLibraryWorker>().LogWarning("Library notifications unavailable; restore original storage. No state was reset."); }
+            catch { if (warning.Due()) logging.CreateLogger<NotificationLibraryWorker>().LogWarning("Library notifications unavailable; restore original storage. No state was reset."); }
             if (ct.IsCancellationRequested) break;
             failures = Math.Min(failures + 1, 7);
             try { await Task.Delay(TimeSpan.FromSeconds(Math.Min(60, 1 << (failures - 1))) + TimeSpan.FromMilliseconds(Random.Shared.Next(100, 500)), ct); }

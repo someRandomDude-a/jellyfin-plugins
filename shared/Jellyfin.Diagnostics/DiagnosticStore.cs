@@ -23,6 +23,60 @@ public sealed class DiagnosticStore(string directory)
     private static readonly string[] Sources=["account-hub","notifications","discord-bridge","private-syncplay","deletion-queue","automatic-deletion-requests"];
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
     private static string RetentionCutoff() => DateTimeOffset.UtcNow.AddDays(-90).ToString("O");
+    // Independent budgets prevent noisy debug events from evicting failures or
+    // another plugin's records. SQLite reuses freed pages on subsequent inserts.
+    private static int Capacity(string level) => level switch {
+        "debug" => 64, "info" => 128, "warning" => 512, "error" => 768, "critical" => 128,
+        _ => throw new ArgumentException("Unknown diagnostic level")
+    };
+    private static void Trim(SqliteCommand command, string source, string level)
+    {
+        command.Parameters.Clear();
+        command.CommandText = """
+            DELETE FROM diagnostics WHERE rowid IN (
+                SELECT rowid FROM diagnostics WHERE source=$source AND level=$level
+                ORDER BY created DESC,rowid DESC LIMIT -1 OFFSET $capacity
+            )
+            """;
+        command.Parameters.AddWithValue("$source",source);
+        command.Parameters.AddWithValue("$level",level);
+        command.Parameters.AddWithValue("$capacity",Capacity(level));
+        command.ExecuteNonQuery();
+    }
+    public void Maintain()
+    {
+        using var access = Enter();
+        if (!File.Exists(Path.Combine(directory,"diagnostics.db")) && !File.Exists(Path.Combine(directory,"diagnostics.installed"))) return;
+        using var db = Open(access);
+        using var command = db.CreateCommand();
+        command.CommandText = "SELECT source,level,count(*),min(created) FROM diagnostics GROUP BY source,level";
+        var cutoff = RetentionCutoff();
+        var overflow = new List<(string Source,string Level)>();
+        var expired = false;
+        using (var rows = command.ExecuteReader())
+            while (rows.Read()) {
+                if (rows.GetInt64(2) > Capacity(rows.GetString(1))) overflow.Add((rows.GetString(0),rows.GetString(1)));
+                expired |= string.CompareOrdinal(rows.GetString(3),cutoff) < 0;
+            }
+        if (expired || overflow.Count != 0) {
+            using var tx = db.BeginTransaction();
+            command.Transaction = tx;
+            if (expired) {
+                command.CommandText = "DELETE FROM diagnostics WHERE created < $cutoff";
+                command.Parameters.AddWithValue("$cutoff",cutoff);
+                command.ExecuteNonQuery();
+            }
+            foreach (var bucket in overflow) Trim(command,bucket.Source,bucket.Level);
+            tx.Commit();
+            command.Transaction = null;
+        }
+        // Only compact substantially oversized, mostly empty legacy files.
+        command.CommandText = "SELECT freelist_count > page_count/2 AND freelist_count*page_size >= 4194304 FROM pragma_freelist_count,pragma_page_count,pragma_page_size";
+        if (Convert.ToInt32(command.ExecuteScalar()) == 1) {
+            command.CommandText = "VACUUM";
+            command.ExecuteNonQuery();
+        }
+    }
     public static string Code(string? code)=>code is {Length:>0 and <=100}&&code.All(c=>char.IsAsciiLetterOrDigit(c)||c is '_' or '-' or '.')?code:"request_failed";
     public static bool IsContention(Exception error)=>error is DiagnosticStorageException{Retryable:true}||error is SqliteException{SqliteErrorCode:5 or 6};
     // Independent plugin/load-context instances coordinate the complete local
@@ -53,25 +107,26 @@ public sealed class DiagnosticStore(string directory)
     public string Record(DiagnosticRecord value){
         if(!Guid.TryParseExact(value.Id,"D",out _)||!Sources.Contains(value.Source)||!Levels.Contains(value.Level))throw new ArgumentException();
         var safe=value with{Code=Code(value.Code),Operation=Clean(value.Operation,300),ExceptionType=value.ExceptionType is null?null:Clean(value.ExceptionType,200),Frames=value.Frames is null?null:Clean(value.Frames,4096),StatusCode=value.StatusCode is >=100 and <=599?value.StatusCode:null,PluginVersion=value.PluginVersion is {} version&&version.Length<=50&&version.All(c=>char.IsAsciiDigit(c)||c=='.')?version:null};
-        using var access=Enter();using var db=Open(access);db.DefaultTimeout=access.TimeoutSeconds();using var tx=db.BeginTransaction(deferred:false);using var command=db.CreateCommand();command.Transaction=tx;command.CommandText="SELECT minimum_level FROM diagnostics_settings WHERE id=1";var minimum=(string)command.ExecuteScalar()!;
+        using var access=Enter();using var db=Open(access);db.DefaultTimeout=access.TimeoutSeconds();using var command=db.CreateCommand();command.CommandText="SELECT minimum_level FROM diagnostics_settings WHERE id=1";var minimum=(string)command.ExecuteScalar()!;
         if(!Levels.Contains(minimum))throw new DiagnosticStorageException("Invalid diagnostic recording settings; restore the original stopped diagnostics database");
         if(value.IsFailure||Array.IndexOf(Levels,value.Level)>=Array.IndexOf(Levels,minimum))
         {
+            using var tx=db.BeginTransaction(deferred:false);command.Transaction=tx;
             command.CommandText="INSERT OR IGNORE INTO diagnostics VALUES($id,$source,$level,$code,$operation,$created,$json)";
             command.Parameters.AddWithValue("$id",value.Id);command.Parameters.AddWithValue("$source",value.Source);
             command.Parameters.AddWithValue("$level",value.Level);command.Parameters.AddWithValue("$code",safe.Code);
             command.Parameters.AddWithValue("$operation",safe.Operation);command.Parameters.AddWithValue("$created",value.CreatedAt.ToUniversalTime().ToString("O"));
-            command.Parameters.AddWithValue("$json",JsonSerializer.Serialize(safe,Json));command.ExecuteNonQuery();command.Parameters.Clear();
-            command.CommandText="""
-                DELETE FROM diagnostics WHERE created < $cutoff;
-                DELETE FROM diagnostics WHERE id IN (
-                    SELECT id FROM diagnostics ORDER BY created DESC,id DESC LIMIT -1 OFFSET 10000
-                );
-                """;
+            var payload=JsonSerializer.Serialize(safe,Json);
+            // Escaped stack frames can be much larger than their character count.
+            if (Encoding.UTF8.GetByteCount(payload)>8192) payload=JsonSerializer.Serialize(safe with { Frames=null },Json);
+            command.Parameters.AddWithValue("$json",payload);command.ExecuteNonQuery();command.Parameters.Clear();
+            command.CommandText="DELETE FROM diagnostics WHERE created < $cutoff";
             command.Parameters.AddWithValue("$cutoff", RetentionCutoff());
             command.ExecuteNonQuery();
+            Trim(command,value.Source,value.Level);
+            tx.Commit();
         }
-        tx.Commit();return value.Id;
+        return value.Id;
     }
     private static string Clean(string value,int length)=>new(value.Where(c=>!char.IsControl(c)||c=='\n').Take(length).ToArray());
     public DiagnosticRecord[] Search(string id,string source,string level,int skip)

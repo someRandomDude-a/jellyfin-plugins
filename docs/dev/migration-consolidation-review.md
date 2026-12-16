@@ -1,9 +1,10 @@
 # Published upgrade path
 
-## v1.3.0 candidate: settings and notifications
+## v1.3.1 candidate: settings, notifications and diagnostic retention
 
 Compared with the published v1.2.2 source below, the candidate changes web
-assets and test infrastructure. No database, record or configuration version
+assets, validation, diagnostic cleanup and test infrastructure. Diagnostics
+continues to use schema `1`. No database, record or configuration version
 changes. Queue state stays at `4`, rule-owned workflows at `1` and automatic
 rules at `2`. There is no unpublished migration suffix to consolidate.
 

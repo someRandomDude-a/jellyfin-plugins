@@ -29,6 +29,7 @@ public sealed class SeerrReconcileWorker(SeerrLifecycle lifecycle, HubStore hub,
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var warning = new Jellyfin.PluginSupport.WorkerWarning();
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -43,7 +44,7 @@ public sealed class SeerrReconcileWorker(SeerrLifecycle lifecycle, HubStore hub,
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch (Exception) { logger.LogWarning("Seerr reconciliation paused; inspect administrator job health. No upstream content or identities are logged."); }
+            catch (Exception) { if (warning.Due()) logger.LogWarning("Seerr reconciliation paused; inspect administrator job health. No upstream content or identities are logged."); }
             await Task.Delay(TimeSpan.FromSeconds(15), stoppingToken);
         }
     }

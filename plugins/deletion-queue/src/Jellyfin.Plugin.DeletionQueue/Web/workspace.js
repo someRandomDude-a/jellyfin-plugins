@@ -91,7 +91,7 @@
             DisableRuleBeforeChangingTarget: 'Save the rule disabled before enabling it with a different target.',
             TargetUnavailable: 'Choose another movie or series. This item is missing or inaccessible.',
             ArtworkInputsChanged: 'Refresh the artwork inputs or choose another preset.',
-            InvalidArtworkPreset: 'Check the artwork preset name and layouts. You can save up to 25 presets.',
+            InvalidArtworkPreset: 'Check the artwork preset name and layouts.',
             InvalidArtworkInputs: 'Check the names and data types of the artwork variables.',
             InvalidOverlayTemplate: 'Check the artwork text, colours and layout values.',
             InvalidOverlayLayers: 'Keep at most 12 distinct layers per layout.',
