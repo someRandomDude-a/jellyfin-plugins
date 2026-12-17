@@ -8,8 +8,23 @@ const require = createRequire(new URL('../plugins/private-syncplay/package.json'
 const { JSDOM } = require('jsdom');
 const code = await readFile(new URL('../plugins/account-hub/src/AccountHub/Web/invite-public.js', import.meta.url), 'utf8');
 const token = 'a'.repeat(43), prefix = 'account-hub-invite-claim:';
-const turn = () => new Promise(resolve => setImmediate(resolve));
-async function waitFor(predicate) { for (let i = 0; i < 200; i++) { if (predicate()) return; await turn(); } assert.fail('UI did not settle'); }
+// Claim recovery awaits Web Crypto, which can outlast many event-loop turns.
+function waitFor(w, predicate) {
+    if (predicate()) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+        const observer = new w.MutationObserver(() => {
+            if (!predicate()) return;
+            clearTimeout(timeout);
+            observer.disconnect();
+            resolve();
+        });
+        const timeout = setTimeout(() => {
+            observer.disconnect();
+            reject(new Error('Invitation UI did not settle within 5 seconds'));
+        }, 5000);
+        observer.observe(w.document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+    });
+}
 async function page({ entries = {}, lookup = { valid: true }, submit, storageFails = false, nativeSession=false, discord = { required: false }, discordStatus } = {}) {
     const dom = new JSDOM('<base href="https://example.test/suite/AccountHub/"><p id="invite-status"></p><form id="invite-form" hidden><input id="invite-username"><input id="invite-password" type="password"><input id="invite-confirm" type="password"><button>Create account</button></form>', { runScripts: 'outside-only', url: 'https://example.test/suite/AccountHub/invite#token=' + token });
     const w = dom.window, calls = [];
@@ -27,12 +42,12 @@ async function page({ entries = {}, lookup = { valid: true }, submit, storageFai
         return { ok: result?.ok !== false, status: result?.status || 200, json: async () => ({ ok: result?.ok !== false, ...result }) };
     };
     w.eval(code);
-    await waitFor(() => !w.document.querySelector('form').hidden || /invalid|expired|already signed in/i.test(w.document.querySelector('p').textContent) || w.document.querySelector('section button'));
+    await waitFor(w, () => !w.document.querySelector('form').hidden || /invalid|expired|already signed in/i.test(w.document.querySelector('p').textContent) || w.document.querySelector('section button'));
     const send = async () => {
         w.document.getElementById('invite-username').value = 'private-alice';
         for (const id of ['invite-password', 'invite-confirm']) w.document.getElementById(id).value = 'private-password';
         w.document.querySelector('form').dispatchEvent(new w.Event('submit', { cancelable: true }));
-        await waitFor(() => !w.document.querySelector('button').disabled);
+        await waitFor(w, () => !w.document.querySelector('button').disabled);
     };
     return { dom, w, calls, send };
 }
@@ -113,7 +128,7 @@ test('Discord signup proof stays private and requires explicit reviewed identity
         assert(!JSON.stringify(Object.values(p.w.sessionStorage)).includes(code));
         const check = [...p.w.document.querySelectorAll('section button')].find(b => /Check Discord/.test(b.textContent));
         check.click(); check.click();
-        await waitFor(() => p.w.document.querySelector('section input[type=checkbox]'));
+        await waitFor(p.w, () => p.w.document.querySelector('section input[type=checkbox]'));
         assert.equal(p.calls.filter(c => c.url.endsWith('/discord-status')).length, 1);
         assert(p.w.document.querySelector('form').hidden);
         const confirm = p.w.document.querySelector('section input[type=checkbox]'); confirm.checked = true; confirm.dispatchEvent(new p.w.Event('change'));
