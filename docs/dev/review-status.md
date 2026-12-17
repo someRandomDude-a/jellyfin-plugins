@@ -7,6 +7,49 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 
 ## Current suite
 
+### Jellyfin Manager v2 preview (2026-12-17 UTC)
+
+- Compact controls: the local suite passed 2,202 .NET checks with one
+  live Arr fixture skipped. After correcting the unread announcement and
+  Security action label, all 648 registered JavaScript tests passed.
+  An installed Chromium pass exposed two native text-field errors on the
+  new account switches. Using plain checkbox inputs fixed both; 132 affected
+  tests and the Linux x64 installed onboarding, permissions, Diagnostics,
+  approval and navigation workflows passed on the rebuilt package.
+  Temporary Chromium checks covered pointer and keyboard selection, request
+  filtering, SMTP draft clearing and the member party picker, inbox and
+  account dialog with captured skin CSS at phone width. This is not physical
+  device or general theme acceptance.
+
+- Account options: 466 Account Hub and 115 Security unit checks passed.
+  Mock mail covered supersession, expiry, previous-address notice, single use,
+  factor transitions, reset issuance, STARTTLS refusal and uncertain delivery.
+  Linux x64 installed checks covered configuration denial, duplicate-name
+  rejection, sign-in after rename with stable ID and native Security 2.8.1
+  enrollment status and verified-session reset, including revocation.
+  Chromium checked the SMTP controls and draft clearing; the member dialog
+  opened with installed defaults and a mocked enabled profile at 390px with
+  captured skin styles. No live SMTP delivery or provider acceptance.
+
+- Published baseline rechecked: v1.3.1 at `0134eb606936a83cb8ad34063eac41b069f43384`.
+  The Linux x64 fixture verifies all five published ZIP digests before loading
+  them, seeds party settings and inbox data, replaces only binaries while
+  stopped, and checks the result on startup and again after restart. It checks
+  the Discord revision and account and queue access, not all historical claims.
+- Local Jellyfin 12.4 installed checks passed with the five modules together.
+  A separate clean installation with Security 2.8.1 passed native authorization,
+  signing, replay and tamper checks. Packaging checks covered three platforms;
+  installed execution was Linux x64. This is pre-release evidence.
+- Stable publication awaits review, partial-installation handling, older data
+  and interrupted-upgrade coverage, and protected exact-source validation.
+  No live Discord, production, hardware or universal skin acceptance.
+- Chromium opened all five dashboard sections and switched Diagnostics from
+  deletion tasks to notifications. The inbox and party popouts opened and
+  closed at 390 and 1280 CSS pixels with captured GlassFin 01.14.3 and Purple
+  Stained Glass styles, external subresources blocked. No page errors were
+  observed in that sample. The shared admin script now uses one resource URL.
+  No whole-host performance comparison was performed.
+
 ### Published v1.3.1 (2026-12-16 UTC)
 
 - [v1.3.1](https://github.com/someRandomDude-a/jellyfin-plugins/releases/tag/v1.3.1)

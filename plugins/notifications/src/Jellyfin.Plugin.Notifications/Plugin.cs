@@ -15,6 +15,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Jellyfin.Plugin.Notifications;
 
 public sealed class Configuration : BasePluginConfiguration { }
+#if !MANAGER
 public sealed class Plugin(IApplicationPaths paths, IXmlSerializer serializer) : BasePlugin<Configuration>(paths, serializer), IHasWebPages
 {
     public override string Name => "Notifications";
@@ -22,6 +23,7 @@ public sealed class Plugin(IApplicationPaths paths, IXmlSerializer serializer) :
     public override string Description => "Shared private notification inbox, preferences and delivery for Jellyfin plugins.";
     public IEnumerable<PluginPageInfo> GetPages() => [new() { Name="Notifications", EmbeddedResourcePath="Jellyfin.Plugin.Notifications.Web.admin.html" }, new() { Name="NotificationsAdminUI.js", EmbeddedResourcePath="Suite.Web.admin-ui.js" }];
 }
+#endif
 
 public sealed class Storage(IApplicationPaths paths)
 {
@@ -44,7 +46,10 @@ public sealed class Storage(IApplicationPaths paths)
         return provider;
     }
 }
-public sealed class Registrator : IPluginServiceRegistrator
+public sealed class Registrator
+#if !MANAGER
+    : IPluginServiceRegistrator
+#endif
 {
     public const string LibraryStoreKey = "Notifications.LibraryStore.1";
     public void RegisterServices(IServiceCollection services, IServerApplicationHost applicationHost)

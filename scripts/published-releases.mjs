@@ -30,7 +30,10 @@ export function publishedSummary(catalogs, repository) {
             if(catalog.some(entry=>entry.guid?.toLowerCase()===guid))throw Error('Retired plugin identity must not be published');
     }
     const result={};
-    for(const [name,guid]of Object.entries(publishedPlugins)){
+    const manager='280b0e25-bd86-4b8e-bd44-5d78ef04547d';
+    const unified=publishedRuntimes.some(runtime=>catalogs[runtime].some(entry=>entry.guid?.toLowerCase()===manager));
+    if(unified&&publishedRuntimes.some(runtime=>catalogs[runtime].length!==1))throw Error('Expected only Jellyfin Manager in each platform catalog');
+    for(const [name,guid]of Object.entries(unified?{JellyfinManager:manager}:publishedPlugins)){
         const versions=publishedRuntimes.map(runtime=>{
             const catalog=catalogs[runtime];if(!Array.isArray(catalog))throw Error('Missing platform catalog');
             const entries=catalog.filter(entry=>entry.guid?.toLowerCase()===guid);

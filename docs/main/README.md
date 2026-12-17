@@ -1,10 +1,13 @@
 # Setup and integration contracts
 
-Start with [installing or upgrading plugins](../../README.md#installation-and-upgrades).
+Start with the [repository manifests and installation steps](../../README.md#installation-and-upgrades).
+For an existing installation,
+read the [replacement guide](manager-upgrade.md) before installing anything.
+The [feature overview](../../README.md#features) maps each section to its guide.
 
 | Install or configure | Guide |
 |---|---|
-| Choose plugins and dependencies | [Dependency matrix](dependencies.md) |
+| Choose optional services | [Dependency matrix](dependencies.md) |
 | Manage access templates, users and invitations | [Account Hub](account-management.md) |
 | Use native factors and recovery | [Security and recovery](security-recovery-integration.md) |
 | Set up the inbox, library alerts and browser push | [Notifications](notifications.md) |

@@ -208,6 +208,8 @@
         if (tab.getAttribute('aria-selected') === 'true') return;
         for (const item of tabs) { const selected = item === tab; item.setAttribute('aria-selected', String(selected)); item.tabIndex = selected ? 0 : -1; }
         for (const panel of panels) panel.hidden = panel.dataset.workspacePanel !== tab.dataset.workspaceTab;
+        const routes = page.querySelector('[data-rule-overview]');
+        if (routes) routes.hidden = !['rules','manual'].includes(tab.dataset.workspaceTab);
         diagnosticsSelected=tab.dataset.workspaceTab==='diagnostics';syncDiagnostics();
         // Section changes are not page navigation: preserve drafts, requests and
         // secret cleanup lifecycle instead of firing Jellyfin viewhide/hashchange.
@@ -259,8 +261,9 @@
     });
     const linkedSection = () => new URLSearchParams(location.hash.split('?')[1] || '').get('deletionQueueSection');
     const openLinkedSection = () => {
-        if (linkedSection() === 'requests') {
-            const tab = tabs.find(item => item.dataset.workspaceTab === 'requests' && !item.disabled);
+        const section = linkedSection();
+        if (['requests', 'connections', 'rules'].includes(section)) {
+            const tab = tabs.find(item => item.dataset.workspaceTab === section && !item.disabled);
             if (tab && tab.getAttribute('aria-selected') !== 'true') select(tab, false);
             return !!tab;
         }

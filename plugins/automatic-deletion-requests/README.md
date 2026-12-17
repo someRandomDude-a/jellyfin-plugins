@@ -1,8 +1,7 @@
 # Automatic rules
 
-Automatic rules now belong to [Deletion Requests](../deletion-queue/README.md).
-For upgrades from a published standalone installation, follow the
-[1.0 upgrade guide](../../docs/dev/migration-consolidation-review.md).
+Automatic rules are included in [Jellyfin Manager](../../README.md#installation-and-upgrades)
+under [Deletion requests](../deletion-queue/README.md) → **Automatic rules**.
 
 ## Author rules
 

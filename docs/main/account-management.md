@@ -1,10 +1,41 @@
 # Accounts
 
+## My account
+
+Open the Jellyfin user menu → **My account**. When allowed, changing the
+username changes both the display and sign-in name. The native account ID
+and history stay with the account. Invalid and duplicate names have the
+same response.
+
+Administrators: open **Accounts → Settings → My account**. Username changes
+and security email are independent and off by default.
+
+1. Save the public HTTPS Jellyfin URL, including its base path.
+2. Enable security email. Enter the SMTP hostname, sender, username and
+   password. Choose TLS (465) or required STARTTLS (587). Use a publicly
+   resolvable server with a trusted certificate and AUTH PLAIN over TLS.
+3. Choose whether the recipient can confirm an email address while signed
+   out. Save to check authentication and envelope sender acceptance.
+   This does not test inbox delivery. Disabling mail clears the SMTP password.
+
+Members can add an optional email at signup or in **My account**. An
+administrator can send a confirmation from **Accounts → People → Security
+email**. The most recent confirmation expires after 30 minutes. Saving
+account options invalidates pending confirmations. The existing address
+remains active until the new one confirms, then receives a change notice.
+
+The verified address is for account security only. Members can request a
+2FA status and setup link or a five-minute password reset link. Setup and
+password changes stay with Jellyfin and Security. Opening an email never
+authorizes a password change: the same account must have a verified native
+session in that browser. No factor secrets or recovery codes are emailed.
+Status alerts depend on observing a change in native Security. Changes
+outside the signed-in flow may only be detected when My account next opens.
+
 ## Dependencies and setup
 
-Install Account Hub from the [combined platform catalog](../../README.md#installation-and-upgrades)
-and restart Jellyfin. Configure accounts through **Dashboard → Plugins → Account Hub**
-using a native administrator session. Do not install legacy User Manager alongside Hub.
+[Install Jellyfin Manager](../../README.md#installation-and-upgrades) and open
+**Dashboard → Jellyfin Manager → Accounts** with a native administrator session.
 Notifications supplies the shared inbox; Discord Bridge is needed only for Discord
 delivery/commands. Supported native Security is required for its factor/session
 workflows; Seerr lifecycle features require a configured Seerr connection.

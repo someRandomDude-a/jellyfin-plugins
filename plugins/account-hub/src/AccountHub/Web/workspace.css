@@ -1,6 +1,6 @@
 /* Scoped layout and semantic accents; text and themes remain native. */
 .accountHubPage .hubContent { min-width: 0; overflow-wrap: anywhere; }
-.accountHubPage .hubToolbar { display: flex; flex-wrap: wrap; gap: .75em; align-items: end; margin-block: 1em; }
+.accountHubPage .hubToolbar { display: flex; flex-wrap: wrap; gap: .5em; align-items: end; margin-block: .55em; }
 .accountHubPage .hubTableWrap { overflow-x: auto; }
 .accountHubPage .hubTable { width: 100%; border-collapse: collapse; }
 .accountHubPage .hubTable th, .accountHubPage .hubTable td { text-align: start; vertical-align: top; padding: .7em; }
@@ -55,6 +55,12 @@
 .accountHubPage .hubField, .accountHubDialog .hubField { min-width: 0; }
 .accountHubPage .hubActions { display: flex; flex-wrap: wrap; gap: .5em; }
 .accountHubPage .hubToolbar > .hubField { flex: 1 1 15rem; }
+.accountHubPage .hubUrlSettings { display:flex; align-items:end; flex-wrap:wrap; gap:.6rem; }
+.accountHubPage .hubUrlSettings h2 { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden; }
+.accountHubPage .hubUrlSettings .hubField { flex:1 1 22rem; margin:0; }
+.accountHubPage .hubUrlSettings button.raised { margin:0; min-height:2.5rem; }
+.accountHubPage .suiteCard > .hubCompactFields { gap:0 1rem; }
+.accountHubPage .hubField select.suiteChoiceInput { width:1px; }
 .accountHubPage .hubToolbar > *, .accountHubPage .hubActions > * { min-width: 0; max-width: 100%; }
 .accountHubPage .hubActions button, .accountHubPage .hubToolbar button, .accountHubDialog button, .accountHubPublic button { white-space: normal; overflow-wrap: anywhere; }
 /* Native theme sheets can load after this asset. Outrank their generic dialog
@@ -74,10 +80,11 @@ dialog.dialog.accountHubDialog.hubConfirmationDialog { width: min(30em, calc(100
 .accountHubPage .hubField input:not([type=checkbox]), .accountHubPage .hubField select, .accountHubDialog .hubField input:not([type=checkbox]) { width: 100%; box-sizing: border-box; }
 .accountHubDialog { max-width: min(56em, 92vw); max-height: 85vh; overflow: auto; padding: 1.5em; }
 .accountHubPage .hubSummary, .accountHubPublic .hubSummary { white-space: pre-wrap; overflow-wrap: anywhere; }
-.accountHubPublic { box-sizing: border-box; width: calc(100% - 2rem); max-width: 30rem; margin: clamp(1rem, 8vh, 5rem) auto; padding: clamp(1rem, 4vw, 2rem); overflow-wrap: anywhere; }
-.accountHubPublic h1 { font-size: 1.7em; margin-block: 0 .75em; }
-.accountHubPublic .hubPublicStatus { line-height: 1.5; margin-block: 0 1.5rem; }
-.accountHubPublic .hubPublicContent { display: flex; flex-direction: column; align-items: stretch; gap: 1rem; }
+.accountHubPublic { box-sizing: border-box; width: calc(100% - 1.5rem); max-width: 30rem; margin: clamp(.75rem, 5vh, 3rem) auto; padding: clamp(.85rem, 3vw, 1.5rem); overflow-wrap: anywhere; border:1px solid color-mix(in srgb,currentColor 15%,transparent); border-radius:1rem; }
+.accountHubPublic h1 { font-size: 1.5em; margin-block: 0 .5em; }
+.accountHubPublic .hubPublicStatus { line-height: 1.45; margin-block: 0 .85rem; }
+.accountHubPublic .hubPublicStatus:empty { margin:0; }
+.accountHubPublic .hubPublicContent { display: flex; flex-direction: column; align-items: stretch; gap: .65rem; }
 .accountHubPublic .hubPublicSignIn { align-self: start; }
 .accountHubPublic form { margin: 0; }
 .accountHubPublic .hubPublicAccounts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .65rem 1rem; margin: 0; padding-block: .5rem; }

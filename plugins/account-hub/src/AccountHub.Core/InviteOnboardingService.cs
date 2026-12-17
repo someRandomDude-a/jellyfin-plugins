@@ -399,9 +399,14 @@ public sealed class InviteOnboardingService(HubStore store, CommandGate commands
             if (admission is not null) await admission.RequireAsync(row.InviteId, row.ClaimHash, row.UserId, ct);
             await native.EnableAsync(row.UserId, ct);
             await CompleteAsync(row.Id, CancellationToken.None);
-            return PublicResult("completed");
+            return new CompletedSignup(row.UserId);
         }
         finally { finalization.Release(); }
+    }
+    public sealed record CompletedSignup([property: System.Text.Json.Serialization.JsonIgnore] Guid AccountId)
+    {
+        public string status => "completed";
+        public string message => "Account created. Continue to Jellyfin sign-in.";
     }
     private Task<bool> StageAsync(Guid id, string state, CancellationToken ct) => store.WriteAsync(async (db, token) =>
     {

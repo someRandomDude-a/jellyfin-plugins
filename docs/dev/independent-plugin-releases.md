@@ -1,4 +1,4 @@
-# Independent and suite releases
+# Jellyfin Manager releases
 
 ## Prerequisites and setup
 
@@ -10,14 +10,15 @@ a workflow declaration alone does not create human approval requirements.
 Dependency freshness and final acceptance remain mandatory. See
 [validation status](review-status.md) before attempting release.
 
-## Release all five current plugins
+## Release Jellyfin Manager
 
 Run **Actions → Release plugins → Run workflow** on the default branch, select
 `plugin=all` and enter `vX.Y.Z`. The workflow resolves a source commit already
 merged into the default branch. It runs Windows/Linux root tests and
-installed/browser/matrix/native Security/external acceptance, then builds 15 packages across `linux-x64`,
-`linux-arm64` and `win-x64`. Validation covers all five current identities, inventories,
-encoded immutable URLs and exact checksums before protected publication.
+installed/browser/matrix/native Security/external acceptance, then builds one
+Manager package for each of `linux-x64`, `linux-arm64` and `win-x64`.
+Validation covers Manager identity, inventories, immutable URLs and checksums.
+Linux x64 also checks a clean installation and published upgrade with restart.
 
 Dependency maintenance uses this same engine with an exact tested merge SHA and
 itemized release notes. A failed test/freshness check cannot fall back to older
@@ -29,17 +30,8 @@ packages without creating a tag or release or updating the public catalogs.
 Publication still requires a normal run with current dependencies and protected
 environment approval.
 
-## Release one plugin
-
-Use the same **Release plugins** workflow on the default branch and choose the plugin and
-`vX.Y.Z`. There are no separate per-plugin workflow files.
-
-The shared engine uses the exact selected source commit (optional `ref` and
-`expected_commit` inputs). Tests and the three runtime builds use that commit SHA.
-Publication creates `<plugin>/vX.Y.Z` from the same SHA.
-An existing tag is reused only when it matches that selected commit exactly; it is never
-moved to a newly resolved commit. Direct plugin-prefixed tag pushes also use this
-engine. Ordinary source pushes/PRs do not publish releases.
+Use the tested merge SHA for both `ref` and `expected_commit`. Manager requires
+`plugin=all` and an unprefixed release tag. Pull requests do not publish releases.
 
 ## Gate ownership
 
@@ -60,11 +52,6 @@ engine. Ordinary source pushes/PRs do not publish releases.
 - Tests/packages share one current-run target/toolchain/source/image snapshot;
   publication rechecks freshness and rejects intervening upstream changes. Required
   environment approvals remain in place.
-
-Initial Notifications extraction requires coordinated consumer upgrades; stable ABI
-signatures do not certify arbitrary mixed DLLs. Preserve existing-request consent,
-Undo and history when providers fail. Invitations remain integrated in Account Hub;
-each plugin retains its own connection settings.
 
 ## Release checklist
 
@@ -95,22 +82,18 @@ than discarding older entries. Cross-packaging is not native Windows/physical AR
 acceptance, and automated fixtures do not authorize human/live destructive tests.
 
 **Update plugin manifests** downloads and validates an already published release,
-then merges the three combined `catalog/manifest-<runtime>.json` feeds. Suite
-mode requires five matching identities across platforms; selected mode requires one.
-Retired plugins, such as the standalone Automatic Deletion Requests, remain in the
-catalog branch history but are removed from newly published feeds and
-`releases.json`, so they are no longer installable or advertised.
-Existing versions and other plugins are preserved. The three feeds and derived
+then updates the three `catalog/manifest-<runtime>.json` feeds. Each must
+contain only Jellyfin Manager with matching versions and ABI. Preserve
+published Manager versions. The three feeds and derived
 `releases.json` README metadata update in one
 non-forced commit; races re-read/re-merge the latest parent up to four attempts.
 Conflicting immutable metadata is rejected. README badges use the newest published
-entry for each plugin rather than applying one suite version to every plugin.
+Manager entry in `releases.json`.
 An existing catalog can gain the summary through an authorized catalog-only repair;
 no source-branch README commit is needed. Badge caches may delay display briefly.
 
 If publication succeeded but the catalog update failed, run **Update plugin manifests**
-with the plugin (or `all`) and existing published tag. Independent repair accepts
-`vX.Y.Z` or `<plugin>/vX.Y.Z`; suite repair uses `vX.Y.Z`. Rerunning a release action
+with `all` and the existing published tag `vX.Y.Z`. Rerunning a release action
 for an already published version also performs catalog-only repair. It does not
 rebuild, retest or replace published bytes; it is not new software certification.
 Never delete/recreate a release or move a tag to fix a catalog.
@@ -122,11 +105,8 @@ never changes the public catalog or installed servers.
 
 ## Local verification
 
-Root `scripts/test.ps1` and `scripts/package.ps1` remain full-suite wrappers; pass
-`-Plugin` for selected scope. Three-platform selected-package validation without
-publication: `pwsh -File scripts/test-plugin-package.ps1 -Plugin private-syncplay`.
-It checks package scope, encoded URLs, checksums and inventories, not every installed
-platform or live feature. Do not repeat historical passes as current acceptance.
+Use `scripts/test.ps1` for the full suite and `scripts/package.ps1 -Plugin manager`
+for the unified package. See [testing](testing.md) for the installed fixtures.
 
 ## References
 

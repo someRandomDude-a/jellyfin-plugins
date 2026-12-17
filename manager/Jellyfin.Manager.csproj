@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Version>2.0.0</Version>
+    <Modules>../plugins</Modules>
+    <Queue>$(Modules)/deletion-queue/src/Jellyfin.Plugin.DeletionQueue</Queue>
+    <Parties>$(Modules)/private-syncplay/src/Jellyfin.Plugin.PrivateSyncPlay</Parties>
+    <Rules>$(Modules)/automatic-deletion-requests/src/Jellyfin.Plugin.AutomaticDeletionRequests/Web</Rules>
+  </PropertyGroup>
+  <Target Name="RequireManagerModules" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(ManagerBuild)' != 'true'" Text="Build through scripts/package.ps1 -Plugin manager for a single runtime owner." />
+  </Target>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Jellyfin.Controller" Version="$(JellyfinVersion)" ExcludeAssets="runtime" />
+    <PackageReference Include="Jellyfin.Model" Version="$(JellyfinVersion)" ExcludeAssets="runtime" />
+    <ProjectReference Include="$(Modules)/account-hub/src/AccountHub/AccountHub.csproj" />
+    <ProjectReference Include="$(Queue)/Jellyfin.Plugin.DeletionQueue.csproj" />
+    <ProjectReference Include="$(Parties)/Jellyfin.Plugin.PrivateSyncPlay.csproj" />
+    <ProjectReference Include="$(Modules)/discord-bridge/src/Jellyfin.Plugin.DiscordBridge/Jellyfin.Plugin.DiscordBridge.csproj" />
+    <ProjectReference Include="$(Modules)/notifications/src/Jellyfin.Plugin.Notifications/Jellyfin.Plugin.Notifications.csproj" />
+    <Compile Include="../shared/Jellyfin.NativeUi/ManagerIdentity.cs" />
+    <EmbeddedResource Include="../shared/Web/admin-ui.js" LogicalName="Suite.Web.admin-ui.js" />
+    <EmbeddedResource Include="$(Queue)/Web/*.js" LogicalName="Jellyfin.Plugin.DeletionQueue.Web.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="$(Rules)/admin.js" LogicalName="Jellyfin.Plugin.DeletionQueue.Web.rules-engine.js" />
+    <EmbeddedResource Include="$(Rules)/circuit.js;$(Rules)/routing.js" LogicalName="Jellyfin.Plugin.DeletionQueue.Web.rules-%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup>
+    <DashboardPage Include="Jellyfin.Manager.Web.home.html;Jellyfin.Manager.Web.diagnostics.html;AccountHub.Configuration.configPage.html;Jellyfin.Plugin.Notifications.Web.admin.html;Jellyfin.Plugin.DeletionQueue.Web.admin.html;Jellyfin.Plugin.DiscordBridge.Web.settings.html;Jellyfin.Plugin.PrivateSyncPlay.Web.settings.html;Jellyfin.Plugin.PrivateSyncPlay.Web.player-settings.html" />
+    <EmbeddedResource Include="@(DashboardPage->'$(BaseIntermediateOutputPath)dashboard/$(RuntimeIdentifier)/%(Identity)')" LogicalName="%(Filename)%(Extension)" />
+  </ItemGroup>
+  <Target Name="ManagerDashboard" BeforeTargets="AssignTargetPaths">
+    <Exec Command="node dashboard.mjs &quot;$(BaseIntermediateOutputPath)dashboard/$(RuntimeIdentifier)&quot;" />
+  </Target>
+</Project>

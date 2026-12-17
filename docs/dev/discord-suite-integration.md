@@ -2,10 +2,10 @@
 
 ## Dependencies and setup
 
-Install Discord Bridge from the [platform catalog](../../README.md#installation-and-upgrades)
+[Install Jellyfin Manager](../../README.md#installation-and-upgrades)
 and restart Jellyfin. Create a Discord application/bot and invite it with `bot` and
 `applications.commands` scopes and only the required channel permissions. Configure
-it in **Dashboard → Plugins → Discord Bridge**. Never disclose the bot token.
+it in **Dashboard → Jellyfin Manager → Discord**. Never disclose the bot token.
 
 Generic transport works without Hub. Account commands require Account Hub's verified
 identity provider; party commands additionally require Private SyncPlay. Notifications

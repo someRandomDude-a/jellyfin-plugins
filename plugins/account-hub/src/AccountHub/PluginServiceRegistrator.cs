@@ -17,7 +17,10 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace AccountHub;
 
-public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
+public sealed class PluginServiceRegistrator
+#if !MANAGER
+    : IPluginServiceRegistrator
+#endif
 {
     public void RegisterServices(IServiceCollection services, IServerApplicationHost applicationHost)
     {
@@ -50,6 +53,8 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<LinkContinuationStore>();
         services.AddSingleton<IntegrationSecretService>();
         services.AddSingleton<HubHost>();
+        services.AddSingleton<ISecuritySmtp, SecuritySmtp>();
+        services.AddSingleton<SecurityMail>();
         services.AddSingleton<HubWorkerHealth>();
         services.AddSingleton<HubIntegrationStatus>();
         services.AddSingleton<NativeUserWrites>();
@@ -88,10 +93,12 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         services.AddAccountHubSecurity();
         services.AddSingleton<DiscordBridgeClient>();
         services.AddKeyedSingleton<Func<CancellationToken,Task<string?>>>(DiscordBridgeClient.PublicUrlKey,(sp,_)=>async ct=>(await sp.GetRequiredService<PluginSettingsService>().GetAsync(ct)).PublicBaseUrl);
+#if !MANAGER
         services.TryAddSingleton<IDiscordTransport, DiscordTransport>();
         // Never replace Jellyfin's global Data Protection provider with plugin-owned keys.
         services.TryAddSingleton<NotificationStore>(sp => new(sp.GetRequiredService<NotificationOptions>(), sp.GetRequiredService<HubStore>().Protection, TimeProvider.System));
         services.AddAccountHubNotifications(sp => new NotificationOptions { DatabasePath = sp.GetRequiredService<HubPaths>().Database }, startWorker: false, registerProducer: false);
+#endif
         services.AddKeyedSingleton<Func<string, CancellationToken, Task<string>>>(AccountHub.Api.NotificationIntegration.HubAuditKey, (sp, _) => async (json, ct) =>
         {
             if (System.Text.Encoding.UTF8.GetByteCount(json) > AccountHub.Api.Contract.EventLimit) throw new ArgumentException("Audit too large");

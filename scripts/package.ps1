@@ -4,7 +4,7 @@ param(
     [ValidateSet('linux-x64','linux-arm64','win-x64')][string]$Runtime = 'linux-x64',
     [string]$OutputDirectory = '',
     [string]$PreviousManifest = '',
-    [ValidateSet('all','account-hub','discord-bridge','private-syncplay','deletion-queue','notifications')][string]$Plugin = 'all',
+    [ValidateSet('all','manager','account-hub','discord-bridge','private-syncplay','deletion-queue','notifications')][string]$Plugin = 'all',
     [string]$ReleaseTag = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -30,7 +30,19 @@ $plugins = @(
     @{ name='Deletion Requests'; id='3de88ba1-6d5c-49f5-854b-65a72f473f21'; project='plugins/deletion-queue/src/Jellyfin.Plugin.DeletionQueue/Jellyfin.Plugin.DeletionQueue.csproj'; asset='DeletionQueue'; files=@('Jellyfin.Plugin.DeletionQueue.dll','Jellyfin.Plugin.DeletionQueue.deps.json','DeletionQueue.Core.dll','DeletionQueue.Infrastructure.dll','AccountHub.Api.dll','Microsoft.Data.Sqlite.dll','SQLitePCLRaw.core.dll','SQLitePCLRaw.provider.e_sqlite3.dll','SQLitePCLRaw.batteries_v2.dll',$(if ($Runtime -eq 'win-x64') {'e_sqlite3.dll'} else {'libe_sqlite3.so'})); description='Unified automatic rules, removal requests and protected workflow history.' }
 )
 $assets = @{ 'account-hub'='AccountHub'; 'discord-bridge'='DiscordBridge'; 'private-syncplay'='PrivateSyncPlay'; 'deletion-queue'='DeletionQueue'; 'notifications'='Notifications' }
-if ($Plugin -ne 'all') { $plugins = @($plugins | Where-Object asset -eq $assets[$Plugin]) }
+$buildArgs = @()
+if ($Plugin -eq 'manager') {
+    if ([version]$version -lt [version]'2.0.0.0' -or $ReleaseTag -cne $Tag) { throw 'Manager requires a suite tag starting at v2.0.0' }
+    # EF and its connection types must share Jellyfin's SQLite load context.
+    $moduleFiles = @($plugins | ForEach-Object { $_.files } | Where-Object {
+        $_ -notlike '*.deps.json' -and $_ -notlike 'SQLitePCLRaw.*' -and $_ -notin 'Microsoft.Data.Sqlite.dll','libe_sqlite3.so','e_sqlite3.dll'
+    } | Sort-Object -Unique)
+    $plugins = @(@{ name='Jellyfin Manager'; id='280b0e25-bd86-4b8e-bd44-5d78ef04547d'; project='manager/Jellyfin.Manager.csproj'; asset='JellyfinManager'
+        files=@('Jellyfin.Manager.dll','Jellyfin.Manager.deps.json') + $moduleFiles
+        description='Manage accounts, notifications, watch parties, deletion requests and Discord.' })
+    # Module projects have distinct Version propagation for shared API references.
+    $buildArgs = @('-p:ManagerBuild=true','-m:1')
+} elseif ($Plugin -ne 'all') { $plugins = @($plugins | Where-Object asset -eq $assets[$Plugin]) }
 $history = if ($PreviousManifest) { @(Get-Content -LiteralPath $PreviousManifest -Raw | ConvertFrom-Json @jsonOptions) } else { @() }
 $manifest = @()
 foreach ($item in $plugins) {
@@ -40,10 +52,16 @@ foreach ($item in $plugins) {
     $work = Join-Path $output ([Guid]::NewGuid().ToString('N'))
     $publish = Join-Path $work 'publish'; $stage = Join-Path $work 'stage'
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
-    & dotnet publish (Join-Path $root $item.project) -c Release -r $Runtime --self-contained false -o $publish "-p:Version=$version" "-p:PluginVersion=$version" "-p:AssemblyVersion=$version" "-p:FileVersion=$version"
+    & dotnet publish (Join-Path $root $item.project) -c Release -r $Runtime --self-contained false -o $publish "-p:Version=$version" "-p:PluginVersion=$version" "-p:AssemblyVersion=$version" "-p:FileVersion=$version" @buildArgs
     if ($LASTEXITCODE -ne 0) { throw "Publish failed: $($item.name)" }
     foreach ($file in $item.files) { Copy-Item -LiteralPath (Join-Path $publish $file) -Destination $stage }
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $stage
+    if ($Plugin -eq 'manager') {
+        Copy-Item (Join-Path $root 'plugins/private-syncplay/node_modules/hls.js/LICENSE') (Join-Path $stage 'hls.js.LICENSE')
+        foreach ($module in 'account-hub','discord-bridge') {
+            Copy-Item (Join-Path $root "plugins/$module/THIRD-PARTY-NOTICES.md") (Join-Path $stage "$module-THIRD-PARTY-NOTICES.md")
+        }
+    }
     if ($item.asset -eq 'PrivateSyncPlay') { Copy-Item -LiteralPath (Join-Path $root 'plugins/private-syncplay/node_modules/hls.js/LICENSE') -Destination (Join-Path $stage 'hls.js.LICENSE') }
     if ($item.asset -eq 'AccountHub') { Copy-Item -LiteralPath (Join-Path $root 'plugins/account-hub/THIRD-PARTY-NOTICES.md') -Destination $stage }
     if ($item.asset -eq 'DiscordBridge') { Copy-Item -LiteralPath (Join-Path $root 'plugins/discord-bridge/THIRD-PARTY-NOTICES.md') -Destination $stage }

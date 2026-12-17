@@ -101,6 +101,25 @@ try {
     $calls.Clear(); $rejected = $false
     try { & "$PSScriptRoot/publish-combined-catalog.ps1" -Repository test/repository -Directory $root } catch { $rejected = $true }
     if (!$rejected -or $calls.Count) { throw 'Selected mode accepted a suite or wrote before validation' }
+    $manager = Entry '280b0e25-bd86-4b8e-bd44-5d78ef04547d' '2.0.0.0'
+    foreach ($runtime in @('linux-x64','linux-arm64','win-x64')) {
+        ConvertTo-Json -InputObject @($manager) -Depth 10 | Set-Content (Join-Path $root "manifest-$runtime.json")
+    }
+    & "$PSScriptRoot/publish-combined-catalog.ps1" -Repository test/repository -Directory $root -AllPlugins -Manager
+    $blobs = @($calls | Where-Object { $_.arguments -contains 'repos/test/repository/git/blobs' })
+    if ($blobs.Count -ne 4) { throw 'Manager publication requires three catalogs and the summary' }
+    foreach ($blob in $blobs[0..2]) {
+        $entries = @([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($blob.body.content)) | ConvertFrom-Json)
+        if ($entries.Count -ne 1 -or $entries[0].guid -ne $manager.guid) { throw 'Manager cutover left a standalone binary installable' }
+    }
+    foreach ($runtime in @('linux-x64','linux-arm64','win-x64')) {
+        Copy-Item (Join-Path $root "manifest-$runtime.json") (Join-Path $root "published-$runtime.json") -Force
+        ConvertTo-Json -InputObject $suite -Depth 10 | Set-Content (Join-Path $root "manifest-$runtime.json")
+    }
+    $calls.Clear(); $rejected = $false
+    try { & "$PSScriptRoot/publish-combined-catalog.ps1" -Repository test/repository -Directory $root -AllPlugins } catch { $rejected = $_.Exception.Message -like 'Standalone modules*' }
+    if (!$rejected -or @($calls | Where-Object { $_.arguments -contains 'PATCH' }).Count) { throw 'Standalone publication revived old identities after Manager cutover' }
+    $calls.Clear()
     foreach ($runtime in @('linux-x64','linux-arm64','win-x64')) {
         ConvertTo-Json -InputObject @($retired) -Depth 10 | Set-Content (Join-Path $root "manifest-$runtime.json")
     }

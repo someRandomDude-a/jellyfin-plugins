@@ -1,23 +1,23 @@
-# Discord Bridge
+# Jellyfin Manager · Discord
 
 Use one Discord bot for library announcements, notification delivery and optional
 account and watch-party commands.
 
 ## Dependencies and installation
 
-Use the [combined platform catalog](../../README.md#installation-and-upgrades).
-Basic transport needs no other suite plugin. Account commands need Hub; party
-commands additionally need Private SyncPlay. Notifications owns shared delivery
+Use the [Manager repository manifest](../../README.md#installation-and-upgrades).
+Account commands use verified account links. Party commands additionally
+require access to Watch parties. Notifications owns shared delivery
 routes. A Discord application/bot and the selected guild/channel permissions are
 required for Discord features; secrets must never be pasted into reports.
 
 ## Setup and features
 
-1. Install Discord Bridge and restart Jellyfin.
+1. Install Jellyfin Manager and restart Jellyfin.
 2. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications).
    Invite it to your Discord server with `bot` and `applications.commands`. Allow
    it to view and send messages only in the channels you want it to use.
-3. In **Dashboard → Plugins → Discord Bridge**, enter the server ID, approved
+3. In **Dashboard → Jellyfin Manager → Discord**, enter the server ID, approved
    channel IDs and bot token. To copy IDs in Discord, turn on **Developer Mode**
    under **Advanced**, then right-click the server or channel.
 4. Turn on **Enable bot**, save, and use **Test connection**. The test checks the

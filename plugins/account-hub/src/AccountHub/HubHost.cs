@@ -50,7 +50,7 @@ public sealed class HubHost(IServiceProvider services, HubStore store, ExternalC
     public Task<IReadOnlyList<Guid>> AdministratorsAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<Guid>>(services.GetRequiredService<IUserManager>().GetUsers().Where(u => u.HasPermission(PermissionKind.IsAdministrator) && !u.HasPermission(PermissionKind.IsDisabled)).Select(u => u.Id).Take(1001).ToArray());
     public async Task<CallerSession> RequireAdministratorAsync(HttpContext context, CancellationToken ct)
         => await RequireCallerAsync(context, true, ct);
-    private async Task<CallerSession> RequireCallerAsync(HttpContext context, bool administrator, CancellationToken ct)
+    internal async Task<CallerSession> RequireCallerAsync(HttpContext context, bool administrator, CancellationToken ct)
     {
         MediaBrowser.Controller.Net.AuthorizationInfo info;
         try { info = await Jellyfin.PluginSupport.NativeAuthorization.RequireAsync(context, services, administrator, elevated: administrator); }

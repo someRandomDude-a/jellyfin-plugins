@@ -19,6 +19,20 @@ pwsh -File scripts/test.ps1 -Plugin notifications
 pwsh -File scripts/test.ps1 -Plugin notifications -List
 ```
 
+For the unified v2 build, use a fresh output directory. The module test
+projects still exercise their isolated service boundaries. Run Manager itself
+through the installed fixture:
+
+```powershell
+./scripts/package.ps1 -Plugin manager -Tag v2.0.0 -OutputDirectory artifacts/manager-review
+node scripts/integration.mjs --manager --packages=artifacts/manager-review --permissions-check --wiring-check --browser-workflows --diagnostics-ui --public-onboarding-ui
+```
+
+For the full replacement test, also pass `--manager-upgrade=<directory>` with
+the five original v1.3.1 Linux x64 ZIPs. The fixture checks pinned digests,
+creates a new isolated installation, replaces binaries while stopped and
+checks persisted behavior on two starts. Never supply a server data directory.
+
 `scripts/test-plan.mjs` registers suite and owner/dependency tests through
 `scripts/run-tests.ps1`. Listing is offline and does not start fixtures. Suite runs
 compile the solution once; selected-plugin runs cover that owner and its actual

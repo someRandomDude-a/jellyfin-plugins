@@ -55,7 +55,29 @@
         const wrapper = node('div'); wrapper.className = 'inputContainer'; const caption = node('label', label); caption.className = 'inputLabel'; caption.htmlFor = id;
         const value = node('input'); value.id = id; value.labelElement = caption; value.type = 'password'; value.autocomplete = 'new-password'; value.required = true; value.maxLength = 1024; wrapper.append(caption, value); return { wrapper, value };
     }
-    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) { status.textContent = 'This link is invalid. Request a new link in Discord.'; return; }
+    if (root.dataset.page === 'email') {
+        status.textContent = 'Only confirm if you requested this address for your Jellyfin account.';
+        const confirm = node('button', 'Confirm email');
+        content.append(confirm);
+        let signInRequired = false;
+        confirm.onclick = async () => {
+            confirm.disabled = true;
+            try {
+                const result = await request('public/v1/profile/confirm', {token}, signInRequired || !!savedToken());
+                status.textContent = result.notified ? 'Email confirmed.' : 'Email confirmed. Delivery to your previous address is unconfirmed.';
+                content.replaceChildren();
+            } catch (error) {
+                if (error.code === 'unauthorized') {
+                    signInRequired = true;
+                    status.textContent = 'Sign in to this account, then confirm again.';
+                    content.replaceChildren(confirm); login();
+                    confirm.disabled = false;
+                } else status.textContent = 'Confirmation unavailable. Check My account before requesting a new link.';
+            }
+        };
+        return;
+    }
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) { status.textContent = 'This link is invalid. Request a new link.'; return; }
     if (root.dataset.page === 'link') {
         status.textContent = 'Review the accounts before connecting Discord to Jellyfin.';
         const preview = node('button', 'Review link'); content.append(preview);let reviewing=false,linked=false,reviewedSession;
@@ -86,7 +108,7 @@
         (async () => {
             try {
                 const lookup = await request('public/v1/resets/lookup', { token });
-                if (!lookup.valid) throw Error('This link expired. Request /reset again in Discord.');
+                if (!lookup.valid) throw Error('This link expired. Request a new reset link.');
                 if (lookup.verificationAvailable === false) throw Error('Session verification is unavailable. Contact your administrator.');
                 let disabled = false;
                 try { const hint = await fetch(new URL('TwoFactorAuth/public-config', server), { credentials: 'omit', cache: 'no-store' }); if (hint.ok) disabled = (await hint.json()).passwordLoginDisabled === true; } catch { }

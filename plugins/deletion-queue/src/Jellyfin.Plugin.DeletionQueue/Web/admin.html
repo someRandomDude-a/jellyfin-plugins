@@ -14,13 +14,13 @@
       </div>
       <p id="dqRemovalPauseStatus" class="dq-page-status" role="status"></p>
     </section>
-    <section class="ar-wiring-overview" data-rule-overview aria-labelledby="dqRoutingTitle">
-      <h2 id="dqRoutingTitle">Routing overview</h2>
-      <p class="dq-page-status" data-routing-status role="status"></p>
-    </section>
     <nav class="suiteSectionTabs" aria-label="Deletion Requests sections" data-workspace-nav>
       <button type="button" data-workspace-tab="requests">Requests</button><button type="button" data-workspace-tab="rules">Automatic rules</button><button type="button" data-workspace-tab="manual">Manual rules</button><button type="button" data-workspace-tab="connections">Connections</button><button type="button" data-workspace-tab="presentation">Artwork</button><button type="button" data-workspace-tab="diagnostics">Diagnostics</button>
     </nav>
+    <section class="ar-wiring-overview" data-rule-overview aria-labelledby="dqRoutingTitle" hidden>
+      <h2 id="dqRoutingTitle">Routing overview</h2>
+      <p class="dq-page-status" data-routing-status role="status"></p>
+    </section>
     <section data-workspace-panel="manual" hidden>
       <h2>Manual rules</h2>
       <details class="dq-settings-card"><summary>Account permissions</summary>
@@ -39,8 +39,13 @@
       <div data-manual-workspace><div data-workflow-settings></div></div>
     </section>
     <section data-workspace-panel="requests" hidden aria-labelledby="dqRequestsTitle">
-      <div class="dq-section-heading"><h2 id="dqRequestsTitle">Requests</h2><button is="emby-button" type="button" id="dqRefreshRequests" class="button-flat" aria-label="Refresh requests">Refresh</button></div>
-      <label class="dq-request-filter">Show <select id="dqRequestFilter"><option value="active">Active requests</option><option value="closed">Closed requests</option><option value="all">All requests</option></select></label>
+      <div class="dq-section-heading">
+        <h2 id="dqRequestsTitle">Requests</h2>
+        <div class="dq-request-filter">
+          <select id="dqRequestFilter" aria-label="Show requests"><option value="active">Active</option><option value="closed">Closed</option><option value="all">All</option></select>
+          <button is="emby-button" type="button" id="dqRefreshRequests" class="button-flat" aria-label="Refresh requests">Refresh</button>
+        </div>
+      </div>
       <p id="dqRequestsStatus" class="dq-page-status" role="status"></p>
       <div id="dqBacklog"></div>
       <div id="dqRequestsPaging" class="dq-actions" hidden>

@@ -36,7 +36,26 @@
         iconBox.append(icon);
         const label = document.createElement('span'); label.textContent = 'My invitations';
         item.append(iconBox, label);
-        settings.after(item);
+        const profile = item.cloneNode(true);
+        delete profile.dataset.accountHubInvitations;
+        profile.dataset.accountHubProfile = 'true';
+        profile.querySelector('.material-icons').textContent = 'manage_accounts';
+        profile.lastElementChild.textContent = 'My account';
+        settings.after(profile, item);
+        profile.addEventListener('click', event => {
+            event.preventDefault();
+            if (opening) return;
+            opening = true;
+            const anchor = document.querySelector(toggle);
+            afterMenuCloses(menu, async () => {
+                try {
+                    const { openInvitations } = await import(new URL('invite-assets/invite-personal.mjs', base).href);
+                    openInvitations(base, anchor, true);
+                } catch { anchor?.focus(); }
+                finally { opening = false; }
+            });
+            profile.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', code:'Escape', bubbles:true }));
+        });
         item.addEventListener('click', event => {
             event.preventDefault();
             if (opening) return;

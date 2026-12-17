@@ -4,7 +4,7 @@
 #deletionQueueAdmin [data-workspace-panel][hidden],#deletionQueueAdmin [hidden]{display:none!important;}
 #deletionQueueAdmin .dq-settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:1rem;min-width:0;border:0;padding:0;}
 #deletionQueueAdmin .dq-settings-grid>legend{margin-block:.75rem;font-size:1.1em;}
-#deletionQueueAdmin .dq-settings-card{border:1px solid var(--dq-line);border-radius:.7rem;padding:1.2rem;min-width:0;background:var(--dq-surface);margin-block:1rem;}
+#deletionQueueAdmin .dq-settings-card{border:1px solid var(--dq-line);border-radius:.7rem;padding:.85rem;min-width:0;background:var(--dq-surface);margin-block:.65rem;}
 #deletionQueueAdmin .dq-settings-grid>.dq-settings-card{margin:0;}
 #deletionQueueAdmin [data-active-requests]{font-weight:600;text-decoration:underline;text-underline-offset:.2em;}
 #deletionQueueAdmin .dq-overview-actions{margin-block:.6rem;}
@@ -14,7 +14,7 @@
 #deletionQueueAdmin .dq-section-heading,#deletionQueueAdmin .dq-setup-notice{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;justify-content:space-between;}
 #deletionQueueAdmin .dq-setup-notice{justify-content:flex-start;margin-block:.65rem;}
 #deletionQueueAdmin .dq-page-status:empty,#deletionQueueAdmin .dq-review-action-status:empty{display:none;}
-#deletionQueueAdmin .dq-request-filter{display:inline-flex;gap:.6rem;align-items:center;margin-block:0 .75rem;}
+#deletionQueueAdmin .dq-request-filter{display:inline-flex;flex-wrap:wrap;gap:.4rem;align-items:center;margin-block:.35rem;}
 #deletionQueueAdmin .dq-actions,#deletionQueueAdmin .dq-savebar{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;}
 #deletionQueueAdmin .dq-savebar{padding-block:1rem;margin-block-start:1rem;border-top:1px solid var(--dq-line);}
 /* Jellyfin's dashboard scrolls the document rather than the body overflow box. */

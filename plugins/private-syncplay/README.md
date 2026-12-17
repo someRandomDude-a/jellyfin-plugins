@@ -1,20 +1,21 @@
-# Private SyncPlay
+# Jellyfin Manager · Watch parties
 
 ## Set up and start a party
 
-Install Private SyncPlay from the [combined platform catalog](../../README.md#installation-and-upgrades),
-and restart Jellyfin. Open **Watch parties** from the Web toolbar or player.
+[Install Jellyfin Manager](../../README.md#installation-and-upgrades) and restart
+Jellyfin.
+Open **Watch parties** from the Web toolbar or player.
 Choose a public party to show it in the list, or a private party to share by code
 or link. Start playback using Jellyfin's usual controls.
 
 To invite someone without an account, enable guest invitations in
-**Dashboard → Plugins → Private SyncPlay**, then create a guest-enabled link.
+**Dashboard → Jellyfin Manager → Watch parties**, then create a guest-enabled link.
 Open both Jellyfin and the link over HTTPS. Review **Existing links** to revoke
 one, **Members** to manage participants, or **Permissions** to
 change party-wide access or end the party.
 Ending the party or restarting Jellyfin invalidates its links.
 
-Parties do not require other suite plugins. Do not install alongside another
+Do not install alongside another
 plugin that replaces Jellyfin's SyncPlay manager.
 
 ## Features
@@ -31,22 +32,24 @@ plugin that replaces Jellyfin's SyncPlay manager.
 
 ## Installation and updates
 
-Use the root architecture-specific combined catalog and current setup above.
+Use the [repository manifest for your server](../../README.md#repository-manifests).
 Published compatible releases retain numeric version history and immutable ZIP
 checksums. A missing catalog/version is not yet published. Never install the SDK
 archive as a plugin or mix dependency DLLs from different package sets.
 
 ### Version history and updates
 
-- **Dashboard → Plugins → Catalog → Private SyncPlay** lists compatible published versions, newest first, with changelogs/timestamps. Incompatible ABIs are filtered out; test fixture versions are not published.
-- The installed version appears in Jellyfin's **Plugins / My Plugins** list. The plugin settings page also displays the **running plugin version and server version**, so a downloaded update cannot be mistaken for code already running.
+- **Dashboard → Plugins → Catalog → Jellyfin Manager** lists compatible published Manager versions. The installed version appears in **Plugins → My Plugins**.
 - With the repository enabled and Jellyfin's plugin automatic updates allowed, its **Update Plugins** scheduled task downloads newer compatible versions. You can also select a specific version and install it from the catalog. **Restart Jellyfin** to activate the new DLLs, then refresh Jellyfin Web. Updates are not hot-loaded into an existing browser page.
 - Server/per-user plugin configuration persists across upgrades. Parties, invitations and guest cookies are deliberately invalidated on restart; hosts must create new parties/links. No temporary guest is turned into an account during an upgrade.
 - Back up Jellyfin's data/configuration before upgrading. For manual updates, stop Jellyfin and replace the DLLs together in the existing manual-install directory; do not mix plugin and API DLLs from different packages or create duplicate unversioned copies. Prefer catalog installation for native version selection and update tracking.
 
 ## Using Watch parties
 
-Configure **Dashboard → Plugins → Private SyncPlay**. Use the **Watch parties** toolbar button in Jellyfin Web to create a party, select its mode and concurrent-viewer cap, join by code, and manage invitations. The usual SyncPlay controls continue to handle signed-in playback.
+Under **Dashboard → Jellyfin Manager → Watch parties**, set **Default creation mode**
+to **Public** or **Private**. Members can choose an allowed mode when creating
+a party, set a viewer limit, join by code and manage invitations from the
+**Watch parties** toolbar button. Native SyncPlay controls handle signed-in playback.
 
 **Create party** suggests `username's party` using your Jellyfin username.
 You can edit it and, when both modes are allowed, select **Private** or
@@ -121,7 +124,11 @@ Native skin selectors are supported, but arbitrary CSS that hides controls or co
 
 ### Live guest player designer
 
-Open **Dashboard → Plugins → Private SyncPlay → Guest player designer**. Its canvas runs the **same guest HTML, renderer, and local controls** as the real guest page, with an animated video generated locally—not a screenshot, signed-in player, or private-library preview. Installed native styles and server branding CSS are used in both places. The preview has an opaque sandbox origin and cannot call guest/account APIs or read the administrator's storage. Caption selection, mute/volume, and fullscreen can be explored directly.
+Open **Dashboard → Jellyfin Manager → Watch parties → Customize guest player**.
+Switch between **Fit**, **Wide** and **Narrow** to preview the actual guest
+controls with a locally generated sample video. The isolated preview uses
+Jellyfin's styles and server branding. It cannot call guest or account APIs
+or read administrator storage. Try captions, mute, volume and fullscreen.
 
 - Check the explicitly allowed features; unchecking a feature removes its controls. Unknown or future features are not automatically granted.
 - Click a canvas control or list entry to select/remove it. Drag toolbar controls on the canvas/list to reorder, or use **Move up/down** for keyboard editing. Title and read-only position retain their normal native player slots rather than arbitrary pixel positioning that would break responsive themes.

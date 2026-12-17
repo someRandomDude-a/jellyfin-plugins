@@ -1401,8 +1401,9 @@
         button.setAttribute('aria-label', 'Notifications'); button.setAttribute('aria-expanded', 'false');
         button.setAttribute('aria-live', 'polite');
         button.setAttribute('aria-controls', 'account-hub-inbox');
-        const announcement = element('span'); announcement.setAttribute('role', 'status'); announcement.setAttribute('aria-live', 'polite');
-        button.append(announcement);
+        const badge = element('span'); badge.className = 'notificationBadge';
+        badge.setAttribute('aria-hidden', 'true');
+        button.append(icon('notifications'), badge);
         panel = element('div'); panel.id = 'account-hub-inbox'; panel.hidden = true;
         panel.className = 'dialog paperList accountHubInbox';
         panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', 'Notifications'); panel.tabIndex = -1;
@@ -1424,8 +1425,12 @@
         count += localRows.filter(row => !row.read).length;
         const readAll = panel?.querySelector('.notificationReadAll');
         if (readAll) readAll.disabled = readAllPending || count === 0;
-        const badge = element('span', count > 99 ? '99+' : String(count)); badge.className = 'notificationBadge'; badge.hidden = !count;
-        badge.setAttribute('aria-hidden', 'true'); button.replaceChildren(icon('notifications'), badge); button.setAttribute('aria-label', 'Notifications, ' + count + ' unread');
+        const badge = button.querySelector('.notificationBadge');
+        if (!badge || badge.dataset.count === String(count)) return;
+        badge.dataset.count = String(count);
+        badge.textContent = count > 99 ? '99+' : String(count);
+        badge.hidden = !count;
+        button.setAttribute('aria-label', 'Notifications, ' + count + ' unread');
     }
     async function poll() {
         clearTimeout(timer);

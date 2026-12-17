@@ -190,7 +190,7 @@ export async function mountSeerrSettings(root, { request, make, field, table, bu
         const data = await request('seerr/connection'); if (!valid() || version !== epoch) return;
         if (secret) secret.input.value = '';
         const url = field('Internal Seerr connection URL', data.baseUrl || ''), publicUrl = field('Public Seerr URL (optional)', data.publicUrl || '');
-        const http = field('Allow HTTP for Seerr', data.allowHttp === true), local = field('Allow private network for Seerr', data.allowPrivateNetwork === true);
+        const http = field('Allow HTTP for Seerr', data.allowHttp === true, {toggle:true}), local = field('Allow private network for Seerr', data.allowPrivateNetwork === true, {toggle:true});
         url.input.type = publicUrl.input.type = 'url';
         secret = field('Replace Seerr API key', '', { secret: true }); const key = secret;
         const action = (label, work) => button(label, async () => {
@@ -220,7 +220,9 @@ export async function mountSeerrSettings(root, { request, make, field, table, bu
             } finally { busy = false; if (valid()) importLinks.disabled = false; }
         });
         importLinks.disabled = !data.effectiveConfigured;
-        controls.replaceChildren(make('p', data.effectiveConfigured ? 'Using ' + data.effectiveSource + '.' : 'Save the internal address first, then store its API key.'), url.root, publicUrl.root, http.root, local.root,
+        const addresses = make('div'); addresses.className = 'hubSideBySide';
+        addresses.append(url.root, publicUrl.root, http.root, local.root);
+        controls.replaceChildren(make('p', data.effectiveConfigured ? 'Using ' + data.effectiveSource + '.' : 'Save the internal address first, then store its API key.'), addresses,
             action('Save Seerr addresses', () => write('commands/settings.seerr', { payload: { baseUrl: url.value() || null, publicUrl: publicUrl.value(), allowHttp: http.input.checked, allowPrivateNetwork: local.input.checked } })),
             data.keyConfigured ? make('p', 'API key saved. Clear it before changing the internal address.') : make('p', 'No API key saved here.'), key.root,
             action('Store Seerr API key', async () => {

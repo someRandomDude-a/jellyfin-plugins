@@ -1,15 +1,14 @@
-# Account Hub
+# Jellyfin Manager · Accounts
 
 ## Dependencies and installation
 
-Install Account Hub through the [combined platform catalog](../../README.md#installation-and-upgrades),
-restart Jellyfin and open **Dashboard → Plugins → Account Hub** with a native
-administrator session. Use a package matching the server ABI and architecture.
-**Do not install legacy User Manager alongside Hub.** Back up existing plugin data
-and original keys before upgrading.
+[Install Jellyfin Manager](../../README.md#installation-and-upgrades) and open
+**Dashboard → Jellyfin Manager → Accounts** with a native administrator session.
 
 - Core account administration does not require a Discord bot.
-- Standalone **Notifications** owns the shared inbox, preferences and delivery worker.
+- **Notifications** owns the shared inbox, preferences and delivery worker.
+- [My account](../../docs/main/account-management.md) covers username changes,
+  SMTP setup, address verification, 2FA notices and password reset links.
 - **Discord Bridge** supplies optional Discord delivery and account commands.
 - Compatible native **Jellyfin Security** supplies supported factor/session verdicts.
 - **Seerr** lifecycle features require a configured external Seerr connection.

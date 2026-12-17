@@ -33,6 +33,7 @@ public sealed class Configuration : BasePluginConfiguration
     public DateTimeOffset? LibraryEnabledSince { get; set; }
 }
 
+#if !MANAGER
 public sealed class Plugin(IApplicationPaths paths, IXmlSerializer serializer) : BasePlugin<Configuration>(paths, serializer), IHasWebPages
 {
     public const string PluginId = "4b047046-a550-4415-b204-4206f1f18201";
@@ -41,3 +42,4 @@ public sealed class Plugin(IApplicationPaths paths, IXmlSerializer serializer) :
     public override string Description => "One Discord bot and transport for Account Hub and domain self-service commands.";
     public IEnumerable<PluginPageInfo> GetPages() => [new() { Name = "DiscordBridge", EmbeddedResourcePath = "Jellyfin.Plugin.DiscordBridge.Web.settings.html", EnableInMainMenu = true, MenuSection = "Plugins", MenuIcon = "chat" }, new() { Name = "DiscordBridgeAdminUI.js", EmbeddedResourcePath = "Suite.Web.admin-ui.js" }];
 }
+#endif

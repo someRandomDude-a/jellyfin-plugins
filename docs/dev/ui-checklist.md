@@ -13,6 +13,35 @@ Backend changes also need this handoff when they alter frontend behaviour.
 
 ## Suite settings and notices
 
+- **Manager:** In light and dark themes, follow Account settings and the
+  guest player shortcut. Try Tab and arrow keys, a touch screen and reduced
+  motion. Short choices should show their selected value without opening a
+  menu. Check narrow screens with larger text and a long account name.
+- **Watch parties:** Change Public / Private, save, then reopen. Check
+  disallowed combinations, bulk overrides and guest limits. In the guest
+  designer, switch Fit / Wide / Narrow without changing the saved layout.
+  As a member, try creating a private party with GlassFin and Purple Stained
+  Glass. Confirm the selected visibility before inviting another tester.
+- **Deletion requests:** Switch Active / Closed / All and refresh. Check the
+  routing overview in both rule editors and the permission choices under
+  Manual rules. Verify the approval summary still shows the exact scope.
+- **Delivery:** Check Discord's bot status beside Test connection. In
+  Notifications, switch between Discord and signed webhook drafts and verify
+  unavailable destinations stay disabled. Check inbox controls at phone width.
+
+- **Accounts → Settings:** Check light and dark themes. Expand security
+  email, change TLS mode, enter a dummy password and switch sections. The
+  password should clear. Try an incomplete configuration and check the
+  message beside Save. Use only a disposable mail service for delivery.
+- **User menu → My account:** Check the username, 2FA status and optional
+  email at mobile width and with member skins. Change the sign-in name on a
+  disposable account; check the same rejection for invalid and taken names.
+  Check Escape, outside click and keyboard focus after closing.
+- **Address confirmation:** With SMTP configured, try the signup field,
+  People editor and personal form. Verify the previous inbox receives a
+  notice only after confirmation. Test the signed-out switch and an expired
+  link. Password changes must still require the verified native session.
+
 - **Account changes:** With a disposable administrator, edit a watch party
   override or guest player layout. Switch accounts and return to the page.
   Check that a previous draft cannot be saved under the new login. In
@@ -890,7 +919,7 @@ return focus to the notice. Check thin scrollbars in your actual themes.
 Check that Categories, Group and Enable share one row. Toggle category delivery
 on/off while scrolled down: routine saving must not shift the panel, headings or
 scroll position. Plugin-master-off still intentionally collapses its categories.
-In both personal settings and **Dashboard → Plugins → Notifications → Notification types**,
+In both personal settings and **Dashboard → Jellyfin Manager → Notifications → Notification types**,
 check that the dropdown shows **Silent**, **Low priority**, **Push** and
 **Important Push**. Check that a
 personal app-wide choice is inherited by its categories, and that an administrator's

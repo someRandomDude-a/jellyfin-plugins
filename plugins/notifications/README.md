@@ -2,12 +2,11 @@
 
 ## Dependencies and installation
 
-Install Notifications from the [combined platform catalog](../../README.md#installation-and-upgrades),
-restart Jellyfin and open **Dashboard → Plugins → Notifications** for server settings.
+[Install Jellyfin Manager](../../README.md#installation-and-upgrades) and open
+**Dashboard → Jellyfin Manager → Notifications** for server settings.
 Signed-in users configure their own categories through the bell's **Settings**.
-No Account Hub installation is required for the standalone inbox. Discord delivery
-requires Bridge; verified personal-DM links also require Hub. Use a package matching
-the server ABI; latest-only test/release gates do not certify arbitrary package skew.
+Discord delivery needs a configured bot in **Discord**. Personal DMs also
+require a verified account link in **Accounts**.
 
 ## First steps
 
@@ -26,27 +25,19 @@ See [library setup](../../docs/main/notifications.md#future-library-additions) a
 
 ## Upgrade and migration
 
-Back up plugin data and stop Jellyfin before updating. Update the suite consumers together for this initial extraction: the shared API/backend assemblies now have stable identities independent of individual plugin release versions. Future plugin versions retain those shared identities. Install Notifications and restart; never copy mixed old/new dependency DLLs into an installed plugin directory.
+Follow the [Manager upgrade guide](../../docs/main/manager-upgrade.md).
+Keep the existing inbox, preferences and keys. Do not mix old and new DLLs.
 
-The one-time migration moves the owned `nh_*` tables and reviewed optional `notification_*` registry/layout/default/grouping tables out of `AccountHub/account-hub.db` into `Notifications/notifications.db`. Inbox IDs/read/dismiss state, preferences, event deduplication, producer credentials, delivery/receipt evidence, saved layouts/defaults/grouping and server routes are preserved. Protected routes/settings are decrypted with the original keys and re-encrypted with Notifications' own key ring. No Hub keys are copied. Hub's unrelated tables and keys remain intact. Unknown or incomplete settings table shapes are rejected, not guessed or reset.
-
-The migration uses a locked staging database, a source snapshot, integrity/schema/column checks, durable checkpoints and atomic destination cutover. After validation it checks that the source did not change, retires only the old notification tables transactionally and seals the completed destination. A tiny source tombstone prevents an old host from silently recreating an empty notification store. Completed startup uses only Notifications' database and keys; it does not read the legacy database. Temporary migration files and the old storage-binding file are removed.
-
-Supported staging, cutover and source-retirement checkpoints resume to the same stable completed state. Missing keys/databases, unknown schemas or changed source data fail closed; they are never repaired by resetting history. An older checkpoint that omitted saved settings cannot prove their snapshot and needs separate recovery review. Already-completed older extractions do not automatically detect or merge stranded source settings. Preserve both stopped storage/key/checkpoint sets; do not edit markers or restore old claims to authorize repeating a delivery. See [storage recovery](../../docs/main/plugin-storage-recovery.md#notifications-extraction-and-held-deliveries). No Jellyfin native schema/index is changed.
-
-The schema **1 → 2** upgrade preserves IDs, snapshots, attempt evidence and terminal
-timestamps. Jobs with evidence of an uncertain attempt are held; untouched pending
-jobs remain eligible. Migration does not resend held jobs.
-
-Library intake migration separately reads retained Hub/Bridge library tables
-without deleting them. It preserves event IDs, terminal/uncertain send states and
-legacy personal library preferences; oversized intake fails closed rather than
-dropping history or reopening ambiguous sends. Update consumers together so old
-Hub/Bridge observers are retired before the new Notifications observer starts.
+Unknown schemas, missing keys and changed source data require
+[storage recovery](../../docs/main/plugin-storage-recovery.md#notifications-extraction-and-held-deliveries).
+Preserve checkpoints and delivery history. Never resend an uncertain delivery
+based on an older backup.
 
 ## Verification
 
-`pwsh -File scripts/test.ps1 -Plugin notifications` runs the notification backend, frontend and migration/common suites. `pwsh -File scripts/test-plugin-package.ps1 -Plugin notifications` checks all three platform packages. Select Notifications in the shared **Release plugins** workflow; it uses the same combined architecture feeds as the other plugins.
+`pwsh -File scripts/test.ps1 -Plugin notifications` runs the notification backend,
+frontend and migration tests. See [Manager testing](../../docs/dev/testing.md)
+for installed checks.
 
 ## Optional Web Push and live updates
 

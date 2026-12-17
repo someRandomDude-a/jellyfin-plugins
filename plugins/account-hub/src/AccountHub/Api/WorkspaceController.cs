@@ -25,7 +25,9 @@ public sealed class WorkspaceController(HubStore store, HubHost host, JellyfinUs
         var state = await store.ReadAsync((db, token) => db.State.AsNoTracking().SingleAsync(token), ct);
         var config = await settings.GetAsync(ct);
         var bridge = await discord.CallAsync("health", new { }, ct);
-        return new { revision = state.Revision, auditRetentionDays = state.AuditRetentionDays, notificationRetentionDays = state.NotificationRetentionDays,
+        var mail = await store.MailAsync(null, ct);
+        return new { securityEmail = mail.Enabled && mail.BaseUrl == config.PublicBaseUrl?.TrimEnd('/'),
+            revision = state.Revision, auditRetentionDays = state.AuditRetentionDays, notificationRetentionDays = state.NotificationRetentionDays,
             stepUpLevelMirror = state.StepUpLevelMirror, securityAlertMode = state.SecurityAlertMode, passwordLoginPolicy = state.PasswordLoginPolicy,
             publicBaseUrl = config.PublicBaseUrl, seerrConfigured = config.SeerrConfigured, discord = bridge, securityCompatible = host.SecurityCompatible,
              invitationOwnerId = await owners.ReadAsync(ct),

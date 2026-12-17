@@ -9,7 +9,8 @@ public static class PluginDependency
     {
         try
         {
-            var installed = manager.Plugins.Where(plugin => plugin.Id == pluginId).ToArray();
+            var owner = ManagerIdentity.Owner(pluginId);
+            var installed = manager.Plugins.Where(plugin => plugin.Id == owner).ToArray();
             var available = installed.Any(plugin => plugin.IsEnabledAndSupported && plugin.Instance is not null);
             var state = available ? "available" : installed.Length == 0 ? "missing" : "disabled_or_incompatible";
             return new(id, name, available, state, available ? name + " is loaded." : name + " is " + state.Replace('_', ' ') + ". Only dependent features are disabled.",

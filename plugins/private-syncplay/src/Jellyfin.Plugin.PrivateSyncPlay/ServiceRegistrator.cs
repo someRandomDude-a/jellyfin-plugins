@@ -16,7 +16,10 @@ using AccountHub.Api;
 
 namespace Jellyfin.Plugin.PrivateSyncPlay;
 
-public sealed class ServiceRegistrator : IPluginServiceRegistrator
+public sealed class ServiceRegistrator
+#if !MANAGER
+    : IPluginServiceRegistrator
+#endif
 {
     public void RegisterServices(IServiceCollection services, IServerApplicationHost applicationHost)
     {

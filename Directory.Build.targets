@@ -5,12 +5,16 @@
   <Import Project="$(MSBuildThisFileDirectory)Jellyfin.Target.props" Condition="'$(JellyfinVersion)' == ''" />
   <!-- One SDK target and SQLitePCL family in combined test hosts. -->
   <ItemGroup Condition="'$(MSBuildProjectName)' == 'AccountHub' Or '$(MSBuildProjectName)' == 'Jellyfin.Plugin.Notifications' Or '$(MSBuildProjectName)' == 'Jellyfin.Plugin.DiscordBridge' Or '$(MSBuildProjectName)' == 'Jellyfin.Plugin.PrivateSyncPlay' Or '$(MSBuildProjectName)' == 'Jellyfin.Plugin.DeletionQueue'">
-    <EmbeddedResource Include="$(MSBuildThisFileDirectory)shared/Web/admin-ui.js" LogicalName="Suite.Web.admin-ui.js" />
+    <Compile Include="$(MSBuildThisFileDirectory)shared/Jellyfin.NativeUi/ManagerIdentity.cs" Link="ManagerIdentity.cs" />
+    <EmbeddedResource Condition="'$(ManagerBuild)' != 'true'" Include="$(MSBuildThisFileDirectory)shared/Web/admin-ui.js" LogicalName="Suite.Web.admin-ui.js" />
     <Compile Remove="$(MSBuildThisFileDirectory)shared/Jellyfin.NativeUi/NativeAuthorization.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)shared/Jellyfin.NativeUi/NativeAuthorization.cs" Link="NativeAuthorization.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)shared/Jellyfin.NativeUi/SuiteDiagnostics.cs" Link="SuiteDiagnostics.cs" />
     <ProjectReference Include="$(MSBuildThisFileDirectory)shared/Jellyfin.Diagnostics/Jellyfin.Diagnostics.csproj" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(ManagerBuild)' == 'true'">
+    <DefineConstants>$(DefineConstants);MANAGER</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <AssemblyMetadata Include="ReviewedNativeDatabaseAbi" Value="$(ReviewedNativeDatabaseAbi)" Condition="'$(ReviewedNativeDatabaseAbi)' != ''" />
     <AssemblyMetadata Include="ReviewedSecurityVersion" Value="$(ReviewedSecurityVersion)" Condition="'$(ReviewedSecurityVersion)' != ''" />

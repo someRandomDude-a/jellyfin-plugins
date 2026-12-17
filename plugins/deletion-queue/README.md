@@ -4,11 +4,10 @@ Review media removal requests and author automatic rules in one Jellyfin plugin.
 
 ## Setup
 
-Install Deletion Requests and Notifications from the
-[combined platform catalog](../../README.md#installation-and-upgrades). Restart
-Jellyfin and open **Dashboard → Plugins → Deletion Requests**. Notifications
+[Install Jellyfin Manager](../../README.md#installation-and-upgrades) and open
+**Dashboard → Jellyfin Manager → Deletion requests**. Notifications is included and
 must be ready for new requests; existing consent, Undo and history remain
-available when it is unavailable. See the [upgrade guide](../../docs/dev/migration-consolidation-review.md)
+available when it is unavailable. See the [upgrade guide](../../docs/main/manager-upgrade.md)
 for published upgrades.
 
 1. Open **Connections** and save only the providers you use. Test each saved

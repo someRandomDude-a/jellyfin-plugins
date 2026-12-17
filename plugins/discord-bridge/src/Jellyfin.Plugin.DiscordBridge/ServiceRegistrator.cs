@@ -8,7 +8,10 @@ using AccountHub.Security;
 
 namespace Jellyfin.Plugin.DiscordBridge;
 
-public sealed class ServiceRegistrator : IPluginServiceRegistrator
+public sealed class ServiceRegistrator
+#if !MANAGER
+    : IPluginServiceRegistrator
+#endif
 {
     public const string LibraryStoreKey = "DiscordBridge.LibraryStore.1";
     public void RegisterServices(IServiceCollection services, IServerApplicationHost host)

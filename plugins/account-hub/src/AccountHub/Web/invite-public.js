@@ -5,6 +5,7 @@
     const status = document.getElementById('invite-status');
     const form = document.getElementById('invite-form');
     const username = document.getElementById('invite-username');
+    const email = document.getElementById('invite-email');
     const password = document.getElementById('invite-password');
     const confirm = document.getElementById('invite-confirm');
     // Persist only a bounded correlation ID under a one-way token fingerprint in this tab.
@@ -89,7 +90,8 @@
         erase();
         try {
             if(await signedIn()){alreadySignedIn();return;}
-            const result = await post(recovery ? 'resume' : 'redeem', { claimId, username: username.value, password: chosen, passwordLoginDisabled: disabled });
+            const result = await post(recovery ? 'resume' : 'redeem', { claimId, username: username.value, password: chosen, passwordLoginDisabled: disabled,
+                ...(email && !email.disabled && email.value ? {email:email.value.trim()} : {}) });
             status.textContent = result.status==='completed'?'Account created. Continue to Jellyfin sign-in.':'Account setup needs attention.';
             if (result.status === 'completed') {
                 if (claimKey) try { sessionStorage.removeItem(claimKey); } catch { /* no credentials are stored */ }
@@ -97,7 +99,10 @@
                 const link = document.createElement('a');
                 link.href = loginUrl.href;
                 link.textContent = 'Sign in'; status.append(' ', link);
-                location.replace(loginUrl.href);
+                if (result.sent !== undefined) {
+                    status.textContent = result.sent ? 'Account created. Check your inbox to confirm your email.' : 'Account created. Check your email in My account after signing in.';
+                    status.append(' ', link);
+                } else location.replace(loginUrl.href);
             } else { recovery = true; form.querySelector('button').textContent = 'Explicitly resume my incomplete account'; }
         } catch (error) {
             // Admission refused before any operation ran. Keep the current intent;
@@ -126,6 +131,7 @@
             const result = await post('lookup', { claimId });
             if (!result.valid) throw new Error('Invitation is invalid, expired, revoked or fully reserved.');
             recovery = result.resumable === true;
+            if (email && result.emailEnabled) email.disabled = email.parentElement.hidden = false;
             if (recovery) form.querySelector('button').textContent = 'Explicitly resume my incomplete account';
             status.textContent = disabled ? 'Local password login is disabled on this connection. Contact your administrator.' : 'Choose your own username and password. No automatic sign-in is performed.';
             await verifyDiscord(true);

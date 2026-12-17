@@ -1,6 +1,6 @@
 // Installs locally generated packages into a NEW disposable Jellyfin; never mounts user data.
 import { spawnSync } from 'node:child_process';
-import { mkdir, readFile, writeFile, rm, stat } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rm, stat, rename } from 'node:fs/promises';
 import { resolve, join, dirname } from 'node:path';
 import { randomUUID, randomBytes, createHash, createHmac } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
@@ -72,6 +72,14 @@ const target = jellyfinTarget(targets.jellyfin);
 const pluginNames = { hub: 'Account Hub', discord: 'Discord Bridge', deletion: 'Deletion Requests', syncplay: 'Private SyncPlay', notifications: 'Notifications' };
 const selected = option('plugins') === 'none' ? [] : [...new Set((option('plugins') || 'hub,discord,deletion,syncplay,notifications').split(','))];
 assert(selected.every(key => key in pluginNames), 'Unknown plugin selection');
+const manager = process.argv.includes('--manager');
+const upgrade = option('manager-upgrade');
+if (upgrade) assert(manager && platform === 'linux/amd64' && !option('security') && !liveDiscord,
+    'Manager upgrade uses local, isolated Linux x64 fixtures only');
+if (manager) {
+    assert.equal(selected.length, Object.keys(pluginNames).length, 'Manager installs every module');
+    for (const key of selected) pluginNames[key] = 'Jellyfin Manager';
+}
 const has = key => selected.includes(key === 'automatic' ? 'deletion' : key);
 const name = 'jellyfin-suite-test-' + randomUUID().slice(0, 8), keep = process.argv.includes('--keep');
 const run = (exe, args) => { const result = spawnSync(exe, args, { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }); if (result.status !== 0) throw Error(`${exe} ${args[0]} failed: ${result.error?.code || result.stderr || result.stdout || 'no process result'}`); return result.stdout.trim(); };
@@ -357,10 +365,40 @@ async function testConsolidatedWorkflowContracts(member) {
         await request('Users/' + user.id, { expected: 404 });
     }
 }
+async function testAccountProfile() {
+    const endpoint = 'AccountHub/api/v1/profile';
+    const user = (await nativeFixtureUser({Name:'profile-rename-check'})).data;
+    const signIn = async name => (await request('Users/AuthenticateByName',{method:'POST', auth:{device:'profile-check'}, body:{Username:name,Pw:''}})).data;
+    const auth = {token:(await signIn(user.name)).accessToken};
+    const settings = (await request(endpoint+'/settings')).data.data;
+    assert.equal(settings.enabled,false);
+    assert.equal(settings.rename,false);
+    assert(!('password' in settings));
+    const save = async (revision,rename,expected=200) => request(endpoint+'/settings',{method:'POST',expected,
+        body:{revision,rename,enabled:false,confirmation:'CONFIRM ACCOUNT HUB CHANGE'}});
+    const change = (username,expected) => request(endpoint+'/username',{method:'POST',auth,expected,body:{username,previous:user.name}});
+    try {
+        await change('profile-updated',403);
+        await request(endpoint+'/email',{method:'POST',auth,body:{email:'member@example.invalid'},expected:503});
+        const saved = (await save(settings.revision,true)).data.data;
+        try {
+            await save(settings.revision,false,409);
+            const duplicate = await change('SUITE-ADMIN',400);
+            const malformed = await change('bad/name',400);
+            const rejection = ({data:{error:{code,nature,message}}}) => ({code,nature,message});
+            assert.equal(duplicate.data.error.code,'invalid_username');
+            assert.deepEqual(rejection(duplicate),rejection(malformed));
+            await change('profile-updated',200);
+            assert.equal((await signIn('profile-updated')).user.id,user.id);
+        } finally { await save(saved.revision,false); }
+    } finally { await request('Users/'+user.id,{method:'DELETE',expected:204}); }
+    console.log('PASS installed profile: disabled mail and rename, settings revisions, generic rejection, native sign-in and stable identity.');
+}
 async function testPermissionSurfaces() {
     const endpoints = [
         ['hub', 'AccountHub/api/v1/workspace'], ['discord', 'DiscordBridge/admin/v1/settings'],
         ['hub', 'AccountHub/api/v1/seerr/connection'],
+        ['hub', 'AccountHub/api/v1/profile/settings'],
         ['deletion', 'DeletionQueue/admin/status'], ['syncplay', 'PrivateSyncPlay/admin/account-hub/v1/settings'],
         ['deletion', 'DeletionQueue/admin/arr/radarr'], ['deletion', 'DeletionQueue/admin/arr/sonarr'],
         ['deletion', 'DeletionQueue/admin/account-hub/v1/settings'],
@@ -872,17 +910,36 @@ try {
     await writeFile(join(root, 'targets.json'), await readFile(process.env.SUITE_TEST_TARGETS));
     await mkdir(join(root, 'config', 'config'), { recursive: true }); await mkdir(join(root, 'cache')); if (libraryFixture) await mkdir(join(root, 'media'));
     const manifest = JSON.parse(await readFile(join(packages, 'manifest.json'), 'utf8'));
+    if (manager) assert.deepEqual(manifest.map(item=>item.guid), ['280b0e25-bd86-4b8e-bd44-5d78ef04547d']);
     assert(Array.isArray(manifest) && manifest.length >= 1 && manifest.length <= Object.keys(pluginNames).length, 'Expected selected-plugin or aggregate package catalog');
     assert.equal(new Set(manifest.map(plugin=>plugin.name)).size,manifest.length,'Duplicate plugin package');
     assert(manifest.every(plugin=>Object.values(pluginNames).includes(plugin.name)),'Unknown plugin package');
     for(const key of selected)assert(manifest.some(plugin=>plugin.name===pluginNames[key]),'Selected plugin package missing: '+key);
     const packageRuntime = platform === 'linux/arm64' ? 'linux-arm64' : 'linux-x64';
     assert(manifest.every(plugin => new URL(plugin.versions[0].sourceUrl).pathname.endsWith('-' + packageRuntime + '.zip')), 'Packages must match the actual server architecture');
+    const pluginRoot = join(root, 'config', 'plugins');
+    const previous = [];
+    if (upgrade) {
+        const packages131 = {
+            AccountHub:'1b3a004ff47ead463d47cf2ac742d877e6fc28502921ac4a81353287f4e550f5',
+            DeletionQueue:'40c54bd29a250b83ebefb842c19b8375df709bb280cac3ce4df06e75d12907f8',
+            DiscordBridge:'3091d60ada41ceb377b48917ad150e94c9b7ceb48a33537a2d680c6181316773',
+            Notifications:'f264d5ff935a902ef9f97fa7d5f6e8fffba44a8416a2c7938db6c541dc8f878d',
+            PrivateSyncPlay:'1a145b46a3921bd545929d6fbbc48856228b2ff7a1fbe0e0db79c0c6ba7cdc6d'
+        };
+        for (const [asset, digest] of Object.entries(packages131)) {
+            const zip = resolve(upgrade, asset+'-1.3.1.0-linux-x64.zip');
+            assert((await stat(zip)).size < 256*1024*1024);
+            assert.equal(createHash('sha256').update(await readFile(zip)).digest('hex'),digest);
+            previous.push(asset);
+            run(process.env.PWSH || 'pwsh', ['-NoProfile','-CommandWithArgs','[IO.Compression.ZipFile]::ExtractToDirectory($args[0],$args[1])',zip,join(pluginRoot,asset)]);
+        }
+    }
     for (const plugin of manifest.filter(item => selected.some(key => pluginNames[key] === item.name))) {
         assert.equal(plugin.versions[0].targetAbi, target.abi, 'Package must be built against this run\'s latest Jellyfin SDK');
         const zip = join(packages, new URL(plugin.versions[0].sourceUrl).pathname.split('/').at(-1));
         await verifyFixturePackage(zip,plugin.versions[0].checksum);
-        const destination = join(root, 'config', 'plugins', plugin.name + '_' + plugin.versions[0].version);
+        const destination = upgrade ? join(root,'candidate') : join(pluginRoot, plugin.name + '_' + plugin.versions[0].version);
         run(process.env.PWSH || 'pwsh', ['-NoProfile', '-CommandWithArgs', '[IO.Compression.ZipFile]::ExtractToDirectory($args[0],$args[1])', zip, destination]);
     }
     if (option('security')) {
@@ -914,7 +971,43 @@ try {
     await request('Startup/RemoteAccess', { method: 'POST', auth: null, body: { EnableRemoteAccess: true, EnableAutomaticPortMapping: false }, expected: 204 });
     await request('Startup/Complete', { method: 'POST', auth: null, expected: 204 });
     const login = await request('Users/AuthenticateByName', { method: 'POST', auth: {}, body: { Username: 'suite-admin', Pw: password } }); admin = { token: login.data.accessToken };
+    if (upgrade) {
+        assert.equal((await request('Plugins')).data.filter(p=>p.version==='1.3.1.0' && p.status==='Active').length,5);
+        const partyPath='PrivateSyncPlay/admin/account-hub/v1/settings';
+        const original=(await request(partyPath)).data.data;
+        await request(partyPath,{method:'PUT',body:{revision:original.revision,commandId:randomUUID(),settings:{
+            hubIntegrationEnabled:true,publishAudit:true,notificationMode:'Hub',nativeNotifications:false
+        }}});
+        const party=(await request(partyPath)).data.data;
+        assert.equal(party.settings.nativeNotifications,false);
+        await request('Notifications/api/v1/settings/notifications/test',{method:'POST'});
+        const notice=(await request('Notifications/api/v1/notifications')).data.data.notifications[0].id;
+        const bridge=(await request('DiscordBridge/admin/v1/settings')).data.data;
+        await request('DeletionQueue/admin/status');
+        await request('AccountHub/api/v1/workspace');
+        docker('stop','--time=30',name);
+        for (const folder of previous) await rename(join(pluginRoot,folder),join(root,'previous-'+folder));
+        await rename(join(root,'candidate'),join(pluginRoot,'Jellyfin Manager_2.0.0.0'));
+        for (const stage of ['replacement','restart']) {
+            docker('start',name);
+            base=`http://127.0.0.1:${docker('port',name,'8096/tcp').split(':').at(-1)}/suite`;
+            await until(async()=>{try{return (await request('Plugins',{expected:null})).status===200;}catch{return false;}},stage,90);
+            const current=(await request(partyPath)).data.data;
+            assert.equal(current.revision,party.revision);
+            assert.equal(current.settings.nativeNotifications,false);
+            assert((await request('Notifications/api/v1/notifications')).data.data.notifications.some(row=>row.id===notice));
+            assert.equal((await request('DiscordBridge/admin/v1/settings')).data.data.revision,bridge.revision);
+            await request('DeletionQueue/admin/status');
+            await request('AccountHub/api/v1/workspace');
+            if(stage==='replacement') docker('stop','--time=30',name);
+        }
+        console.log('PASS published v1.3.1 replacement and restart: party settings, inbox, Discord revision, queue and account access.');
+    }
     const installed = (await request('Plugins')).data;
+    if (manager) {
+        assert.equal(installed.filter(p=>p.name==='Jellyfin Manager' && p.status==='Active').length,1);
+        assert(!installed.some(p=>['Account Hub','Discord Bridge','Deletion Requests','Private SyncPlay','Notifications'].includes(p.name) && p.status==='Active'));
+    }
     if (option('security')) {
         const security = installed.find(plugin => plugin.id.replaceAll('-', '') === '94879a0cda244eb1aa06f28b4b9333b1');
         assert.equal(security?.status, 'Active', 'Latest Security must actually load');
@@ -947,6 +1040,7 @@ try {
         assert.equal(dependencies.find(item => item.id === 'discord').available, has('discord'));
     }
     if (permissionsCheck) await testPermissionSurfaces();
+    if (permissionsCheck && manager && !option('security')) await testAccountProfile();
     if (wiringCheck) await testSuiteWiring();
     if(has('deletion')){
         await request('DeletionQueue/admin/approvals',{auth:null,expected:[401,403]});
@@ -1085,8 +1179,22 @@ try {
             'DeletionQueueTimeline.js': queueWeb + 'timeline.js',
             'DeletionQueuePresentation.js': queueWeb + 'presentation.js',
             'DeletionQueueOverlayEditor.js': queueWeb + 'overlay-editor.js',
-            'DeletionQueueAdminUI.js': 'shared/Web/admin-ui.js'
+            [manager?'ManagerAdminUI.js':'DeletionQueueAdminUI.js']: 'shared/Web/admin-ui.js'
         };
+        if (manager) {
+            const output=join(root,'expected-dashboard');
+            run(process.execPath,['manager/dashboard.mjs',output]);
+            for(const [page,resource] of Object.entries({
+                JellyfinManager:'Jellyfin.Manager.Web.home.html',
+                ManagerDiagnostics:'Jellyfin.Manager.Web.diagnostics.html',
+                AccountHub:'AccountHub.Configuration.configPage.html',
+                Notifications:'Jellyfin.Plugin.Notifications.Web.admin.html',
+                DiscordBridge:'Jellyfin.Plugin.DiscordBridge.Web.settings.html',
+                privateSyncPlay:'Jellyfin.Plugin.PrivateSyncPlay.Web.settings.html',
+                privateSyncPlayPlayer:'Jellyfin.Plugin.PrivateSyncPlay.Web.player-settings.html',
+                DeletionQueueAdmin:'Jellyfin.Plugin.DeletionQueue.Web.admin.html'
+            })) assets[page]=join(output,resource);
+        }
         const assetResults = testResults();
         for (const [name, path] of Object.entries(assets)) await assetResults.run(name, async () => {
             const shipped = (await request('web/configurationpage?name=' + encodeURIComponent(name))).text;
@@ -1348,6 +1456,11 @@ try {
             const enrollment = (await request('TwoFactorAuth/Setup/Totp', { method: 'POST', body: {} })).data;
             assert(enrollment.secretKey, 'Native self-enrollment must return a one-time secret');
             await request('TwoFactorAuth/Setup/Totp/Confirm', { method: 'POST', body: { Code: totp(enrollment.secretKey) } });
+            if (manager) {
+                const profile = (await request('AccountHub/api/v1/profile')).data.data;
+                assert.equal(profile.factor, true, 'My account must show the enrolled native factor');
+                assert.equal(profile.enabled, false, 'Factor enrollment must not enable SMTP');
+            }
             const revision = (await request('AccountHub/api/v1/workspace')).data.data.revision;
             const payload = { userIds: [guid(person.id)], managedFields: { MaxActiveSessions: 4 } };
             await request('AccountHub/api/v1/commands/policy.apply', { method: 'POST', body: { commandId: randomUUID(), revision, payload, confirmation: 'CONFIRM ACCOUNT HUB CHANGE', stepUp: { code: 'not-a-code' } }, expected: 403 });

@@ -54,7 +54,7 @@ function credential(server) {
     return found.size === 1 ? [...found][0] : null;
 }
 
-export function openInvitations(base, opener = document.activeElement) {
+export function openInvitations(base, opener = document.activeElement, profile = false) {
     if (activeDialog) return;
     const sheet = new URL('assets/invite-dialog.css', base).href;
     if (![...document.head.querySelectorAll('link[rel="stylesheet"]')].some(link => link.href === sheet)) {
@@ -62,7 +62,7 @@ export function openInvitations(base, opener = document.activeElement) {
     }
     const server = new URL('../', base), session = credential(server), life = new AbortController();
     const dialog = el('dialog', '', 'dialog paperList hubInviteDialog');
-    const title = el('h2', 'My invitations', 'formDialogHeaderTitle');
+    const title = el('h2', profile ? 'My account' : 'My invitations', 'formDialogHeaderTitle');
     title.id = 'hub-invitations-title'; dialog.setAttribute('aria-labelledby', title.id);
     const header = el('header', '', 'formDialogHeader formDialogHeader-clear hubInviteHeader');
     const close = button('', () => dispose());
@@ -116,7 +116,7 @@ export function openInvitations(base, opener = document.activeElement) {
     }
     async function request(path, body) {
         live();
-        if (!session) throw Error('Sign in to Jellyfin, then reopen My invitations.');
+        if (!session) throw Error('Sign in to Jellyfin, then reopen this window.');
         const response = await fetch(new URL('api/v1/' + path, base), {
             method: body ? 'POST' : 'GET', credentials: 'omit', cache: 'no-store',
             signal: life.signal,
@@ -132,6 +132,12 @@ export function openInvitations(base, opener = document.activeElement) {
         }
         if (!response.ok || !reply?.ok) {
             const code = reply?.error?.code;
+            if (profile) {
+                if (code === 'invalid_username') throw Error('Choose another username.');
+                if (code === 'rate_limited') throw Error('Wait a minute before trying again.');
+                if (code === 'invalid_request') throw Error('Check the email address.');
+                throw Error(body ? 'Result unconfirmed. Check your account before trying again.' : 'Account details unavailable.');
+            }
             if (response.status === 401 || response.status === 403) throw Error('You do not have permission for this action.');
             if (code === 'revision_changed' || code === 'command_conflict') throw Error('The invitation changed.');
             if (code === 'invite_link_unavailable') return null;
@@ -553,6 +559,55 @@ export function openInvitations(base, opener = document.activeElement) {
     try { dialog.showModal(); }
     catch (error) { dispose(false); throw error; }
     close.focus();
+    if (profile) {
+        run(async () => {
+            const data = await request('profile');
+            status.textContent = '';
+            dialog.classList.add('hubProfile');
+            const edit = (caption, type, value, action, help, save) => {
+                const group = el('section'), label = el('label', caption, 'inputLabel');
+                const input = el('input', '', 'emby-input');
+                input.type = type; input.id = label.htmlFor = 'profile-' + type;
+                input.value = value || ''; input.maxLength = type === 'email' ? 254 : 64;
+                input.autocomplete = type === 'email' ? 'email' : 'username';
+                input.required = true;
+                const submit = button(action, () => {
+                    if (input.reportValidity()) run(() => save(input.value), submit);
+                }, true);
+                group.append(label, input, el('small', help), submit);
+                content.append(group);
+            };
+            if (data.rename) edit('Username', 'text', data.username, 'Change username', 'Also changes your sign-in name.', async username => {
+                await request('profile/username', {username, previous:data.username});
+                data.username = username;
+                status.textContent = 'Username changed. Use it next time you sign in.';
+            });
+            else content.append(el('strong', data.username));
+            if (data.enabled) edit('Security email', 'email', data.email, 'Send confirmation',
+                data.email ? 'Your verified address stays active until you confirm the new one.' : 'Optional · For 2FA and password resets only.',
+                async email => {
+                    await request('profile/email', {email});
+                    status.textContent = 'Check your inbox. The confirmation link expires in 30 minutes.';
+                });
+            const security = el('section');
+            security.append(el('strong', 'Two-factor authentication · ' + (data.factor == null ? 'Unavailable' : data.factor ? 'On' : 'Off')));
+            if (data.factor != null) {
+                const setup = el('a', 'Manage 2FA', 'button-link');
+                setup.href = new URL('TwoFactorAuth/Setup', server).href;
+                security.append(setup);
+                if (data.enabled && data.email) {
+                    const send = (kind, label) => button(label, () => run(async () => {
+                        await request('profile/link', {kind});
+                        status.textContent = 'Check your verified inbox.';
+                    }));
+                    security.append(send('setup', 'Email 2FA status and setup link'));
+                    if (data.reset) security.append(send('reset', 'Email password reset link'), el('small', 'Reset requires a verified Jellyfin session.'));
+                }
+            }
+            content.append(security);
+        }, null, 'Loading…');
+        return;
+    }
     run(load, null, 'Loading…');
     watchInvitations(base, () => credential(server) === session ? session : null, life.signal, queueUpdate);
 }
