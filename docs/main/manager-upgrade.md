@@ -44,11 +44,10 @@ Members use **My account** and **My invitations** in the user menu, the
 notification bell, **Watch parties** and eligible media actions in Jellyfin Web.
 Check access with a normal member account after setup.
 
-## Replace a full v1.3.1 installation
+## Replace an existing installation
 
-This is a manual replacement, not a catalog update. If you use only some
-of the five plugins, wait for partial-installation support: Manager starts
-all five modules. See [upgrade coverage](../dev/review-status.md).
+Use the matching release ZIP while Jellyfin is stopped. A catalog update
+cannot merge separate installations.
 
 1. Record active modules, permissions, scheduled tasks, pending work and
    unresolved effects. Stop Jellyfin. Back up the entire stopped configuration,
@@ -61,7 +60,8 @@ all five modules. See [upgrade coverage](../dev/review-status.md).
 3. From [GitHub Releases](https://github.com/someRandomDude-a/jellyfin-plugins/releases),
    choose the published Manager ZIP matching your server architecture.
    Verify its SHA-256 against the matching `.sha256` file and extract it into
-   its own new folder under `plugins`. Start Jellyfin. The modules open their
+   its own new folder under `plugins`. **Check the module selection below
+   before starting Jellyfin.** The modules open their
    existing storage locations and run their ordered upgrades. The original
    `Jellyfin.Plugin.PrivateSyncPlay.xml` remains the watch-party configuration.
 4. Verify one active Manager, account permissions, existing requests, approvals,
@@ -76,3 +76,26 @@ message, password change or deletion was already dispatched.
 An old removal request may require recreation when its exact target cannot be
 verified. Review the new scope and obtain fresh consent and applicable approval.
 Keep previous decisions and uncertain attempts for reconciliation.
+
+### Select modules
+
+On first startup Manager looks for existing module data. When it finds some,
+it starts only the matching modules. With no recognizable data, it treats the
+server as a fresh install and starts all five. Old data can outlive a disabled
+plugin. **If you ran a subset, disabled a plugin or have missing data**, set
+the selection explicitly before the first start. Restore missing stores and
+keys before enabling a module.
+
+Create `plugins/configurations/JellyfinManager/modules.json` while stopped.
+For example, to use Accounts and Notifications only:
+
+```json
+{"Version":1,"Accounts":true,"Notifications":true,"Requests":false,"Parties":false,"Discord":false}
+```
+
+Keep all five switches. `Requests` includes automatic rules; `Parties` controls
+watch parties. Manager saves its initial selection here and reuses it on
+restart. To change it, stop Jellyfin, back up the file, edit the switches and
+restart. A missing file inside an existing Manager configuration folder,
+invalid settings or an unsupported version keeps all sections off. Restore
+the correct file rather than deleting the folder.

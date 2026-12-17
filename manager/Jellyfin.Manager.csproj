@@ -20,6 +20,7 @@
     <ProjectReference Include="$(Modules)/notifications/src/Jellyfin.Plugin.Notifications/Jellyfin.Plugin.Notifications.csproj" />
     <Compile Include="../shared/Jellyfin.NativeUi/ManagerIdentity.cs" />
     <EmbeddedResource Include="../shared/Web/admin-ui.js" LogicalName="Suite.Web.admin-ui.js" />
+    <EmbeddedResource Include="Web/disabled.html" LogicalName="Jellyfin.Manager.Web.disabled.html" />
     <EmbeddedResource Include="$(Queue)/Web/*.js" LogicalName="Jellyfin.Plugin.DeletionQueue.Web.%(Filename)%(Extension)" />
     <EmbeddedResource Include="$(Rules)/admin.js" LogicalName="Jellyfin.Plugin.DeletionQueue.Web.rules-engine.js" />
     <EmbeddedResource Include="$(Rules)/circuit.js;$(Rules)/routing.js" LogicalName="Jellyfin.Plugin.DeletionQueue.Web.rules-%(Filename)%(Extension)" />

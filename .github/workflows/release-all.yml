@@ -162,6 +162,7 @@ jobs:
           VERSION_TAG: ${{ needs.verify-ref.outputs.version_tag }}
         run: |
           if ([version]$env:VERSION_TAG.Substring(1) -lt [version]'2.0.0') { return }
+          $PSNativeCommandUseErrorActionPreference = $false
           $failures = @()
           node scripts/integration.mjs --manager --packages=artifacts/suite-packages --permissions-check --wiring-check --browser-workflows --diagnostics-ui --public-onboarding-ui
           if ($LASTEXITCODE) { $failures += 'clean installation' }
@@ -172,6 +173,10 @@ jobs:
           }
           node scripts/integration.mjs --manager --packages=artifacts/suite-packages --manager-upgrade=artifacts/published-131 --permissions-check --wiring-check
           if ($LASTEXITCODE) { $failures += 'v1.3.1 upgrade' }
+          foreach ($module in 'AccountHub','DeletionQueue') {
+            node scripts/integration.mjs --manager --packages=artifacts/suite-packages --manager-upgrade=artifacts/published-131 "--upgrade-only=$module"
+            if ($LASTEXITCODE) { $failures += "$module partial upgrade" }
+          }
           if ($failures.Count) { throw "Manager acceptance failed: $($failures -join ', ')" }
       - uses: actions/upload-artifact@v7.0.2
         with:

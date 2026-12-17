@@ -7,7 +7,7 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 
 ## Current suite
 
-### Jellyfin Manager v2 preview (2026-12-17 UTC)
+### Jellyfin Manager v2 candidate (2026-12-17 UTC)
 
 - Compact controls: the local suite passed 2,202 .NET checks with one
   live Arr fixture skipped. After correcting the unread announcement and
@@ -40,8 +40,13 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
   A separate clean installation with Security 2.8.1 passed native authorization,
   signing, replay and tamper checks. Packaging checks covered three platforms;
   installed execution was Linux x64. This is pre-release evidence.
-- Stable publication awaits review, partial-installation handling, older data
-  and interrupted-upgrade coverage, and protected exact-source validation.
+- Separate Linux x64 replacements from the published Accounts-only and
+  Deletion Requests-only packages passed. Both resumed an interrupted initial
+  module selection, retained the subset after restart and kept module routes
+  unavailable on a future selection version without rewriting it. This is not
+  an exhaustive subset or historical-data matrix. Previously disabled modules
+  with retained stores require an explicit stopped-server selection.
+- Stable publication requires protected exact-source validation and approval.
   No live Discord, production, hardware or universal skin acceptance.
 - Chromium opened all five dashboard sections and switched Diagnostics from
   deletion tasks to notifications. The inbox and party popouts opened and

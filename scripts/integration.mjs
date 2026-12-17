@@ -74,6 +74,9 @@ const selected = option('plugins') === 'none' ? [] : [...new Set((option('plugin
 assert(selected.every(key => key in pluginNames), 'Unknown plugin selection');
 const manager = process.argv.includes('--manager');
 const upgrade = option('manager-upgrade');
+const subset = option('upgrade-only');
+if (subset) assert(upgrade && ['AccountHub','DeletionQueue'].includes(subset) && !process.argv.includes('--keep'),
+    'Subset checks require a disposable published upgrade');
 if (upgrade) assert(manager && platform === 'linux/amd64' && !option('security') && !liveDiscord,
     'Manager upgrade uses local, isolated Linux x64 fixtures only');
 if (manager) {
@@ -928,6 +931,7 @@ try {
             PrivateSyncPlay:'1a145b46a3921bd545929d6fbbc48856228b2ff7a1fbe0e0db79c0c6ba7cdc6d'
         };
         for (const [asset, digest] of Object.entries(packages131)) {
+            if (subset && subset !== asset) continue;
             const zip = resolve(upgrade, asset+'-1.3.1.0-linux-x64.zip');
             assert((await stat(zip)).size < 256*1024*1024);
             assert.equal(createHash('sha256').update(await readFile(zip)).digest('hex'),digest);
@@ -971,6 +975,43 @@ try {
     await request('Startup/RemoteAccess', { method: 'POST', auth: null, body: { EnableRemoteAccess: true, EnableAutomaticPortMapping: false }, expected: 204 });
     await request('Startup/Complete', { method: 'POST', auth: null, expected: 204 });
     const login = await request('Users/AuthenticateByName', { method: 'POST', auth: {}, body: { Username: 'suite-admin', Pw: password } }); admin = { token: login.data.accessToken };
+    if (subset) await partialReplacement();
+    else await installedScenarios();
+
+    async function partialReplacement() {
+        const routes = {
+            AccountHub:'AccountHub/api/v1/workspace', Notifications:'Notifications/api/v1/notifications',
+            DeletionQueue:'DeletionQueue/admin/status', PrivateSyncPlay:'PrivateSyncPlay/admin/account-hub/v1/settings',
+            DiscordBridge:'DiscordBridge/admin/v1/settings'
+        };
+        await request(routes[subset]);
+        docker('stop','--time=30',name);
+        await rename(join(pluginRoot,subset),join(root,'previous-'+subset));
+        await rename(join(root,'candidate'),join(pluginRoot,'Jellyfin Manager_2.0.0.0'));
+        const config = join(pluginRoot,'configurations','JellyfinManager');
+        await mkdir(config+'.new');
+        await writeFile(join(config+'.new','modules.json'), '{"Version":');
+        for (const stage of ['interrupted setup','restart','unsupported revision']) {
+            if (stage === 'unsupported revision') await writeFile(join(config,'modules.json'),
+                JSON.stringify({Version:2,Accounts:true,Notifications:true,Requests:true,Parties:true,Discord:true}));
+            docker('start',name);
+            base=`http://127.0.0.1:${docker('port',name,'8096/tcp').split(':').at(-1)}/suite`;
+            await until(async()=>{try{return (await request('Plugins',{expected:null})).status===200;}catch{return false;}},stage,90);
+            assert((await request('Plugins')).data.some(p=>p.name==='Jellyfin Manager' && p.status==='Active'));
+            for(const [asset,path] of Object.entries(routes))
+                await request(path,{expected:stage !== 'unsupported revision' && subset === asset ? 200 : 404});
+            if(stage !== 'unsupported revision' && subset === 'DeletionQueue') {
+                const dependencies=(await request('DeletionQueue/admin/dependencies')).data.data.items;
+                for(const id of ['account-hub','discord']) assert.equal(dependencies.find(item=>item.id===id).available,false);
+            }
+            docker('stop','--time=30',name);
+            const selection=JSON.parse(await readFile(join(config,'modules.json'),'utf8'));
+            if(stage === 'unsupported revision') assert.equal(selection.Version,2);
+            else assert.deepEqual(selection,{Version:1,Accounts:subset==='AccountHub',Notifications:false,Requests:subset==='DeletionQueue',Parties:false,Discord:false});
+        }
+        console.log('PASS partial published replacement:',subset,'interruption, disabled routes, restart and future revision containment.');
+    }
+    async function installedScenarios() {
     if (upgrade) {
         assert.equal((await request('Plugins')).data.filter(p=>p.version==='1.3.1.0' && p.status==='Active').length,5);
         const partyPath='PrivateSyncPlay/admin/account-hub/v1/settings';
@@ -2079,6 +2120,7 @@ try {
     console.log('Server platform:', platform, '(ARM execution on an x64 Docker host uses emulation; this is not hardware/performance certification).');
     if (!liveDiscord) console.log('Disposable evidence:', root);
     else console.log('Live fixture passed; credential-bearing disposable state is removed during cleanup.');
+    }
 } catch (error) {
     if (liveDiscord) {
         if(readyFile&&!readyCreated){try{await writeFile(resolve(readyFile),JSON.stringify({status:'failed',stage:liveStage}),{flag:'wx'});}catch{}}
