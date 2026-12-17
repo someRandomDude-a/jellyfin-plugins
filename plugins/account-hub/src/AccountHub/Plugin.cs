@@ -6,6 +6,7 @@ using MediaBrowser.Model.Serialization;
 
 namespace AccountHub;
 
+#if !MANAGER
 public sealed class Plugin(IApplicationPaths paths, IXmlSerializer serializer)
     : BasePlugin<PluginConfiguration>(paths, serializer), IHasWebPages
 {
@@ -25,3 +26,4 @@ public sealed class Plugin(IApplicationPaths paths, IXmlSerializer serializer)
         new PluginPageInfo { Name = "AccountHubAdminUI.js", EmbeddedResourcePath = "Suite.Web.admin-ui.js" }
     ];
 }
+#endif

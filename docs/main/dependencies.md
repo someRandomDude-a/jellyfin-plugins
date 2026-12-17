@@ -1,10 +1,9 @@
 # Plugin and feature dependencies
 
-This document describes which components each plugin and feature needs. An arrow
-means **the feature at the tail consumes the component at the head**; it does not
-mean that installing a plugin automatically installs its dependencies. All five
-plugins run on Jellyfin and can be installed independently. Feature dependencies,
-configuration, authorization and runtime readiness still apply.
+[Jellyfin Manager](../../README.md#installation-and-upgrades) includes all
+five modules. The names below describe the services behind each feature.
+An arrow means **the feature at the tail uses the component at the head**.
+External services and optional Jellyfin plugins still need separate setup.
 
 ## Dependency graph
 
@@ -58,7 +57,7 @@ current native Jellyfin identity, permissions and applicable safety checks.
 
 ### Notifications
 
-Standalone Notifications owns the shared inbox, preferences, delivery worker, Web
+Notifications owns the shared inbox, preferences, delivery worker, Web
 bell and native library observer. It does not require Account Hub.
 
 | Feature | Dependencies beyond Jellyfin and Notifications | If unavailable |
@@ -108,7 +107,7 @@ blanket dependencies.
 | Feature | Dependencies beyond Jellyfin and Deletion Requests | If unavailable |
 |---|---|---|
 | Policy, evidence and existing consent, Undo and history | None of Notifications, Hub, Bridge or Enhanced is required simply to access these Queue functions. | Existing requests remain subject to their own current authorization and safety gates. |
-| New removal intake and previews | Ready standalone Notifications owner with `registered-types`, `scoped-access` and `commands` capabilities. | New intake is blocked; existing consent, Undo and history remain accessible. |
+| New removal intake and previews | Ready Notifications owner with `registered-types`, `scoped-access` and `commands` capabilities. | New intake is blocked; existing consent, Undo and history remain accessible. |
 | Automatic media removal | Configured, validated Radarr for movies or Sonarr for whole series/seasons; exact native scope and files, explicit destructive opt-in and all applicable current authority, evidence and claim checks. Runtime enablement is pending acceptance. | Removal cannot proceed. Neither Seerr nor direct filesystem deletion is a fallback. |
 | Automatic-origin requests | Current enabled rule, authorized native automation administrator, matching library scope and the metadata required by that rule. New submissions also require Notifications. | The rule cannot submit or authorize progression without verified evidence. |
 | Seerr requester details | A saved Queue connection or the effective Seerr connection from Account Hub, plus verified Jellyfin server, media and requester mappings. | Missing or unverified requester evidence stays unknown. |
@@ -148,11 +147,10 @@ Core parties do not require Account Hub, Notifications or Discord Bridge.
   not equivalent to installing or having a ready implementation plugin.
 - Notifications alone observes Jellyfin library additions. Bridge owns its separate
   audience-free Discord transport outbox; Hub is not a second observer.
-- Standalone Notifications owns the active inbox, bell and worker. Hub's legacy
+- Notifications owns the active inbox, bell and worker. Hub's legacy
   routes are compatibility adapters, not a second owner.
-- Jellyfin does not automatically install optional providers. Use matching host ABI
-  and architecture packages, and coordinate Notifications with consumers for the
-  initial extraction upgrade. Legacy User Manager must not be installed alongside Hub.
+- Jellyfin does not automatically install optional providers. Match the server
+  version and architecture. See the [installation guide](manager-upgrade.md).
 
 For installation and upgrade procedures see the [plugin overview](../../README.md#installation-and-upgrades)
 and [Notifications upgrade instructions](../../plugins/notifications/README.md#upgrade-and-migration).

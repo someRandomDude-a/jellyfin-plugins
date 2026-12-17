@@ -184,6 +184,8 @@
     function select(parent, label, options, value, action) {
         const wrap = make('div', undefined, 'selectContainer'), id = 'dq-select-' + newId(); wrap.innerHTML = '<label></label><select is="emby-select"></select>'; const title = wrap.querySelector('label'), input = wrap.querySelector('select'); title.textContent = label; title.htmlFor = id; input.id = id;
         for (const choice of options) { const o = make('option', choice.label ?? choice); o.value = choice.value ?? choice; input.append(o); }
+        if (options === booleanValues || ['Mode', 'Notification kind', 'Account property', 'Match', 'Request permission'].includes(label))
+            input.dataset.choices = '';
         input.value = value ?? ''; input.addEventListener('change', () => action(input.value)); wrap.append(title, input); parent.append(wrap); return input;
     }
     const names = { Start: 'Entry signal', Boolean: 'Fixed switch', Users: 'User list', Fact: 'Metadata', And: 'AND', Or: 'OR', Xor: 'XOR', Not: 'Invert (NOT)', Condition: 'Compare', Consent: 'Ask for consent', Notification: 'Send notification', Decoder: 'Notification counter', Delay: 'Delay', Remove: 'Action', Action: 'Action', Cancel: 'Cancel request', Wait: 'Hold request', Unsupported: 'Unsupported import' };

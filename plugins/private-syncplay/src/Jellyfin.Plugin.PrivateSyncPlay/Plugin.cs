@@ -5,7 +5,11 @@ using MediaBrowser.Model.Serialization;
 
 namespace Jellyfin.Plugin.PrivateSyncPlay;
 
+#if MANAGER
+public abstract class Plugin : BasePlugin<Configuration>, IHasWebPages
+#else
 public sealed class Plugin : BasePlugin<Configuration>, IHasWebPages
+#endif
 {
     internal static readonly object SettingsGate = new();
     internal Action<Configuration, Configuration>? ProtectNativeDefaults;
@@ -32,7 +36,13 @@ public sealed class Plugin : BasePlugin<Configuration>, IHasWebPages
         }
     }
     internal void SaveHubConfiguration(Configuration value) { lock (SettingsGate) { value.Validate();base.UpdateConfiguration(value); } }
-    public IEnumerable<PluginPageInfo> GetPages() => [new()
+#if MANAGER
+    public override string ConfigurationFileName => "Jellyfin.Plugin.PrivateSyncPlay.xml";
+    public virtual IEnumerable<PluginPageInfo> GetPages() => PartyPages();
+#else
+    public IEnumerable<PluginPageInfo> GetPages() => PartyPages();
+#endif
+    private static IEnumerable<PluginPageInfo> PartyPages() => [new()
     {
         Name = "privateSyncPlay",
         EmbeddedResourcePath = "Jellyfin.Plugin.PrivateSyncPlay.Web.settings.html"

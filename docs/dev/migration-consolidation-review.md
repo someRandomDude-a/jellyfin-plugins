@@ -1,5 +1,24 @@
 # Published upgrade path
 
+## Jellyfin Manager v2
+
+The replacement changes the Jellyfin plugin identity, not the store formats.
+The five modules open their original stores and retain the published revisions
+below. No new migration suffix is introduced. The Manager host keeps the native
+party settings file location, validation and revision checks. Standalone binary
+removal is a stopped-server prerequisite; see the
+[replacement guide](../main/manager-upgrade.md).
+
+Manager introduces `modules.json` revision `1` with no published predecessor.
+It commits the initial selection before registering workers. A staged file
+is not an active selection. Missing or invalid active settings and future
+versions block registration without rewriting the configuration.
+
+Account security email introduces optional version `1` protected records in
+the existing Account Hub secret store. No v1.3.1 mail records exist to import.
+Absent records grant no rename permission, signed-out confirmation or SMTP
+access. A future version is rejected rather than overwritten.
+
 ## v1.3.1 settings, notifications and diagnostic retention
 
 The current published anchor is **v1.3.1**,

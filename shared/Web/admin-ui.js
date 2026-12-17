@@ -7,18 +7,21 @@
     .suiteAdmin { --suite-line: var(--jf-palette-divider, color-mix(in srgb, currentColor 18%, transparent)); --suite-surface: color-mix(in srgb, currentColor 4%, transparent); --suite-accent: var(--jf-palette-primary-main, var(--theme-primary-color, currentColor)); }
     .suiteAdmin .content-primary { max-width: 76rem; margin-inline: auto; padding-bottom: 3rem; }
     .suiteAdmin .content-primary > .sectionTitle { margin-block: .8rem .65rem; font-size: 1.65em; line-height: 1.2; }
-    .suiteAdmin h2 { margin-block: 1.7rem 1rem; font-size: 1.3em; }
+    .suiteAdmin h2 { margin-block: 1rem .55rem; font-size: 1.2em; }
     .suiteAdmin h3 { font-size: 1.08em; }
     .suiteAdmin fieldset { min-width: 0; }
     .suiteAdmin [hidden] { display:none!important; }
     .suiteAdmin legend { max-width: 100%; overflow-wrap: anywhere; }
-    .suiteAdmin form, .suiteAdmin [data-notification-settings] > div > fieldset, .suiteAdmin .suiteCard { border: 1px solid var(--suite-line); border-radius: 1rem; padding: clamp(1rem, 3vw, 1.75rem); margin-block: 1rem; background: var(--suite-surface); min-width: 0; }
+    .suiteAdmin form, .suiteAdmin [data-notification-settings] > div > fieldset, .suiteAdmin .suiteCard { border: 1px solid var(--suite-line); border-radius: .75rem; padding: clamp(.7rem, 1.6vw, 1.1rem); margin-block: .65rem; background: var(--suite-surface); min-width: 0; }
+    .suiteAdmin details.suiteCard { padding-block: .35rem; }
+    .suiteAdmin details.suiteCard > summary { min-block-size: 2rem; align-content: center; }
+    .suiteAdmin p:is([role=status],[role=alert]):empty { margin: 0; min-block-size: 0; }
     .suiteAdmin form form { border: 0; padding: 0; background: none; }
-    .suiteAdmin .inputContainer, .suiteAdmin .selectContainer { position: relative; margin-block: 1rem 1.5rem; }
+    .suiteAdmin .inputContainer, .suiteAdmin .selectContainer { position: relative; margin-block: .65rem .85rem; }
     .suiteAdmin .inputLabel, .suiteAdmin .selectLabel { display: inline-block; width: auto; }
     .suiteAdmin input:not([type=checkbox]):not([type=radio]), .suiteAdmin select, .suiteAdmin textarea { box-sizing: border-box; max-width: 100%; border-radius: .45rem; }
     .suiteAdmin input:focus-visible, .suiteAdmin select:focus-visible, .suiteAdmin textarea:focus-visible, .suiteAdmin button:focus-visible, .suiteAdmin summary:focus-visible { outline: 2px solid var(--theme-primary-color, currentColor); outline-offset: 3px; }
-    .suiteAdmin .checkboxContainer { display: block; height: auto; min-height: 1.8em; margin-block: 1rem; }
+    .suiteAdmin .checkboxContainer { display: block; height: auto; min-height: 1.8em; margin-block: .45rem; }
     .suiteAdmin .emby-checkbox-label { height: auto; min-height: 1.8em; white-space: normal; }
     .suiteAdmin .checkboxContainer .fieldDescription { margin-block: .5rem; }
     .suiteAdmin .checkboxContainer:has(> .suiteHelp) { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .35rem; }
@@ -46,14 +49,14 @@
         :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch] { appearance: auto; inline-size: 1.25em; }
         :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch]::before { content: none; }
     }
-    .suiteAdmin .hubGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: .5rem 1.5rem; }
+    .suiteAdmin .hubGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: .15rem 1rem; }
     .suiteAdmin button.raised { border-radius: .45rem; margin: .25rem; min-width: 0; padding: .55em .9em; font-size: .9em; }
     .suiteAdmin [role=status]:empty, .suiteAdmin [role=alert]:empty { display: none; }
     .suiteAdmin [role=status], .suiteAdmin [role=alert] { overflow-wrap: anywhere; }
     .suiteAdmin :is([role=status], [role=alert])[data-tone]:not(:empty) {
         border-inline-start: .22em solid var(--suite-state); padding-inline-start: .65em;
     }
-    .suiteAdmin .suiteSectionTabs { display: flex; flex-wrap: wrap; gap: .125rem .35rem; min-inline-size: 0; margin-block: 0 1.25rem; border-block-end: 1px solid var(--suite-line); }
+    .suiteAdmin .suiteSectionTabs { display: flex; flex-wrap: wrap; gap: .125rem .35rem; min-inline-size: 0; margin-block: 0 .65rem; border-block-end: 1px solid var(--suite-line); }
     .suiteAdmin .suiteSectionTabs > button { flex: 0 1 auto; inline-size: auto; min-inline-size: 0; min-block-size: 2.75rem; margin: 0; padding: .5em .75em; border-radius: .45rem .45rem 0 0; font: inherit; text-transform: none; white-space: normal; }
     .suiteAdmin .suiteSectionTabs > [aria-selected=true] { box-shadow: inset 0 -2px var(--suite-accent); background: var(--suite-surface); }
     .suiteAdmin .suiteSectionTabs > :focus-visible { outline-offset: -3px; }
@@ -150,6 +153,21 @@
         .suiteAdmin .suiteHelpButton { min-height: 2rem; min-width: 2rem; }
         .suiteAdmin details.suiteCard > summary { min-block-size: 2.25rem; align-content: center; }
     }
+    .suiteAdmin .suiteChoices { display:grid; position:relative; isolation:isolate; grid-auto-flow:column; grid-auto-columns:1fr; max-inline-size:100%; inline-size:fit-content; border-radius:.75rem; border:1px solid var(--suite-line); background:var(--suite-surface); }
+    .suiteAdmin .suiteChoices::before { content:""; position:absolute; inset-block:2px; inset-inline-start:2px; width:calc(100% / var(--count) - 4px); border-radius:.6rem; background:color-mix(in srgb,var(--suite-accent) 19%,transparent); box-shadow:inset 0 0 0 1px var(--suite-accent); z-index:-1; }
+    .suiteAdmin .suiteChoices > span { display:grid; place-items:center; text-align:center; min-block-size:2.65rem; padding-inline:.8em; font-size:.9em; line-height:1.2; overflow-wrap:anywhere; cursor:pointer; }
+    .suiteAdmin .suiteChoices > span:hover { text-decoration:underline; text-underline-offset:.2em; }
+    .suiteAdmin select.suiteChoiceInput { position:absolute; clip-path:inset(50%); width:1px; height:1px; padding:0; margin:0; border:0; }
+    .suiteAdmin select.suiteChoiceInput ~ .selectArrowContainer { display:none; }
+    .suiteAdmin .suiteChoiceInput:focus-visible + .suiteChoices { outline:2px solid currentColor; outline-offset:2px; }
+    .suiteAdmin .suiteChoiceInput:disabled + .suiteChoices { opacity:.55; pointer-events:none; }
+    .suiteAdmin .suiteChoiceInput:not(:has(option:checked)) + .suiteChoices::before { display:none; }
+    ${[1,2,3].map(i=>`
+    .suiteAdmin .suiteChoiceInput:has(option:nth-child(${i}):checked) + .suiteChoices::before { inset-inline-start:calc(${i-1} * 100% / var(--count) + 2px); }
+    .suiteAdmin .suiteChoiceInput:has(option:nth-child(${i}):checked) + .suiteChoices > :nth-child(${i}) { font-weight:700; }
+    .suiteAdmin .suiteChoiceInput:has(option:nth-child(${i}):disabled) + .suiteChoices > :nth-child(${i}) { opacity:.5; cursor:not-allowed; }`).join('')}
+    @media (prefers-reduced-motion:no-preference) { .suiteAdmin .suiteChoices::before { transition:inset-inline-start .18s ease-out; } }
+    @media (forced-colors:active) { .suiteAdmin .suiteChoices::before { outline:2px solid Highlight; } }
     @media (prefers-reduced-motion: reduce) { .suiteAdmin * { scroll-behavior: auto; } }
     `;
     document.head.append(style);
@@ -186,7 +204,7 @@
     ];
     function renderBadges(state) {
         state.host.replaceChildren();
-        for (const [id,name,guid] of catalog.filter(([id])=>id===state.owner)) {
+        for (const [id,name,guid] of state.catalog) {
             const candidates = (state.plugins || []).filter(p => guid && p.id?.replaceAll('-','').toLowerCase() === guid.replaceAll('-','').toLowerCase()).sort((a,b)=>String(b.version).localeCompare(String(a.version),undefined,{numeric:true}));
             const plugin = candidates.find(p=>p.status==='Active') || candidates[0];
             const update = state.overrides.get(id), loaded = plugin?.status === 'Active';
@@ -216,7 +234,9 @@
         if(!panel||!host)return;
         host.classList.add('suiteIntegrationBadges');host.setAttribute('aria-label','Plugin integration status');
         const detail=document.createElement('div');detail.className='suiteBadgeDetail';detail.hidden=true;host.insertAdjacentElement('afterend',detail);
-        const state={host,detail,owner,overrides:new Map()};
+        const managerId=root.closest('[data-manager-id]')?.dataset.managerId;
+        const state={host,detail,owner,overrides:new Map(),catalog:catalog.filter(([id])=>id===owner)
+            .map(([id,name,guid])=>[id,name,managerId||guid])};
         const integration=(id,update)=>state.overrides.set(id,update);
         let controller,epoch=0,visible=true,identityToken;
         const jobs=[['DeletionQueue.RemovalMaintenance','Rules, safety & removal'],['DeletionQueue.OverlayGeneration','Artwork overlays']];
@@ -232,7 +252,7 @@
             try {const plugins=await jsonGet('Plugins',signal);if(!active())return;if(Array.isArray(plugins))state.plugins=plugins;}catch{/* Do not turn a failed inventory read into a missing plugin. */}
             if(!active())return;
             const routes={notifications:'Notifications/api/v1/settings/notifications','discord-bridge':'DiscordBridge/admin/v1/settings','deletion-queue':'DeletionQueue/admin/status?storageOnly=true'};
-            await Promise.allSettled(catalog.filter(([id,,guid])=>id===owner&&routes[id]&&state.plugins?.some(p=>p.status==='Active'&&p.id?.replaceAll('-','').toLowerCase()===guid.replaceAll('-',''))).map(async ([id])=>{
+            await Promise.allSettled(state.catalog.filter(([id,,guid])=>routes[id]&&state.plugins?.some(p=>p.status==='Active'&&p.id?.replaceAll('-','').toLowerCase()===guid.replaceAll('-',''))).map(async ([id])=>{
                 try {
                     const result=await jsonGet(routes[id],signal);if(!active())return;
                     const data=result.data||result;
@@ -526,6 +546,33 @@
                 treeButton.onclick=()=>change('tree');codeButton.onclick=()=>change('code');copy.onclick=async()=>{try{await navigator.clipboard.writeText(state.source);copy.textContent='Copied';}catch{change('code');const range=document.createRange();range.selectNodeContents(code);const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);copy.textContent='Select and copy JSON';}};
                 jsonTree(state.tree,data);change(state.mode);
             }
+            // Mirror only fixed enums. The native select owns keyboard input,
+            // form validation, programmatic resets and disabled fieldsets.
+            function choices(input) {
+                if (input.classList.contains('suiteChoiceInput') || input.multiple ||
+                    !window.CSS?.supports?.('selector(:has(option:checked))') ||
+                    input.options.length < 2 || input.options.length > 3) return;
+                const track = document.createElement('span');
+                track.className = 'suiteChoices';
+                track.setAttribute('aria-hidden', 'true');
+                track.style.setProperty('--count', input.options.length);
+                for (const option of input.options) {
+                    const item = document.createElement('span');
+                    item.textContent = option.label;
+                    item.onclick = event => {
+                        event.preventDefault();
+                        if (input.matches(':disabled') || option.disabled) return;
+                        input.focus({preventScroll:true});
+                        if (option.selected) return;
+                        option.selected = true;
+                        input.dispatchEvent(new Event('input', {bubbles:true}));
+                        input.dispatchEvent(new Event('change', {bubbles:true}));
+                    };
+                    track.append(item);
+                }
+                input.after(track);
+                input.classList.add('suiteChoiceInput');
+            }
             function enhance(nodes) {
                 const matching = selector => [...new Set(nodes.flatMap(node => [
                     ...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)
@@ -556,6 +603,7 @@
                     if (anchor.matches('button, label, input, select, textarea')) anchor.insertAdjacentElement('afterend', info); else anchor.append(info);
                     node.remove();
                 }
+                for (const input of matching('select:is([data-choices],#DefaultMode,#pspPlayerViewport,#bridgeEmbedKind,#dqRequestFilter,#dqAuthority)')) choices(input);
                 for (const pre of matching('pre')) showJson(pre);
                 for (const editor of matching('textarea[data-json]:not([data-code-ready])')) {
                     editor.dataset.codeReady = 'true'; editor.spellcheck = false;

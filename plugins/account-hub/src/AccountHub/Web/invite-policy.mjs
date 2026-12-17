@@ -248,6 +248,7 @@ export async function mountInvitationPolicy(root, api) {
             const setting = pick(user);
             const allowed = field(permissionCell, 'Create invitations', setting.allowed === null ? '' : String(setting.allowed), permissionChoices); allowed.disabled = !canSetPermission(user);
             allowed.setAttribute('aria-label', 'Create invitations for ' + user.username);
+            allowed.dataset.choices = '';
             if (allowed.disabled) allowed.title = 'Only the server owner can change administrator invitation permission.';
             const profile = field(profileCell, 'Assigned invite profile', setting.profileId, choices()); profile.dataset.inviteProfile = user.id;
             profile.setAttribute('aria-label', 'Assigned invite profile for ' + user.username);

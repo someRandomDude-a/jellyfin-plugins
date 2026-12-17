@@ -263,24 +263,32 @@ public sealed class RemovalMaintenanceService(QueueRuntime runtime, SeerrExecuti
         !proposal.Terminal && proposal.Claim is null && !QueueRules.HistoricalMediaNeedsReview(proposal);
 }
 
-public sealed class RemovalMaintenanceTask(RemovalMaintenanceService service) : IScheduledTask
+public sealed class RemovalMaintenanceTask(RemovalMaintenanceService? service = null) : IScheduledTask, IConfigurableScheduledTask
 {
+    public bool IsEnabled => service is not null;
+    public bool IsHidden => !IsEnabled;
+    public bool IsLogged => true;
     public string Name => "Evaluate deletion rules and process requests";
     public string Key => "DeletionQueue.RemovalMaintenance";
     public string Description => "Freshly verify playback, rules, target, permissions, consent and delay before progressing requests. Remove due media only with explicit administrator opt-in and another pre-dispatch verification. Refresh collections afterward.";
     public string Category => "Deletion Requests";
-    public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() => [new() { Type = TaskTriggerInfoType.DailyTrigger, TimeOfDayTicks = TimeSpan.FromHours(3).Ticks }];
-    public Task ExecuteAsync(IProgress<double> progress, CancellationToken ct) => service.RunAsync(progress, ct);
+    public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() => IsEnabled ? [new() { Type = TaskTriggerInfoType.DailyTrigger, TimeOfDayTicks = TimeSpan.FromHours(3).Ticks }] : [];
+    public Task ExecuteAsync(IProgress<double> progress, CancellationToken ct) =>
+        (service ?? throw new InvalidOperationException("Deletion requests are off.")).RunAsync(progress, ct);
 }
 
-public sealed class OverlayGenerationTask(MediaPresentationService presentation) : IScheduledTask
+public sealed class OverlayGenerationTask(MediaPresentationService? presentation = null) : IScheduledTask, IConfigurableScheduledTask
 {
+    public bool IsEnabled => presentation is not null;
+    public bool IsHidden => !IsEnabled;
+    public bool IsLogged => true;
     public string Name => "Generate and restore removal artwork overlays";
     public string Key => "DeletionQueue.OverlayGeneration";
     public string Description => "Generate bounded portrait/landscape overlays for pending requests, or restore owned image pointers for closed/disabled requests. Preserve original files and administrator edits. Does not advance or delete requests.";
     public string Category => "Deletion Requests";
-    public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() => [new() { Type = TaskTriggerInfoType.DailyTrigger, TimeOfDayTicks = TimeSpan.FromHours(4).Ticks }];
+    public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() => IsEnabled ? [new() { Type = TaskTriggerInfoType.DailyTrigger, TimeOfDayTicks = TimeSpan.FromHours(4).Ticks }] : [];
     public async Task ExecuteAsync(IProgress<double> progress, CancellationToken ct) {
+        if (presentation is null) throw new InvalidOperationException("Deletion requests are off.");
         progress.Report(0); await presentation.SyncAsync(ct, syncCollections: false, maximumChanges: 1000); progress.Report(100);
     }
 }

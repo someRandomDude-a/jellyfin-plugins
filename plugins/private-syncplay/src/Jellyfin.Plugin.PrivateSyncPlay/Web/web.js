@@ -717,6 +717,18 @@
         const modes = ['Public', 'Private'].filter(mode => me['canCreate' + mode]);
         const visibility = modes.length > 1 ? UI.select('Visibility', modes, me.defaultMode, grid) : null;
         if (visibility && !visibility.value) visibility.value = modes[0];
+        if (visibility && window.CSS?.supports?.('selector(:has(option:checked))')) {
+            const track = UI.element('div', null, visibility.parentElement, 'pspVisibility');
+            track.setAttribute('aria-hidden', 'true');
+            for (const mode of modes) {
+                UI.element('span', mode, track).onclick = () => {
+                    if (visibility.matches(':disabled') || visibility.value === mode) return;
+                    visibility.focus({preventScroll:true});
+                    visibility.value = mode;
+                    visibility.dispatchEvent(new Event('change', {bubbles:true}));
+                };
+            }
+        }
         const actions = UI.element('div', null, create, 'privateSyncPlayActionRow privateSyncPlayCreateActions');
         const capacity = UI.field('Viewer limit', 'number', me.maxViewers, actions);
         capacity.min = 1; capacity.max = me.maxViewers; capacity.required = true;

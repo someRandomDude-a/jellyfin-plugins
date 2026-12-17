@@ -3,14 +3,13 @@
 <div data-role="content"><div class="content-primary">
 <h1 class="sectionTitle">Private SyncPlay</h1>
 <div class="readOnlyContent" data-suite-settings>
-<p><a is="emby-linkbutton" class="emby-button raised" href="#/configurationpage?name=privateSyncPlayPlayer">Guest player designer</a></p>
 <form id="pspForm"><p class="fieldDescription" role="status">Loading settings…</p></form>
 </div><section data-suite-local-diagnostics hidden></section></div></div>
 <script type="text/javascript">
 (function () {
     'use strict';
-    var id = '09514a9e-f7a0-4c5a-91bc-3a46338298ca';
     var page = document.querySelector('#privateSyncPlaySettings'), form = page.querySelector('#pspForm');
+    var id = page.dataset.managerId || '09514a9e-f7a0-4c5a-91bc-3a46338298ca';
     // Reveal filtered invalid rows before asking the browser to focus their validation message.
     form.noValidate = true;
     var config, rows = [], feedback, UI, loading, editor, save, saving = false, dirty = false;
@@ -41,14 +40,14 @@
         AllowAdministratorPartyBrowsing:'Show administrators all parties and let them join without a code. Party admission and library access still apply.',
         EnableGuestInvites:'Guests can watch through an HTTPS invitation without a Jellyfin account. Turning this off disconnects current guests.',
         DefaultGuestPermission:'Allow users to invite guests unless a user override denies it.',
-        HubIntegrationEnabled:'Publish events to the shared Notifications inbox and optional Account Hub integrations.',
-        PublishAudit:'Send redacted watch-party audit summaries to Account Hub when available.',
+        HubIntegrationEnabled:'Share party activity with the inbox and account integrations.',
+        PublishAudit:'Record redacted party summaries in the account audit log.',
         NativeNotifications:'Show local fallback notices. In-party safety feedback stays visible even when this is off.',
         GuestVideoBitrateKbps:'Maximum video bitrate, not a fixed quality. Audio needs additional bandwidth. Conversion uses Jellyfin Playback → Transcoding settings.',
         MaxGuestStreams:'Maximum number of guest streams across the server.', MaxViewers:'Maximum simultaneous viewers per party.',
         MaxInviteUses:'Maximum uses allowed per invitation.', GuestLeaseSeconds:'Time a disconnected guest has to reconnect.'
     };
-    var numbers = { MaxGuestStreams:['Maximum concurrent guest streams (server-wide)',1,32], MaxViewers:['Maximum simultaneous viewers',1,1000], MaxInviteUses:['Maximum uses per invitation',1,10000],
+    var numbers = { MaxGuestStreams:['Guest streams per server',1,32], MaxViewers:['Viewers per party',1,1000], MaxInviteUses:['Uses per invitation',1,10000],
         GuestLeaseSeconds:['Guest reconnect grace (seconds)',10,120], GuestVideoBitrateKbps:['Guest video bitrate cap (kbps)',256,10000] };
     function enumValue(value, choices) { return typeof value === 'number' ? choices[value] : value; }
     function userKey(value) { return String(value || '').replace(/-/g,'').toLowerCase(); }
@@ -149,6 +148,7 @@
             var field = UI.element('div', null, bulkPanel, 'privateSyncPlayBulkField');
             var enabled = UI.field('Change ' + column.label.toLocaleLowerCase(), 'checkbox', false, field, 'pspBulkChange' + column.key);
             var value = UI.select('New ' + column.label.toLocaleLowerCase(), column.choices, 'Inherit', field, 'pspBulk' + column.key);
+            value.dataset.choices = '';
             value.disabled = true;
             enabled.onchange = function () { value.disabled = !enabled.checked; updateSelection(); };
             return { key:column.key, enabled:enabled, value:value };
@@ -236,10 +236,19 @@
          UI.element('legend', 'Watch party settings', editor, 'privateSyncPlayVisuallyHidden');
          function disclosure(label) { var section = UI.element('details', null, editor, 'suiteCard'); UI.element('summary', label, section); return section; }
          function checks(keys,parent) { keys.forEach(function (key) { var input = UI.field(bools[key], 'switch', config[key], parent, key); input.setAttribute('data-help',helpText[key]); input.onchange = function () { markDirty(false); }; }); }
-         checks(['EnablePrivateGroups','AllowPublicGroups','AllowAdministratorPartyBrowsing'],editor);
-         UI.select('Default creation mode', ['Public','Private'], enumValue(config.DefaultMode,['Public','Private']), editor, 'DefaultMode').onchange = function () { markDirty(false); };
-         checks(['EnableGuestInvites','DefaultGuestPermission'],editor);
+         var groups = UI.element('div', null, editor, 'pspDefaults');
+         var parties = UI.element('section', null, groups);
+         UI.element('h2', 'Party access', parties);
+         checks(['EnablePrivateGroups','AllowPublicGroups'],parties);
+         UI.select('Default creation mode', ['Public','Private'], enumValue(config.DefaultMode,['Public','Private']), parties, 'DefaultMode').onchange = function () { markDirty(false); };
+         checks(['AllowAdministratorPartyBrowsing'],parties);
+         var guests = UI.element('section', null, groups);
+         UI.element('h2', 'Guests', guests);
+         checks(['EnableGuestInvites','DefaultGuestPermission'],guests);
+         var designer = UI.element('a', 'Customize guest player', guests, 'emby-button button-flat');
+         designer.href = '#/configurationpage?name=privateSyncPlayPlayer';
          var guestLimits = disclosure('Guest limits');
+         guests.append(guestLimits);
          Object.keys(numbers).forEach(function (key) {
              var spec = numbers[key], input = UI.field(spec[0], 'number', config[key], guestLimits, key);
              input.min = spec[1]; input.max = spec[2]; input.required = true;
@@ -249,7 +258,7 @@
          var delivery = disclosure('Notifications and audit');
          var dependencyStatus = UI.status(delivery,'pspDependencyStatus');
          checks(['HubIntegrationEnabled','PublishAudit','NativeNotifications'],delivery);
-         UI.select('Notification routing', ['Auto','Local','Hub','Disabled'], enumValue(config.NotificationMode ?? 'Auto',['Auto','Local','Hub','Disabled']), delivery, 'NotificationMode').onchange = function () { markDirty(false); };
+         UI.select('Notification delivery', [{value:'Auto',label:'Automatic'},{value:'Local',label:'Local only'},{value:'Hub',label:'Shared inbox'},{value:'Disabled',label:'Off'}], enumValue(config.NotificationMode ?? 'Auto',['Auto','Local','Hub','Disabled']), delivery, 'NotificationMode').onchange = function () { markDirty(false); };
         try {
             var health = await ApiClient.ajax({ type:'GET', url:ApiClient.getUrl('PrivateSyncPlay/admin/dependencies'), dataType:'json' });
             if (!currentSession()) return;
@@ -292,8 +301,9 @@
             overrides.addEventListener('toggle', readUsers);
             retryUsers.onclick = readUsers;
         }
-          save = UI.button('Save settings', editor, null, 'primary'); save.type = 'submit'; save.id = 'pspSave'; save.disabled = true;
-         feedback = UI.status(form, 'pspResult');
+         var actions = UI.element('div', null, editor, 'pspSaveRow');
+         save = UI.button('Save settings', actions, null, 'primary'); save.type = 'submit'; save.id = 'pspSave'; save.disabled = true;
+         feedback = UI.status(actions, 'pspResult');
         validateDefaults();
     }
     function load() {

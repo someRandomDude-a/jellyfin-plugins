@@ -13,7 +13,10 @@ $targetAbi = ([xml](Get-Content -LiteralPath $env:SUITE_JELLYFIN_PROPS -Raw)).Pr
 if ($Repository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw 'Invalid repository' }
 $plugins = $catalogPlugins
 $assets = @{ 'account-hub'='AccountHub'; 'discord-bridge'='DiscordBridge'; 'private-syncplay'='PrivateSyncPlay'; 'deletion-queue'='DeletionQueue'; 'notifications'='Notifications' }
-if ($Plugin -ne 'all') { $asset = $assets[$Plugin]; $plugins = @{ $asset = $plugins[$asset] } }
+if ([version]$version -ge [version]'2.0.0.0') {
+    if ($Plugin -ne 'all') { throw 'Manager cannot be released as an individual module.' }
+    $plugins = @{ JellyfinManager = $managerIdentity }
+} elseif ($Plugin -ne 'all') { $asset = $assets[$Plugin]; $plugins = @{ $asset = $plugins[$asset] } }
 $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 foreach ($runtime in @('linux-x64','linux-arm64','win-x64')) {
     $catalogName = "manifest-$runtime.json"
@@ -43,12 +46,22 @@ foreach ($runtime in @('linux-x64','linux-arm64','win-x64')) {
             $names = @($archive.Entries | ForEach-Object FullName)
             if ($asset -eq 'DeletionQueue' -and @($names | Where-Object { $_ -match '(?i)skia' }).Count) { throw "Host Skia runtime must not be shipped: $name" }
             if (@($names | Where-Object { $_ -match '[/\\]|(?i)(^\.env|\.(key|db|pfx|p12)$)' }).Count) { throw "Unsafe archive entry: $name" }
-            foreach ($required in @('meta.json','LICENSE',"Jellyfin.Plugin.$asset.dll")) {
+            $requiredFiles = @('meta.json','LICENSE')
+            if ($asset -eq 'JellyfinManager') {
+                if ($entries[0].name -cne 'Jellyfin Manager' -or @($names | Where-Object { $_ -match 'sqlite|skia|^Microsoft\.EntityFrameworkCore|^MediaBrowser\.|^Jellyfin\.(Controller|Model)\.' }).Count) {
+                    throw "Invalid Manager identity or bundled host runtime: $name"
+                }
+                $requiredFiles += @('Jellyfin.Manager.dll','Jellyfin.Manager.deps.json','Jellyfin.Diagnostics.dll','Jellyfin.LibraryNotifications.dll',
+                    'hls.js.LICENSE','account-hub-THIRD-PARTY-NOTICES.md','discord-bridge-THIRD-PARTY-NOTICES.md')
+                $requiredFiles += @($catalogPlugins.Keys | ForEach-Object { "Jellyfin.Plugin.$_.dll" })
+            } else { $requiredFiles += "Jellyfin.Plugin.$asset.dll" }
+            foreach ($required in $requiredFiles) {
                 if (@($names | Where-Object { $_ -ceq $required }).Count -ne 1) { throw "Missing/duplicate required ZIP entry: $name/$required" }
             }
             $reader = [IO.StreamReader]::new($archive.GetEntry('meta.json').Open())
             try { $meta = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
             if ($meta.guid -ne $plugins[$asset] -or $meta.version -ne $version -or $meta.targetAbi -ne $targetAbi) { throw "Installed/catalog identity mismatch: $name" }
+            if ($asset -eq 'JellyfinManager' -and $meta.name -cne 'Jellyfin Manager') { throw "Invalid Manager name: $name" }
             if ($asset -in @('DeletionQueue','Notifications')) {
                 $native = if ($runtime -eq 'win-x64') { 'e_sqlite3.dll' } else { 'libe_sqlite3.so' }
                 if ($native -notin $names) { throw "Missing native SQLite runtime: $name" }

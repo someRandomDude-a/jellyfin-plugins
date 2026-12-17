@@ -65,6 +65,7 @@ jobs:
             $versionTag = $env:RELEASE_TAG
             if ($env:PLUGIN -ne 'all') { $env:RELEASE_TAG = "$env:PLUGIN/$versionTag" }
           }
+          if ([version]$versionTag.Substring(1) -ge [version]'2.0.0' -and $env:PLUGIN -ne 'all') { throw 'Manager requires a suite release.' }
           # Check an arbitrary selection using the protected branch's selector.
           # An older published source may not contain the current selector.
           $selector = git show "refs/remotes/origin/$($env:DEFAULT_BRANCH):scripts/resolve-release-source.ps1"
@@ -151,8 +152,32 @@ jobs:
           RUNTIME: ${{ matrix.runtime }}
         run: |
           $history = if ($env:PLUGIN -eq 'all') { @{} } else { @{ PreviousManifest = "previous/manifest-$env:RUNTIME.json" } }
+          if ([version]$env:VERSION_TAG.Substring(1) -ge [version]'2.0.0') { $env:PLUGIN = 'manager' }
           ./scripts/package.ps1 -Tag $env:VERSION_TAG -ReleaseTag $env:RELEASE_TAG -Plugin $env:PLUGIN -Repository $env:RELEASE_REPOSITORY -Runtime $env:RUNTIME -OutputDirectory artifacts/suite-packages @history
           Copy-Item artifacts/suite-packages/manifest.json "artifacts/suite-packages/manifest-$env:RUNTIME.json"
+      - name: Verify Manager clean installation and published upgrade
+        if: matrix.runtime == 'linux-x64'
+        shell: pwsh
+        env:
+          VERSION_TAG: ${{ needs.verify-ref.outputs.version_tag }}
+        run: |
+          if ([version]$env:VERSION_TAG.Substring(1) -lt [version]'2.0.0') { return }
+          $PSNativeCommandUseErrorActionPreference = $false
+          $failures = @()
+          node scripts/integration.mjs --manager --packages=artifacts/suite-packages --permissions-check --wiring-check --browser-workflows --diagnostics-ui --public-onboarding-ui
+          if ($LASTEXITCODE) { $failures += 'clean installation' }
+          foreach ($asset in 'AccountHub','DeletionQueue','DiscordBridge','Notifications','PrivateSyncPlay') {
+            $file = "$asset-1.3.1.0-linux-x64.zip"
+            New-Item -ItemType Directory -Force artifacts/published-131 | Out-Null
+            Invoke-WebRequest "https://github.com/${{ github.repository }}/releases/download/v1.3.1/$file" -OutFile "artifacts/published-131/$file" -TimeoutSec 120
+          }
+          node scripts/integration.mjs --manager --packages=artifacts/suite-packages --manager-upgrade=artifacts/published-131 --permissions-check --wiring-check
+          if ($LASTEXITCODE) { $failures += 'v1.3.1 upgrade' }
+          foreach ($module in 'AccountHub','DeletionQueue') {
+            node scripts/integration.mjs --manager --packages=artifacts/suite-packages --manager-upgrade=artifacts/published-131 "--upgrade-only=$module"
+            if ($LASTEXITCODE) { $failures += "$module partial upgrade" }
+          }
+          if ($failures.Count) { throw "Manager acceptance failed: $($failures -join ', ')" }
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: suite-packages-${{ matrix.runtime }}
@@ -248,6 +273,10 @@ jobs:
             if ($LASTEXITCODE) { throw 'Tag creation failed; no existing tag was replaced' }
           } else { throw 'Cannot inspect immutable tag' }
           git log -1 --format=%B | Set-Content release-notes.txt
+          if ($env:RELEASE_TAG -match '^v\d+\.' -and [version]$env:RELEASE_TAG.Substring(1) -ge [version]'2.0.0') {
+            $env:PLUGIN = 'Jellyfin Manager'
+            Add-Content release-notes.txt "`nBefore upgrading, stop Jellyfin, back up the complete installation, and move the old plugin binaries outside plugins. Keep the configurations, databases and keys. [Upgrade guide](https://github.com/$env:GH_REPO/blob/$env:RELEASE_SOURCE/docs/main/manager-upgrade.md)."
+          }
           Add-Content release-notes.txt "`nSelected plugins: $env:PLUGIN. Linux x64, Linux ARM64 and Windows x64."
           gh release create $env:RELEASE_TAG --verify-tag --draft --title "$env:PLUGIN $env:RELEASE_TAG" --notes-file release-notes.txt
           if ($LASTEXITCODE) { throw 'Release exists or creation failed; assets will not be overwritten' }

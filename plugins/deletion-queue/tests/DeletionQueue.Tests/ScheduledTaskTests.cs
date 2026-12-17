@@ -1,5 +1,7 @@
 using AccountHub.Api;
 using Jellyfin.Plugin.DeletionQueue;
+using MediaBrowser.Common.Configuration;
+using System.Reflection;
 using MediaBrowser.Model.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -8,11 +10,27 @@ namespace DeletionQueue.Tests;
 public sealed class ScheduledTaskTests
 {
     [Fact] public void DailyJobsHaveSeparateStableIdentitiesAndNoStartupDeletionTrigger() {
-        IScheduledTask[] tasks = [new RemovalMaintenanceTask(null!), new OverlayGenerationTask(null!)];
+        var paths = DispatchProxy.Create<IApplicationPaths, SchedulePaths>();
+        var presentation = new MediaPresentationService(null!, null!, null!, null!, paths, null!, TimeProvider.System);
+        IScheduledTask[] tasks = [new RemovalMaintenanceTask(new(null!, null!, presentation, TimeProvider.System)), new OverlayGenerationTask(presentation)];
         Assert.Equal(2, tasks.Select(t => t.Key).Distinct().Count());
         foreach (var task in tasks) { var trigger = Assert.Single(task.GetDefaultTriggers()); Assert.Equal(TaskTriggerInfoType.DailyTrigger, trigger.Type); }
         Assert.Equal(TimeSpan.FromHours(3).Ticks, Assert.Single(tasks[0].GetDefaultTriggers()).TimeOfDayTicks);
         Assert.Equal(TimeSpan.FromHours(4).Ticks, Assert.Single(tasks[1].GetDefaultTriggers()).TimeOfDayTicks);
+    }
+    public class SchedulePaths : DispatchProxy
+    {
+        protected override object? Invoke(MethodInfo? method, object?[]? args) =>
+            method?.Name == "get_DataPath" ? Path.GetTempPath() : throw new NotSupportedException();
+    }
+
+    [Fact] public async Task DisabledRequestsHaveNoTriggersOrManualExecution() {
+        IScheduledTask[] tasks = [new RemovalMaintenanceTask(), new OverlayGenerationTask()];
+        foreach (var task in tasks) {
+            Assert.False(Assert.IsAssignableFrom<IConfigurableScheduledTask>(task).IsEnabled);
+            Assert.Empty(task.GetDefaultTriggers());
+            await Assert.ThrowsAsync<InvalidOperationException>(() => task.ExecuteAsync(new Progress<double>(), default));
+        }
     }
     [Fact] public async Task MissingUnavailableOrMalformedRuleProviderNeverAuthorizesProgress() {
         var request = new AutomaticRuleCheck(Guid.NewGuid(), Guid.NewGuid(), "rule");

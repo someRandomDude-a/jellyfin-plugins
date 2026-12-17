@@ -2,9 +2,9 @@
 
 ## Setup and ownership
 
-Install standalone Notifications from the [platform catalog](../../README.md#installation-and-upgrades)
-and restart Jellyfin. It owns the shared inbox, personal preferences, Web Push and
-library observer without requiring Hub. Discord delivery additionally needs Bridge;
+[Install Jellyfin Manager](../../README.md#installation-and-upgrades) and open
+**Dashboard → Jellyfin Manager → Notifications**. This module owns the shared
+inbox, preferences, Web Push and library observer. Discord delivery needs Bridge;
 personal DMs need a verified Hub identity link and an administrator-configured route.
 Library capture is opt-in and never announces an existing library on installation.
 See [producer contracts](notification-producer-api.md) for developer integration.
@@ -192,7 +192,7 @@ storage and keys. Interim unmarked schema 2 and interim schema 3 are unsupported
 do not renumber them to force an upgrade. Do not downgrade this storage, edit claim states or use an old backup
 to repeat an uncertain delivery. Physical-device delivery has not been certified.
 
-Use **Dashboard → Plugins → Notifications → Notification types**, grouped
+Use **Dashboard → Jellyfin Manager → Notifications → Notification types**, grouped
 by producer and type. Each type shows its server delivery default and explains when
 it fires. **Save defaults** sets the default mode, inbox/push and Discord DM choices.
 **Save layout** controls presentation, including **Important Push popup duration (seconds)**.

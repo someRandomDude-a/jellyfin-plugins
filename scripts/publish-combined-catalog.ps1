@@ -1,9 +1,14 @@
 param([Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')][string]$Repository,
-    [Parameter(Mandatory)][string]$Directory, [switch]$AllPlugins)
+    [Parameter(Mandatory)][string]$Directory, [switch]$AllPlugins, [switch]$Manager)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'catalog-plugins.ps1')
 $suiteIdentities = @($catalogPlugins.Values | ForEach-Object { ([guid]$_).ToString() } | Sort-Object)
 $retiredIdentities = @($retiredCatalogPlugins.Values | ForEach-Object { ([guid]$_).ToString() })
+if ($Manager) {
+    if (!$AllPlugins) { throw 'Manager must replace the complete suite.' }
+    $retiredIdentities += $suiteIdentities
+    $suiteIdentities = @($managerIdentity)
+}
 function Api([string]$Path, $Body = $null, [string]$Method = 'POST') {
     if ($null -eq $Body) { $text = gh api "repos/$Repository/$Path" }
     else { $text = ($Body | ConvertTo-Json -Depth 30 -Compress) | gh api --method $Method "repos/$Repository/$Path" --input - }
@@ -72,6 +77,9 @@ try {
                 }
             }
             $merged = Join-Path $work $path
+            if (!$Manager -and (Test-Path $previous) -and @((Get-Content $previous -Raw | ConvertFrom-Json) | Where-Object guid -eq $managerIdentity).Count) {
+                throw 'Standalone modules cannot be reinstated in a Manager catalog.'
+            }
             # Retired plugin entries stay in git history but are no longer
             # installable or advertised by the published catalogs.
             & (Join-Path $PSScriptRoot 'merge-plugin-catalog.ps1') -Incoming (Join-Path $Directory $path) -Previous $previous -Output $merged -ExcludeIdentity $retiredIdentities

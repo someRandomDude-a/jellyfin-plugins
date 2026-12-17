@@ -11,11 +11,12 @@
     max-block-size: calc(100dvh - 2em);
 }
 .privateSyncPlayDialog { flex-direction: column; box-sizing: border-box; }
-.privateSyncPlayDialog .formDialogHeader { display: flex; align-items: center; gap: 1em; flex: 0 0 auto; }
+.privateSyncPlayDialog .formDialogHeader { display: flex; align-items: center; gap: .75em; flex: 0 0 auto; border-block-end: 1px solid color-mix(in srgb,currentColor 13%,transparent); }
+.privateSyncPlayDialog .formDialogHeader :is(h1,h2,h3) { margin-block: .25em; font-size: 1.15em; overflow-wrap: anywhere; }
 .privateSyncPlayDialog .formDialogContent { overflow: auto; min-block-size: 0; overscroll-behavior: contain; }
 .privateSyncPlayDialog .dialogContentInner { display: flex; flex-direction: column; gap: .75em; }
 .privateSyncPlayDialog .privateSyncPlaySection { padding-block: .5em; }
-.privateSyncPlayDialog .privateSyncPlayDisclosure { padding-block: .65em; border-block-start: 1px solid var(--theme-border-color, currentColor); }
+.privateSyncPlayDialog .privateSyncPlayDisclosure { padding-block: .3em; border-block-start: 1px solid var(--theme-border-color, color-mix(in srgb,currentColor 16%,transparent)); }
 .privateSyncPlayDialog .privateSyncPlayDisclosure > summary { cursor: pointer; font-weight: 600; padding: .35em 0; }
 .privateSyncPlayDialog .privateSyncPlayDisclosure[open] > summary { margin-block-end: .75em; }
 .privateSyncPlayDialog .sectionTitle, .privateSyncPlayDialog .fieldDescription { margin-block: .4em; }
@@ -103,7 +104,17 @@ html:has(.privateSyncPlayWorkspace[open]) { overflow: hidden; overscroll-behavio
 .privateSyncPlayWorkspace .privateSyncPlayCreateActions > .emby-button { flex: 0 0 auto; min-block-size: 2.65rem; }
 .privateSyncPlayWorkspace .privateSyncPlayInviteRow .inputLabel { position: absolute; inline-size: 1px; block-size: 1px; clip-path: inset(50%); overflow: hidden; }
 .privateSyncPlayWorkspace .privateSyncPlayFieldGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5em .65em; align-items: start; }
-.privateSyncPlayWorkspace .privateSyncPlayCreateGrid { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.privateSyncPlayWorkspace .privateSyncPlayCreateGrid { grid-template-columns: minmax(0, 3fr) minmax(min(100%,11em), 2fr); }
+.privateSyncPlayCreateGrid .selectContainer:has(.pspVisibility) :is(select,.selectArrowContainer) { position:absolute; clip-path:inset(50%); width:1px; height:1px; margin:0; padding:0; }
+.pspVisibility { display:grid; grid-template-columns:1fr 1fr; position:relative; isolation:isolate; border:1px solid color-mix(in srgb,currentColor 20%,transparent); border-radius:.75em; }
+.pspVisibility span { text-align:center; cursor:pointer; padding:.7em .2em; font-size:.9em; }
+.pspVisibility::before { content:""; z-index:-1; position:absolute; inset-block:2px; inset-inline-start:2px; width:calc(50% - 4px); border-radius:.6em; background:color-mix(in srgb,var(--theme-primary-color,currentColor) 20%,transparent); outline:1px solid currentColor; }
+select:has(option:nth-child(2):checked) ~ .pspVisibility::before { inset-inline-start:calc(50% + 2px); }
+select:has(option:first-child:checked) ~ .pspVisibility span:first-child,
+select:has(option:last-child:checked) ~ .pspVisibility span:last-child { font-weight:700; }
+select:focus-visible ~ .pspVisibility { outline:2px solid currentColor; outline-offset:2px; }
+select:disabled ~ .pspVisibility { opacity:.55; pointer-events:none; }
+@media (prefers-reduced-motion:no-preference) { .pspVisibility::before { transition:inset-inline-start .18s ease-out; } }
 .privateSyncPlayCreateGrid > :only-child { grid-column: 1 / -1; }
 .privateSyncPlayLauncher:has(> svg) { min-inline-size: 2.75rem; min-block-size: 2.75rem; }
 .privateSyncPlayCreateGrid > :only-child { grid-column: 1 / -1; }

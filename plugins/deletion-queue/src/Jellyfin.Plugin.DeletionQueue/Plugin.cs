@@ -11,6 +11,11 @@ namespace Jellyfin.Plugin.DeletionQueue;
 
 // No BasePlugin<T>: its catch-and-reset configuration loader is inappropriate for authorization state.
 // All settings are revisioned inside the authenticated plugin-owned store instead.
+#if MANAGER
+public static class Plugin
+{
+    public static IEnumerable<PluginPageInfo> GetPages() => Pages();
+#else
 public sealed class Plugin : BasePlugin, IHasWebPages
 {
     public Plugin()
@@ -23,30 +28,36 @@ public sealed class Plugin : BasePlugin, IHasWebPages
     public override string Name => GetType().Assembly.GetCustomAttribute<AssemblyTitleAttribute>()!.Title;
     public override string Description => GetType().Assembly.GetCustomAttribute<AssemblyDescriptionAttribute>()!.Description;
 
-    public IEnumerable<PluginPageInfo> GetPages()
+    public IEnumerable<PluginPageInfo> GetPages() => Pages();
+#endif
+
+    private static IEnumerable<PluginPageInfo> Pages()
     {
+        var web = typeof(Plugin).Namespace + ".Web.";
         yield return new PluginPageInfo
         {
             Name = "DeletionQueueAdmin", DisplayName = "Deletion Requests", EnableInMainMenu = true,
-            MenuIcon = "delete", EmbeddedResourcePath = GetType().Namespace + ".Web.admin.html"
+            MenuIcon = "delete", EmbeddedResourcePath = web + "admin.html"
         };
-        yield return new PluginPageInfo
-        { Name = "DeletionQueueAdmin.js", EmbeddedResourcePath = GetType().Namespace + ".Web.admin.js" };
-        yield return new PluginPageInfo { Name = "DeletionQueueArrConnections.js", EmbeddedResourcePath = GetType().Namespace + ".Web.arr-connections.js" };
-        yield return new PluginPageInfo { Name = "DeletionQueueWorkflows.js", EmbeddedResourcePath = GetType().Namespace + ".Web.workflows.js" };
-        yield return new PluginPageInfo { Name = "DeletionQueueWorkspace.js", EmbeddedResourcePath = GetType().Namespace + ".Web.workspace.js" };
-        yield return new PluginPageInfo { Name = "DeletionQueueRules.js", EmbeddedResourcePath = GetType().Namespace + ".Web.rules.js" };
-        yield return new PluginPageInfo { Name = "DeletionQueueRulesEngine.js", EmbeddedResourcePath = GetType().Namespace + ".Web.rules-engine.js" };
-        yield return new PluginPageInfo { Name = "DeletionQueueRulesCircuit.js", EmbeddedResourcePath = GetType().Namespace + ".Web.rules-circuit.js" };
-        yield return new PluginPageInfo { Name = "DeletionQueueRulesRouting.js", EmbeddedResourcePath = GetType().Namespace + ".Web.rules-routing.js" };
-        yield return new PluginPageInfo { Name = "DeletionQueueTimeline.js", EmbeddedResourcePath = GetType().Namespace + ".Web.timeline.js" };
+        yield return new PluginPageInfo { Name = "DeletionQueueAdmin.js", EmbeddedResourcePath = web + "admin.js" };
+        yield return new PluginPageInfo { Name = "DeletionQueueArrConnections.js", EmbeddedResourcePath = web + "arr-connections.js" };
+        yield return new PluginPageInfo { Name = "DeletionQueueWorkflows.js", EmbeddedResourcePath = web + "workflows.js" };
+        yield return new PluginPageInfo { Name = "DeletionQueueWorkspace.js", EmbeddedResourcePath = web + "workspace.js" };
+        yield return new PluginPageInfo { Name = "DeletionQueueRules.js", EmbeddedResourcePath = web + "rules.js" };
+        yield return new PluginPageInfo { Name = "DeletionQueueRulesEngine.js", EmbeddedResourcePath = web + "rules-engine.js" };
+        yield return new PluginPageInfo { Name = "DeletionQueueRulesCircuit.js", EmbeddedResourcePath = web + "rules-circuit.js" };
+        yield return new PluginPageInfo { Name = "DeletionQueueRulesRouting.js", EmbeddedResourcePath = web + "rules-routing.js" };
+        yield return new PluginPageInfo { Name = "DeletionQueueTimeline.js", EmbeddedResourcePath = web + "timeline.js" };
         yield return new PluginPageInfo { Name = "DeletionQueueAdminUI.js", EmbeddedResourcePath = "Suite.Web.admin-ui.js" };
-        yield return new PluginPageInfo { Name = "DeletionQueuePresentation.js", EmbeddedResourcePath = GetType().Namespace + ".Web.presentation.js" };
-        yield return new PluginPageInfo { Name = "DeletionQueueOverlayEditor.js", EmbeddedResourcePath = GetType().Namespace + ".Web.overlay-editor.js" };
+        yield return new PluginPageInfo { Name = "DeletionQueuePresentation.js", EmbeddedResourcePath = web + "presentation.js" };
+        yield return new PluginPageInfo { Name = "DeletionQueueOverlayEditor.js", EmbeddedResourcePath = web + "overlay-editor.js" };
     }
 }
 
-public sealed class ServiceRegistrator : IPluginServiceRegistrator
+public sealed class ServiceRegistrator
+#if !MANAGER
+    : IPluginServiceRegistrator
+#endif
 {
     public void RegisterServices(IServiceCollection services, IServerApplicationHost applicationHost)
     {

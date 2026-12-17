@@ -36,7 +36,7 @@ public sealed class DiscordIdentityTests
         public UserPolicy Read(Guid id) => throw new NotSupportedException();
         public Task WriteManagedAsync(Guid actor, Guid id, JsonElement patch, CancellationToken ct) => throw new NotSupportedException();
     }
-    private sealed class Fixture : IAsyncDisposable
+    internal sealed class Fixture : IAsyncDisposable
     {
         public readonly StoreFixture Hub = new();
         public readonly string Discord = "123456789012345678";
@@ -45,6 +45,7 @@ public sealed class DiscordIdentityTests
         public ServiceProvider Services = null!;
         public PluginStore Lifecycle = null!;
         public PluginSettingsService Settings = null!;
+        public AccountService Accounts = null!;
         public DiscordLinkService Links = null!;
         public DiscordIdentity Identity = null!;
         public InviteDefaultsService Defaults = null!;
@@ -65,7 +66,7 @@ public sealed class DiscordIdentityTests
                 }).BuildServiceProvider();
             var userService = new JellyfinUserService(Services);
             var audit = new AuditService(Lifecycle, NullLogger<AuditService>.Instance);
-            var accounts = new AccountService(Lifecycle,userService,audit,Settings,null!,NullLogger<AccountService>.Instance);
+            var accounts = Accounts = new AccountService(Lifecycle,userService,audit,Settings,null!,NullLogger<AccountService>.Instance);
             Links = new(Hub.Store,Hub.Clock);
             Defaults = new(Hub.Store,new CommandGate(Hub.Store,Hub.Clock),Hub.Clock);
             Groups = new(Hub.Paths,new Native(),Hub.Store,Hub.Clock);

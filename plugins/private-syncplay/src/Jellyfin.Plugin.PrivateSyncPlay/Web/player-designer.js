@@ -3,7 +3,7 @@
     const page = document.getElementById('privateSyncPlayPlayerSettings');
     if (!page || page.dataset.initialized) return;
     page.dataset.initialized = 'true';
-    const id = '09514a9e-f7a0-4c5a-91bc-3a46338298ca', form = page.querySelector('form');
+    const id = page.dataset.managerId || '09514a9e-f7a0-4c5a-91bc-3a46338298ca', form = page.querySelector('form');
     const labels = { title:'Video title', position:'Read-only position', volume:'Local volume', mute:'Local mute', subtitles:'Text subtitle selection', fullscreen:'Fullscreen' };
     const defaults = () => ({ Features:['title','position','volume','mute','subtitles','fullscreen'], Controls:['mute','volume','subtitles','fullscreen'] });
     const copy = x => JSON.parse(JSON.stringify(x));
@@ -128,9 +128,8 @@
             const mode = action('Try viewing controls', tools, () => { editing = !editing; mode.querySelector('span').textContent = editing ? 'Try viewing controls' : 'Edit layout'; preview(); });
             const grid = UI.element('div', null, panel, 'privateSyncPlayDesignerGrid');
             const canvas = UI.element('section', null, grid, 'privateSyncPlayDesignerCanvas');
-            UI.element('h3', 'Player preview', canvas, 'sectionTitle');
             canvasStatus = UI.status(canvas,'pspPlayerCanvasStatus');
-            const size = UI.select('Preview viewport', ['Fit canvas','Wide player','Narrow player'], 'Fit canvas', canvas, 'pspPlayerViewport');
+            const size = UI.select('Preview', [{value:'Fit canvas',label:'Fit'},{value:'Wide player',label:'Wide'},{value:'Narrow player',label:'Narrow'}], 'Fit canvas', tools, 'pspPlayerViewport');
             const viewport = UI.element('div', null, canvas, 'privateSyncPlayPreviewViewport');
             frame = UI.element('iframe', null, viewport, 'privateSyncPlayPlayerPreview'); frame.title = 'Live isolated guest player preview';
             const viewportHelp = UI.element('p', 'Fit uses the available width. Wide and narrow previews scroll inside the canvas.', canvas, 'fieldDescription'); viewportHelp.setAttribute('data-help-details', 'Preview sizes');
@@ -161,8 +160,9 @@
                 const c = catalog.find(c => c.id === choose.value); if (!c || draft.Controls.includes(c.id) || draft.Controls.length >= 24) return;
                 edit(() => { draft.Controls.push(c.id); if (!draft.Features.includes(c.feature)) draft.Features.push(c.feature); current = {control:c.id,feature:c.feature}; });
             }).id = 'pspPlayerAdd';
-            discardButton = action('Discard unsaved layout', panel, () => { draft = copy(saved); history = []; future = []; current = null; sync(); }); discardButton.id = 'pspPlayerDiscard';
-            saveButton = UI.button('Save guest player', panel, null, 'primary'); saveButton.type = 'submit'; saveButton.id = 'pspPlayerSave';
+            const actions = UI.element('div', null, panel, 'privateSyncPlayUserToolbar');
+            saveButton = UI.button('Save guest player', actions, null, 'primary'); saveButton.type = 'submit'; saveButton.id = 'pspPlayerSave';
+            discardButton = action('Discard unsaved layout', actions, () => { draft = copy(saved); history = []; future = []; current = null; sync(); }); discardButton.id = 'pspPlayerDiscard';
             feedback = UI.status(form,'pspPlayerResult'); sync();
         } catch { form.replaceChildren(); const text = document.createElement('p'); text.setAttribute('role','alert'); text.textContent = 'Could not load the player designer. An administrator account and the active plugin are required. Reload to retry.'; form.append(text); }
     }

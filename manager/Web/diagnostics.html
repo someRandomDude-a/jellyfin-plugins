@@ -1,0 +1,41 @@
+<div id="jmDiagnostics" data-role="page" class="page type-interior pluginConfigurationPage suiteAdmin">
+  <div data-role="content"><div class="content-primary">
+    <!-- navigation -->
+    <h1 class="sectionTitle">Diagnostics</h1>
+    <label class="selectLabel" for="jmSource">Section</label>
+    <select class="emby-select" id="jmSource"><!-- sources --></select>
+    <section data-results aria-live="polite"></section>
+  </div></div>
+  <script src="configurationpage?name=ManagerAdminUI.js"></script>
+  <script>
+    (() => {
+      const page = document.getElementById('jmDiagnostics');
+      if (!page || page.dataset.mounted) return;
+      page.dataset.mounted = 'true';
+      const select = page.querySelector('select'), results = page.querySelector('[data-results]');
+      let dispose;
+      function clear() {
+        dispose?.();
+        dispose = undefined;
+        results.replaceChildren();
+      }
+      function show() {
+        if (dispose || select.disabled) return;
+        const panel = document.createElement('div');
+        results.replaceChildren(panel);
+        dispose = window.SuiteAdminUI?.mountDiagnostics(panel, select.value);
+        if (!dispose) results.textContent = 'Diagnostics unavailable. Reload the page.';
+      }
+      select.addEventListener('change', () => { clear(); show(); });
+      page.addEventListener('viewhide', clear);
+      page.addEventListener('viewdestroy', clear);
+      page.addEventListener('viewshow', show);
+      page.addEventListener('suite-session-changed', () => {
+        clear();
+        select.disabled = true;
+        results.textContent = 'Account changed. Reload Diagnostics.';
+      });
+      show();
+    })();
+  </script>
+</div>

@@ -18,7 +18,7 @@ public sealed class AssetsController(NativeWebStyles styles) : ControllerBase
         var stream = typeof(AssetsController).Assembly.GetManifestResourceStream("AccountHub.Web." + file);
         return stream is null ? NotFound() : File(stream, file.EndsWith(".css", StringComparison.Ordinal) ? "text/css" : "text/javascript");
     }
-    [HttpGet("reset"), HttpGet("discord/link")]
+    [HttpGet("reset"), HttpGet("discord/link"), HttpGet("confirm-email")]
     public IActionResult PublicPage()
     {
         Response.Headers.CacheControl = "no-store";
@@ -28,7 +28,8 @@ public sealed class AssetsController(NativeWebStyles styles) : ControllerBase
         var basePath = WebUtility.HtmlEncode(Request.PathBase + "/AccountHub/");
         var kind = Request.Path.Value?.EndsWith("/reset", StringComparison.OrdinalIgnoreCase) == true ? "reset" : "link";
         var theme = WebUtility.HtmlEncode(styles.Theme);
-        var heading=kind=="reset"?"Reset password":"Link Discord account";
+        if (Request.Path.Value?.EndsWith("/confirm-email", StringComparison.OrdinalIgnoreCase) == true) kind = "email";
+        var heading=kind=="reset"?"Reset password":kind=="email"?"Confirm security email":"Link Discord account";
         return Content($"<!doctype html><html lang=\"en\" class=\"theme-{theme}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><base href=\"{basePath}\"><title>{heading}</title><link rel=\"stylesheet\" href=\"assets/native.css\">{styles.ThemeLink}<link rel=\"stylesheet\" href=\"../Branding/Css\"><link rel=\"stylesheet\" href=\"assets/workspace.css\"></head><body><main class=\"accountHubPublic content-primary\" data-page=\"{kind}\"><h1>{heading}</h1><p role=\"status\" aria-live=\"polite\" class=\"hubPublicStatus\">Loading…</p><div class=\"hubPublicContent\"></div></main><script src=\"assets/public.js\" defer></script></body></html>", "text/html; charset=utf-8");
     }
 

@@ -67,6 +67,7 @@
                 function refreshAvailability() {
                     const webhook = fields.channel.value() === 'webhook';
                     const unavailable = !webhook && !discordAvailable;
+                    fields.channel.input.dataset.choices = '';
                     fields.channel.input.querySelector('option[value="discord"]').disabled = !discordAvailable;
                     for (const name of ['destination', 'directMessage']) fields[name].input.disabled = unavailable;
                     grid.hidden = unavailable;
@@ -267,7 +268,8 @@
                     const studio = make('details'), studioRoot = make('div'); studio.append(make('summary', 'Notification Studio'), studioRoot); section.append(studio);
                     let studioCleanup;
                     studio.addEventListener('toggle', () => { if (disposed || !studio.open || studioCleanup) return; if (!window.NotificationStudio) { studioRoot.textContent = 'Open Notifications in Dashboard → Plugins to use the full studio.'; return; } studioCleanup = window.NotificationStudio.mount(studioRoot, simulated, canvas, value => { canvas = value; drawPreview(); }); studios.push(() => { studioCleanup?.(); studioCleanup = null; }); });
-                    const density = control('Layout', type.layout.density, ['compact', 'standard']);
+                    const density = control('Layout', type.layout.density, [{value:'compact',label:'Compact'}, {value:'standard',label:'Standard'}]);
+                    density.input.dataset.choices = '';
                     const length = control('Summary length', type.layout.summaryLength, null, '60–300 characters. Full details remain available when expansion is enabled.'); length.input.min = 60; length.input.max = 300;
                     const expand = control('Expandable details', type.layout.expandable);
                     const message = control('Message template', type.layout.messageTemplate || '', null, 'Optional plain text. Use {media} for the title and {days} for a removal delay. Blank keeps the plugin message.'); message.input.maxLength = 400;

@@ -1,6 +1,7 @@
 # Canonical identities for the plugins a suite release publishes.
 # History and source for retired plugins stay in git, but their entries are no
 # longer published to the installable catalogs or the release metadata.
+$managerIdentity = '280b0e25-bd86-4b8e-bd44-5d78ef04547d'
 $catalogPlugins = [ordered]@{
     AccountHub      = 'bc9c3d3e-6da3-4ee5-91cd-c429d58ad901'
     Notifications   = 'c18d78ec-4b70-47cf-a0d2-936d987c37ba'

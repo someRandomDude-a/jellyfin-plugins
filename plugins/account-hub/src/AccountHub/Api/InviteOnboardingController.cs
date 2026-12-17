@@ -86,7 +86,15 @@ public sealed class InviteOnboardingController(InviteOnboardingService invites, 
             async token => JsonSerializer.SerializeToElement(await invites.ReconcileAsync(id, token), Contracts.Wire.Options), ct: ct);
     });
     [AllowAnonymous, HttpPost("public/v1/invites/lookup")]
-    public Task<IActionResult> Lookup(JsonElement body, CancellationToken ct) => Run(async () => { var raw = PublicToken(body); return await invites.LookupAsync(raw, ct, body.TryGetProperty("claimId", out var claim) ? claim.GetGuid() : null); });
+    public Task<IActionResult> Lookup(JsonElement body, CancellationToken ct) => Run(async () =>
+    {
+        var raw = PublicToken(body);
+        var result = await invites.LookupAsync(raw, ct, body.TryGetProperty("claimId", out var claim) ? claim.GetGuid() : null);
+        if (!await HttpContext.RequestServices.GetRequiredService<SecurityMail>().Available(ct)) return result;
+        var data = JsonSerializer.SerializeToNode(result)!.AsObject();
+        data["emailEnabled"] = true;
+        return data;
+    });
     [AllowAnonymous, HttpPost("public/v1/invites/discord")]
     public Task<IActionResult> DiscordProof(JsonElement body, CancellationToken ct) => Run(async () =>
     {
@@ -112,13 +120,23 @@ public sealed class InviteOnboardingController(InviteOnboardingService invites, 
             throw new HubException("invalid_request", "Invalid invitation signup");
         InviteOnboardingService.ValidateUsername(username);
         var resume = Request.Path.Value?.EndsWith("/resume", StringComparison.Ordinal) == true;
-        return await creationQueue.RunHubAsync(async () =>
+        var email = body.TryGetProperty("email", out var supplied) ? supplied.GetString() : null;
+        if (!string.IsNullOrEmpty(email) && !SecuritySmtp.Address(email)) throw new ArgumentException();
+        var result = await creationQueue.RunHubAsync(async () =>
         {
             if (!await host.LocalPasswordFlowsAllowedAsync(ct)) throw new SecurityFailure("password_login_disabled", 403);
             return resume
                 ? await invites.ResumeAsync(raw, claim, username, password, ct)
                 : await invites.RedeemAsync(raw, claim, username, password, ct);
         }, ct);
+        if (result is InviteOnboardingService.CompletedSignup signup && !string.IsNullOrEmpty(email))
+        {
+            var sent = false;
+            try { sent = await HttpContext.RequestServices.GetRequiredService<SecurityMail>().Begin(signup.AccountId, email, true, ct); }
+            catch { /* Signup is committed. Never retry account creation for a mail failure. */ }
+            return new { signup.status, signup.message, sent };
+        }
+        return result;
     });
     private string PublicToken(JsonElement body)
     {
@@ -149,6 +167,7 @@ public sealed class InviteOnboardingController(InviteOnboardingService invites, 
             <div class="readOnlyContent margin-auto-x"><div class="padded-left padded-right flex align-items-center justify-content-center"><h1 class="sectionTitle">Accept invitation</h1></div><p id="invite-status" role="status" aria-live="polite">Loading invitation…</p></div>
             <form id="invite-form" class="manualLoginForm margin-auto-x" hidden>
             <div class="inputContainer"><label class="inputLabel" for="invite-username">Choose username</label><input is="emby-input" class="emby-input" id="invite-username" autocomplete="username" maxlength="64" required></div>
+            <div class="inputContainer" hidden><label class="inputLabel" for="invite-email">Security email (optional)</label><input class="emby-input" id="invite-email" type="email" autocomplete="email" maxlength="254" disabled><small>Confirm by email for 2FA and password resets.</small></div>
             <div class="inputContainer"><label class="inputLabel" for="invite-password">Choose password</label><input is="emby-input" class="emby-input" id="invite-password" type="password" autocomplete="new-password" maxlength="1024" required></div>
             <div class="inputContainer"><label class="inputLabel" for="invite-confirm">Confirm password</label><input is="emby-input" class="emby-input" id="invite-confirm" type="password" autocomplete="new-password" maxlength="1024" required></div>
             <button is="emby-button" class="raised button-submit block emby-button" type="submit">Create my account</button></form>

@@ -29,6 +29,14 @@ function field(name, value, metadata = {}) {
     const root = make('div'); root.className = 'inputContainer hubField'; const id = 'hub-' + uuid(), label = make('label', metadata.label || title(name)); label.className = 'inputLabel'; label.htmlFor = id;
     let input;
     if (metadata.values) { input = make('select'); for (const item of metadata.values) { const option = make('option', metadata.labels?.[item] || (item === null ? 'Inherit' : item)); option.value = item === null ? '' : item; input.append(option); } input.value = value ?? ''; }
+    else if (metadata.toggle) {
+        root.className = 'checkboxContainer hubField';
+        input = document.createElement('input'); input.type = 'checkbox'; input.checked = value;
+        input.setAttribute('role', 'switch'); input.id = id;
+        label.className = ''; label.replaceChildren(input, make('span', name));
+        root.append(label);
+        return { root, input, value: () => input.checked };
+    }
     else { input = make('input'); input.type = typeof value === 'boolean' ? 'checkbox' : typeof value === 'number' || name === 'MaxParentalRating' ? 'number' : metadata.secret ? 'password' : 'text'; if (input.type === 'checkbox') { input.setAttribute('is', 'emby-checkbox'); input.className = 'emby-checkbox'; input.checked = value; root.className = 'checkboxContainer hubField'; } else input.value = Array.isArray(value) ? value.join(', ') : value ?? ''; }
     input.id = id; input.autocomplete = metadata.secret ? 'new-password' : 'off'; if (metadata.min !== undefined) input.min = metadata.min; if (metadata.max !== undefined) input.max = metadata.max;
     if (metadata.help) root.dataset.help = metadata.help;
@@ -83,6 +91,8 @@ function resultSummary(result) {
     return 'Saved.';
 }
 function changeDescription(path, payload) {
+    if (path.startsWith('profile/email/')) return 'Send a confirmation to ' + payload.email;
+    if (path === 'profile/settings') return 'Save account options';
     const operation = path.split('/').at(-1), labels = { 'user.enable': 'Enable account', 'user.disable': 'Disable account', 'user.sessions.revoke': 'Revoke account sessions', 'user.discord.unlink': 'Unlink Discord', 'policy.apply': 'Apply reviewed access', 'policy.rollback': 'Restore saved access', 'group.save': 'Save access template', 'group.copy-user': 'Create template', 'group.delete': 'Delete unused template', assign: 'Save group assignment', apply: 'Apply reviewed group access', reset: 'Reset reviewed group access', rollback: 'Restore saved group access', 'settings.public-url': 'Change public URL', 'settings.library': 'Change library notifications' };
     const label = labels[operation] || (path.startsWith('invites') ? 'Update invitation' : path === 'invite-defaults' ? 'Change invitation permissions' : 'Confirm account settings');
     const count = payload?.payload?.userIds?.length || payload?.payload?.targets?.length;
@@ -118,18 +128,20 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
     let active = new AbortController(), state, dependencies = [], selectedTab = 'People', cleanup, generation = 0, skip = 0;
     const status = root.querySelector('.hubMessage'), content = root.querySelector('.hubContent'), tabs = root.querySelector('.hubTabs');
     const names = ['People', 'Access templates', 'Invitations', 'Security', 'Audit', 'Settings', 'Diagnostics'];
-    function invitationDestination() {
+    function sectionDestination() {
         const [path, query] = location.hash.split('?');
         if (path !== '#/configurationpage') return null;
         const values = new URLSearchParams(query);
         const id = values.get('invite');
         if (values.get('name') !== 'AccountHub') return null;
         if (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id ?? '')) return { invitationId: id.toLowerCase() };
+        if (values.get('section') === 'templates') return { tab: 'Access templates' };
+        if (values.get('section') === 'settings') return { tab: 'Settings' };
         return values.get('section') === 'invitation-settings' ? { showSettings: true } : null;
     }
     let inviteScript;
     async function request(path, method = 'GET', payload, proof = false, lifetime) {
-        const requireSession = () => { if (client.accessToken() !== sessionToken) { hidden(); status.textContent = 'Account changed. Reopen Account Hub.'; throw new DOMException('Account changed', 'AbortError'); } };
+        const requireSession = () => { if (client.accessToken() !== sessionToken) { hidden(); status.textContent = 'Account changed. Reopen Accounts.'; throw new DOMException('Account changed', 'AbortError'); } };
         requireSession();
         const scope = generation, signal = lifetime || active.signal; let grant;
         if (signal.aborted) throw new DOMException('View closed', 'AbortError');
@@ -360,6 +372,20 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
                   secondary.append(button(user.disabled ? 'Enable' : 'Disable', async () => { await command(user.disabled ? 'user.enable' : 'user.disable', { userId: user.id }); await load(); }), button('Revoke sessions', async () => { await command('user.sessions.revoke', { userId: user.id }); }));
                   if(user.discordLinked)secondary.append(button('Unlink Discord',async()=>{await command('user.discord.unlink',{userId:user.id});await load();}));
                   actions.append(primary, secondary);
+                  if (state.securityEmail && !protectedUser && !user.disabled) {
+                      const editor = make('details'), email = field('New security email', '');
+                      email.input.type = 'email'; email.input.required = true; email.input.maxLength = 254;
+                      const send = button('Send confirmation', async () => {
+                          if (!email.input.reportValidity() || send.disabled) return;
+                          send.disabled = true;
+                          try {
+                              await request('profile/email/' + user.id, 'POST', {email:email.value.trim()}, true);
+                              email.input.value = ''; editor.open = false;
+                              status.textContent = 'Confirmation sent. The address changes after verification.';
+                          } finally { send.disabled = false; }
+                      });
+                      editor.append(make('summary','Security email'), email.root, send); actions.append(editor);
+                  }
                  const links = make('div');links.className='hubLinkedAccounts';
                   const linkState = (name, linked, linkedLabel) => {
                       const state = linked == null ? 'Unavailable' : linked ? linkedLabel : 'Not linked';
@@ -665,9 +691,10 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
             const message = make('p', provider?.fix || 'Check Jellyfin Security in Dashboard → Plugins.');
             panel.append(make('h2', 'Jellyfin Security'), statusBadge('Unavailable', 'warning'), message);
         }
-        const security = make('section'); security.className = 'suiteCard'; security.append(make('h2', 'Account Hub security')); content.append(security);
+        const security = make('section'); security.className = 'suiteCard'; security.append(make('h2', 'Account security')); content.append(security);
         const mirror = field('Extra verification level', state.stepUpLevelMirror, { values: ['Off', 'Destructive', 'AllConfigChanges', 'Everything'], labels: { Off: 'Confirmation only', Destructive: 'Destructive changes', AllConfigChanges: 'Configuration and destructive changes', Everything: 'All security-sensitive changes' } }), mode = field('Security alerts', state.securityAlertMode, { values: ['native', 'hub', 'both'], labels: { native: 'Jellyfin Security', hub: 'Account notifications', both: 'Both' } }), passwords = field('Local password login', state.passwordLoginPolicy, { values: ['auto', 'local_disabled', 'allow_local'], labels: { auto: 'Follow Jellyfin sign-in policy', local_disabled: 'Disable local passwords', allow_local: 'Allow if Jellyfin allows' }, help: 'Applies to invitations and recovery. Jellyfin sign-in rules still apply.' });
         mirror.root.dataset.help = 'Match Jellyfin Security manually. Lowering this level requires approval under the current level.';
+        mode.input.dataset.choices = '';
         security.append(mirror.root, mode.root, passwords.root, button('Save Security integration settings', async () => {
             const levels = ['Off', 'Destructive', 'AllConfigChanges', 'Everything'];
             const risk = levels.indexOf(mirror.value()) < levels.indexOf(state.stepUpLevelMirror) ? 'Destructive' : 'Configuration';
@@ -685,8 +712,59 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
     async function settings() {
         const general = make('section'); general.className = 'suiteCard'; content.append(general);
         const publicUrl = field('Public Jellyfin URL', state.publicBaseUrl || '', { help: 'HTTPS address for invitations, Discord linking and recovery. Include any path after the hostname.' });
-        general.append(make('h2', 'Public address'), publicUrl.root, button('Save public URL', async () => { await command('settings.public-url', { publicBaseUrl: publicUrl.value() }); }));
+        general.classList.add('hubUrlSettings');
+        general.append(make('h2','Public address'), publicUrl.root, button('Save public URL', async () => { await command('settings.public-url', { publicBaseUrl: publicUrl.value() }); }));
         const view = generation, signal = active.signal, seerrRoot = make('section'); seerrRoot.className = 'suiteCard'; general.after(seerrRoot);
+        const profile = make('section'); profile.className = 'suiteCard'; general.after(profile);
+        const config = await request('profile/settings');
+        if (view !== generation || signal.aborted) return;
+        const rename = field('Allow members to change their sign-in name', config.rename, {toggle:true});
+        const enabled = field('Enable security email', config.enabled, {toggle:true});
+        const signedOut = field('Allow email confirmation while signed out', config.signedOut, {toggle:true});
+        const server = field('SMTP server', config.host), sender = field('From address', config.sender);
+        const port = field('Connection', config.port, {values:['465','587'], labels:{465:'TLS · 465',587:'STARTTLS · 587'}});
+        port.input.dataset.choices = '';
+        const login = field('SMTP username', config.login), password = field('SMTP password', '', {secret:true});
+        sender.input.type = 'email';
+        if (config.enabled) password.input.placeholder = 'Leave blank to keep';
+        signal.addEventListener('abort', () => { password.input.value = ''; }, {once:true});
+        const grid = make('div'); grid.className = 'hubGrid';
+        grid.append(server.root, port.root, login.root, password.root, sender.root);
+        const smtp = make('div'), note = make('p'); note.setAttribute('role','status');
+        smtp.append(make('p', 'For 2FA and password resets. Save a public HTTPS URL above before enabling.'),
+            grid, signedOut.root, make('small', 'Password changes still require a verified Jellyfin session.'));
+        const save = button('Save account options', async () => {
+            if (save.disabled) return;
+            if (enabled.value()) {
+                for (const item of [server, sender, login, password]) {
+                    item.input.required = item !== password || !config.enabled || config.host !== server.value() || config.port !== Number(port.value()) || config.login !== login.value();
+                    if (!item.input.reportValidity()) return;
+                }
+            }
+            save.disabled = true;
+            note.textContent = enabled.value() ? 'Checking SMTP…' : '';
+            const payload = {revision:config.revision, rename:rename.value(), enabled:enabled.value(), signedOut:signedOut.value(),
+                host:server.value().trim(), port:Number(port.value()), sender:sender.value().trim(), login:login.value().trim(), password:password.value()};
+            password.input.value = '';
+            try {
+                await request('profile/settings', 'POST', payload, true);
+                await show('Settings');
+                status.textContent = 'Account options saved.';
+            } catch (error) {
+                note.textContent = error.name === 'AbortError' ? '' : error.code === 'public_url_required' ? 'Save a public HTTPS URL first.' :
+                    [400,503].includes(error.status) ? 'Check the server, sender and credentials. TLS and AUTH PLAIN are required.' : error.message;
+            } finally { payload.password = ''; save.disabled = false; }
+        });
+        function updateEmail() {
+            smtp.hidden = !enabled.value();
+            if (smtp.hidden) password.input.value = '';
+            note.textContent = !enabled.value() && config.enabled ? 'Saving will remove the SMTP password.' :
+                enabled.value() && !config.ready ? 'Save to check the connection and enable email.' : '';
+        }
+        enabled.input.addEventListener('change', updateEmail); updateEmail();
+        const options = make('div'); options.className = 'hubCompactFields';
+        options.append(rename.root, enabled.root);
+        profile.append(make('h2','My account'), options, smtp, note, save);
         const module = await loadModule(client.getUrl('AccountHub/assets/seerr-panel.mjs'));
         if (view !== generation || signal.aborted) return;
         const scopedRequest = async (...args) => {
@@ -698,16 +776,16 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
         const dispose = await module.mountSeerrSettings(seerrRoot, { request: scopedRequest, make, field, table, button, signal });
         if (view !== generation || signal.aborted) dispose(); else cleanup = dispose;
     }
-    tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', 'Account Hub sections');
+    tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', 'Account sections');
     content.id = 'hub-panel-' + uuid(); content.setAttribute('role', 'tabpanel'); content.tabIndex = 0;
     for (const name of names) { const tab = button(name, async () => { skip = 0; await show(name); }); tab.className = 'emby-button button-flat'; tab.id = 'hub-tab-' + uuid(); tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', content.id); tabs.append(tab); }
     tabs.addEventListener('keydown', event => { if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); const visible = [...tabs.children].filter(tab => !tab.hidden && !tab.disabled), index = visible.findIndex(tab => tab.textContent === selectedTab), next = event.key === 'Home' ? visible[0] : event.key === 'End' ? visible.at(-1) : visible[(index + (event.key === 'ArrowRight' ? 1 : visible.length - 1)) % visible.length]; if (next) { show(next.textContent); next.focus(); } });
     let visible = true, mounted = false, routedHash;
     const hidden = () => { visible = false; mounted = false; active.abort(); generation++; cleanup?.(); cleanup = undefined; content.replaceChildren(); status.textContent = ''; };
     const route = (refresh = false, reopen = false) => {
-        const destination = invitationDestination(), hash = location.hash;
+        const destination = sectionDestination(), hash = location.hash;
         if (destination && (routedHash !== hash || reopen)) {
-            routedHash = hash; mounted = true; void show('Invitations', destination.invitationId, destination.showSettings);
+            routedHash = hash; mounted = true; void show(destination.tab || 'Invitations', destination.invitationId, destination.showSettings);
         } else if (!destination) {
             routedHash = null;
             if (refresh && !mounted) { mounted = true; void show(); }

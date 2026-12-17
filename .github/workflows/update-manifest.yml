@@ -64,5 +64,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PLUGIN: ${{ inputs.plugin }}
+          PUBLISHED_TAG: ${{ inputs.release_tag }}
         run: |
-          ./scripts/publish-combined-catalog.ps1 -Repository $env:GH_REPO -Directory release -AllPlugins:($env:PLUGIN -eq 'all')
+          $manager = $env:PLUGIN -eq 'all' -and [version]$env:PUBLISHED_TAG.Substring(1) -ge [version]'2.0.0'
+          ./scripts/publish-combined-catalog.ps1 -Repository $env:GH_REPO -Directory release -AllPlugins:($env:PLUGIN -eq 'all') -Manager:$manager

@@ -17,7 +17,8 @@ Never reference the main implementation DLL, reflect into its internals, mutate 
 ## Reference and register the client
 
 Requires the current supported stable Jellyfin and its matching reviewed SDK/runtime.
-Install Private SyncPlay using the [combined platform catalog](../../../README.md#installation-and-upgrades).
+[Install Jellyfin Manager](../../../README.md#installation-and-upgrades) for
+the Watch parties runtime. The SDK is for building consumers only.
 Use `PrivateSyncPlay.Api-1.1.0.zip` from the matching plugin release (or matching local
 build artifacts for disposable testing), and add the DLL/XML to your development references:
 

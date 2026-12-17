@@ -14,7 +14,8 @@ public sealed class InvitationDiscordState(IServiceProvider services) : IInvitat
         {
             try
             {
-                var candidates = services.GetRequiredService<IPluginManager>().Plugins.Where(p => p.Id == Guid.Parse("4b047046-a550-4415-b204-4206f1f18201")).ToArray();
+                var owner = Jellyfin.PluginSupport.ManagerIdentity.Owner(Guid.Parse("4b047046-a550-4415-b204-4206f1f18201"));
+                var candidates = services.GetRequiredService<IPluginManager>().Plugins.Where(p => p.Id == owner).ToArray();
                 if (candidates.Length == 0) return "missing";
                 if (candidates.All(p => p.Manifest.Status == PluginStatus.Disabled)) return "disabled";
                 var running = candidates.Where(p => p.IsEnabledAndSupported && p.Instance is not null).ToArray();

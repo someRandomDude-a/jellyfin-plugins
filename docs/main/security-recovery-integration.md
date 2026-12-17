@@ -2,8 +2,9 @@
 
 ## Dependencies and setup
 
-Install Account Hub and a supported native Jellyfin Security release using the
-[installation guide](../../README.md#installation-and-upgrades). Discord-issued
+[Install Jellyfin Manager](../../README.md#installation-and-upgrades) and a
+supported [Jellyfin Security](https://github.com/ZL154/JellyfinSecurity) release
+separately. Set the public URL under **Accounts → Settings**. Discord-issued
 recovery links additionally require Discord Bridge and a verified account link.
 Configure the trusted HTTPS public URL in Hub and follow normal native Security
 enrollment/sign-in. Keep a verified session in the same browser for the same
