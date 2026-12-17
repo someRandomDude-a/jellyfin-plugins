@@ -921,6 +921,9 @@ try {
     const packageRuntime = platform === 'linux/arm64' ? 'linux-arm64' : 'linux-x64';
     assert(manifest.every(plugin => new URL(plugin.versions[0].sourceUrl).pathname.endsWith('-' + packageRuntime + '.zip')), 'Packages must match the actual server architecture');
     const pluginRoot = join(root, 'config', 'plugins');
+    // Keep the staging parent owned by the fixture runner on Linux. Otherwise
+    // Docker creates it as root and the stopped-server fault injection fails.
+    if (subset) await mkdir(join(pluginRoot, 'configurations'), { recursive: true });
     const previous = [];
     if (upgrade) {
         const packages131 = {
