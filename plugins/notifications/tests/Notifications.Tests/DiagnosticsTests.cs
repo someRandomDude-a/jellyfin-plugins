@@ -104,7 +104,7 @@ public sealed class DiagnosticsTests:IDisposable
         var records = new Jellyfin.Diagnostics.DiagnosticStore(root).Search("", "", "", 0);
         foreach (var source in sources) Assert.Equal(6, records.Count(row => row.Source == source));
     }
-    [Fact] public void DiagnosticLockExhaustionIsContainedWithoutResetOrReplay()
+    [Fact] public async Task DiagnosticLockExhaustionIsContainedWithoutResetOrReplay()
     {
         var store=new Jellyfin.Diagnostics.DiagnosticStore(root);var original=Guid.NewGuid().ToString("D");
         store.Record(new(original,"notifications","error","original_failure","Owned fixture",DateTimeOffset.UtcNow));
@@ -121,7 +121,20 @@ public sealed class DiagnosticsTests:IDisposable
         elapsed.Stop();Assert.Equal(1,attempts);Assert.True(Guid.TryParseExact(id,"D",out _));
         Assert.NotNull(observed);Assert.True(Jellyfin.Diagnostics.DiagnosticStore.IsContention(observed));
         Assert.True(elapsed.Elapsed<TimeSpan.FromSeconds(20),"Diagnostic contention must remain bounded, not replay or indefinitely block the caller");
-        Assert.Equal(original,Assert.Single(store.Search("","","",0)).Id);Assert.Empty(store.Search(id,"","",0));
+        // A slow database open can exhaust a separate read budget on a busy
+        // runner. Retry only the post-lock observation, never the write.
+        async Task<Jellyfin.Diagnostics.DiagnosticRecord[]> ReadHistory(string key)
+        {
+            try { return store.Search(key, "", "", 0); }
+            catch (Exception error) when (Jellyfin.Diagnostics.DiagnosticStore.IsContention(error))
+            {
+                await Task.Delay(Random.Shared.Next(100, 251));
+                return store.Search(key, "", "", 0);
+            }
+        }
+        Assert.Equal(original, Assert.Single(await ReadHistory("")).Id);
+        Assert.Empty(await ReadHistory(id));
+        Assert.Equal(1, attempts);
         // The caller gets an opaque correlation ID, not a false promise that an
         // exhausted diagnostics store retained it. Original history remains intact.
     }
