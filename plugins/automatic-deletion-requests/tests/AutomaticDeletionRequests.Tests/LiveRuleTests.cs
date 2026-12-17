@@ -71,7 +71,8 @@ public sealed class LiveRuleTests
         } finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
     [Fact] public void ConsolidatedJobOwnsRuleIntakeAndRequestProgressionBeforeArtwork() {
-        var task = new Jellyfin.Plugin.DeletionQueue.RemovalMaintenanceTask(null!); var trigger = Assert.Single(task.GetDefaultTriggers());
+        var task = new Jellyfin.Plugin.DeletionQueue.RemovalMaintenanceTask(new(null!, null!, null!, TimeProvider.System));
+        var trigger = Assert.Single(task.GetDefaultTriggers());
         Assert.Equal(TaskTriggerInfoType.DailyTrigger, trigger.Type); Assert.Equal(TimeSpan.FromHours(3).Ticks, trigger.TimeOfDayTicks);
         Assert.Equal(typeof(RuleRunner).Assembly,typeof(Jellyfin.Plugin.DeletionQueue.Plugin).Assembly);
         Assert.DoesNotContain(typeof(RuleRunner).Assembly.GetTypes(),t=>t.Name=="RuleMaintenanceTask");
