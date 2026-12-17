@@ -1,8 +1,9 @@
 # Published upgrade path
 
-## v1.3.1 candidate: settings, notifications and diagnostic retention
+## v1.3.1 settings, notifications and diagnostic retention
 
-Compared with the published v1.2.2 source below, the candidate changes web
+The current published anchor is **v1.3.1**,
+`0134eb606936a83cb8ad34063eac41b069f43384`. Compared with v1.2.2, it changes web
 assets, validation, diagnostic cleanup and test infrastructure. Diagnostics
 continues to use schema `1`. No database, record or configuration version
 changes. Queue state stays at `4`, rule-owned workflows at `1` and automatic
@@ -10,7 +11,7 @@ rules at `2`. There is no unpublished migration suffix to consolidate.
 
 ## v1.2.2 metadata reevaluation
 
-The current published anchor is **v1.2.2**,
+The v1.2.2 published source is
 `1c62cf09ba2ff3ada670eb8ca2bfbcd890c873a1`. The preceding published baseline
 was v1.2.1. Metadata events, queue limits and connected-input evaluation change
 only runtime behavior. No migration or consolidation was needed; all persisted
