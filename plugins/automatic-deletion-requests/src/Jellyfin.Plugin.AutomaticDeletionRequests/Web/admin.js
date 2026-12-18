@@ -65,7 +65,12 @@
         const c=previewContext;if(!c)return;
         c.editor.trace(result.trace||{},result); c.showReport(result); c.legend.hidden = false;
         const presentations = result.presentationActions?.length || 0;
-        const match = result.matches ? 'Matches' : Object.values(result.trace||{}).some(v=>v===null) ? 'Match could not be verified' : 'Does not match';
+        // Metadata and non-Boolean values have no Boolean signal. Only the
+        // connected action outputs determine whether a result is unknown.
+        const unknown = c.rule.circuit.nodes.some(block =>
+            ['delete','artwork','add-collection','remove-collection'].includes(block.kind) &&
+            block.inputs[0] && result.trace?.[block.id] == null);
+        const match = result.matches ? 'Matches' : unknown ? 'Match could not be verified' : 'Does not match';
         c.note.textContent = presentations ? `${presentations} presentation ${presentations===1?'update':'updates'} previewed` : match;
     },()=>{
         const c=previewContext;if(!c)return;
@@ -308,7 +313,7 @@
              tests.append(testButton, note);
              const testLegend = window.RemovalCanvas.testLegend(tests, () => { traceCleared = true; live.clear(); note.textContent = 'Trace cleared.'; testButton.focus(); });
              tests.append(report.panel);
-             previewContext = { editor, showReport, note, media, schedule, legend: testLegend };
+             previewContext = { rule, editor, showReport, note, media, schedule, legend: testLegend };
              media.onchange = () => { testState.itemId = media.value; traceCleared = false; schedule(); };
               if (!filter) {
                    const runSection = node('section'), runStatus = node('span'); runSection.className = 'dq-run-panel'; card.append(runSection);
