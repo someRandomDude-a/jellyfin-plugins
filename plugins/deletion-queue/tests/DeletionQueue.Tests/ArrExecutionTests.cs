@@ -35,6 +35,7 @@ public sealed class ArrExecutionTests
     {
         public List<ArrEffect> Writes { get; } = [];
         public bool FailAfterMutation { get; set; }
+        public Action? AfterMutation { get; init; }
         public bool Prove { get; set; } = true;
         public int Reads { get; private set; }
         public Task VerifyTargetAsync(ArrRemovalTarget target, CancellationToken ct) { Reads++; return Task.CompletedTask; }
@@ -48,6 +49,8 @@ public sealed class ArrExecutionTests
             Assert.Equal(effect.Kind, last.Kind); Assert.Equal(effect.FileId, last.FileId);
             Assert.Equal(ArrEffectStatus.Claimed, last.Status);
             Writes.Add(effect);
+            AfterMutation?.Invoke();
+            ct.ThrowIfCancellationRequested();
             if (FailAfterMutation) throw new HttpRequestException("Synthetic lost response");
         }
         public Task UnmonitorOnceAsync(ArrRemovalTarget target, Func<ArrEffect, CancellationToken, Task> claim, CancellationToken ct) => Mutate(new(ArrEffectKind.Unmonitor, target), claim, ct);
@@ -138,18 +141,26 @@ public sealed class ArrExecutionTests
         Assert.Equal("DispatchStopped", current.Reason);
     }
 
-    [Fact]
-    public async Task CancellationAfterClaimPreservesUncertaintyWithoutFurtherEffects()
+    [Theory]
+    [InlineData(true, ProposalStatus.Uncertain, ArrEffectStatus.Claimed)]
+    [InlineData(false, ProposalStatus.Blocked, ArrEffectStatus.Confirmed)]
+    public async Task CancellationPreservesTheLastProvenEffectWithoutResending(bool beforeReply, ProposalStatus status, ArrEffectStatus effect)
     {
-        using var f = new Fixture(Movie); var client = new Client(f); using var cancelled = new CancellationTokenSource();
+        using var f = new Fixture(Movie);
+        using var cancelled = new CancellationTokenSource();
+        var client = new Client(f) { AfterMutation = beforeReply ? cancelled.Cancel : null };
         var calls = 0;
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new ArrExecutionCoordinator(f.Store, client, TimeProvider.System).ExecuteAsync(f.Id, (p, ct) =>
         {
             if (++calls == 3) cancelled.Cancel();
             return Authorized(p, ct);
         }, cancelled.Token));
-        Assert.Single(client.Writes); Assert.Equal(ProposalStatus.Uncertain, f.Read().Status);
-        f.Restart(); Assert.Equal(ProposalStatus.Uncertain, f.Read().Status);
+        Assert.Single(client.Writes); Assert.Equal(status, f.Read().Status);
+        f.Restart();
+        var recovered = f.Read();
+        Assert.Equal(status, recovered.Status);
+        Assert.Equal(beforeReply ? "OutcomeUncertain" : "RemovalIncomplete", recovered.Reason);
+        Assert.Equal(effect, Assert.Single(recovered.ArrExecution!.Effects).Status);
         await Assert.ThrowsAsync<QueueException>(() => new ArrExecutionCoordinator(f.Store, client, TimeProvider.System).ExecuteAsync(f.Id, Authorized, default));
         Assert.Single(client.Writes);
     }
