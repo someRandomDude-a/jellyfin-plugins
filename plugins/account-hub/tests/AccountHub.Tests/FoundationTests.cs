@@ -89,6 +89,39 @@ public sealed class FoundationTests
     }
 
     [Fact]
+    public async Task StartupCapsPublishedLongRetentionWithoutRenewingAnIdleTrail()
+    {
+        await using var f = new StoreFixture();
+        await f.InitializeAsync();
+        await f.ExecuteSqlAsync("UPDATE hub_state SET AuditRetentionDays=365");
+        await f.Store.AppendAuditAsync(Event());
+        f.Clock.Now = f.Clock.Now.AddDays(91);
+        using var reopened = f.Reopen();
+        await reopened.InitializeAsync();
+        var result = await reopened.VerifyAuditAsync();
+        Assert.True(result.Valid);
+        Assert.Equal(1, result.CheckpointSequence);
+        Assert.Equal(result.HeadSequence, result.CheckpointSequence);
+        Assert.Equal(0, await reopened.PruneAuditAsync(Guid.Empty));
+    }
+
+    [Fact]
+    public async Task AuditSizePressurePreservesRecentEntriesAndTheVerifiedChain()
+    {
+        await using var f = new StoreFixture();
+        await f.InitializeAsync();
+        var metadata = JsonSerializer.SerializeToElement(new { proposalId = Enumerable.Repeat(new string('a', 240), 100) });
+        for (var i = 0; i < 700; i++) await f.Store.AppendAuditAsync(Event() with { Metadata = metadata });
+        var verification = await f.Store.VerifyAuditAsync();
+        Assert.True(verification.Valid);
+        Assert.InRange(verification.CheckpointSequence, 1, 699);
+        Assert.Equal(700, verification.HeadSequence);
+        using var reopened = f.Reopen();
+        await reopened.InitializeAsync();
+        Assert.Equal(verification, await reopened.VerifyAuditAsync());
+    }
+
+    [Fact]
     public async Task RetentionCheckpointVerifiesAndDedupeSurvivesPruning()
     {
         await using var f = new StoreFixture();

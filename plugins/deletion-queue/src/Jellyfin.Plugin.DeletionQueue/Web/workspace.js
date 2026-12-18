@@ -203,6 +203,20 @@
     page.addEventListener('viewhide',()=>diagnosticPanel?.dispatchEvent(new Event('suite-diagnostics-hide')));
     page.addEventListener('viewdestroy',()=>{disposeDiagnostics?.();disposeDiagnostics=undefined;});
     nav.setAttribute('role', 'tablist');
+    let editor = 'rules';
+    function showEditor(kind) {
+        const manual = page.querySelector('[data-manual-settings]');
+        if (!manual) return;
+        editor = kind;
+        manual.hidden = kind !== 'manual';
+        page.querySelector('[data-rule-settings]').hidden = !manual.hidden;
+        for (const button of page.querySelectorAll('[data-editor]'))
+            button.setAttribute('aria-pressed', String(button.dataset.editor === kind));
+        page.dispatchEvent(new CustomEvent('dq-section', { detail: { section: kind } }));
+    }
+    for (const button of page.querySelectorAll('[data-editor]'))
+        button.addEventListener('click', () => showEditor(button.dataset.editor));
+    page.addEventListener('dq-select-editor', event => showEditor(event.detail));
     function select(tab, focus) {
         if (focus) tab.focus({ preventScroll: true });
         if (tab.getAttribute('aria-selected') === 'true') return;
@@ -211,6 +225,7 @@
         const routes = page.querySelector('[data-rule-overview]');
         if (routes) routes.hidden = !['rules','manual'].includes(tab.dataset.workspaceTab);
         diagnosticsSelected=tab.dataset.workspaceTab==='diagnostics';syncDiagnostics();
+        if (tab.dataset.workspaceTab === 'rules' && page.querySelector('[data-manual-settings]')) return showEditor(editor);
         // Section changes are not page navigation: preserve drafts, requests and
         // secret cleanup lifecycle instead of firing Jellyfin viewhide/hashchange.
         page.dispatchEvent(new CustomEvent('dq-section', { detail: { section: tab.dataset.workspaceTab } }));

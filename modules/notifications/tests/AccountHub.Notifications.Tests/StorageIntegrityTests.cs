@@ -7,6 +7,40 @@ namespace AccountHub.Notifications.Tests;
 public sealed class StorageIntegrityTests : IDisposable
 {
     private readonly string root=Path.Combine(Path.GetTempPath(),"opencode","notification-integrity-"+Guid.NewGuid().ToString("N"));
+    [Fact] public async Task HubAuditRemainsAvailableWithoutResolvingTheInbox()
+    {
+        var owner = new FakeHost();
+        var attempts = 0;
+        NotificationService Offline() { attempts++; throw new InvalidOperationException(); }
+        Task<string> Send(string operation, object payload) => NotificationService.DispatchHubAsync(
+            AccountHub.Api.Contract.Serialize(new { apiVersion = "1", operation, requestId = Guid.NewGuid(), payload }),
+            default, owner, Offline);
+        var audit = new AccountHub.Api.AuditEvent(1, Guid.NewGuid(), "private-syncplay", "syncplay.policy.changed", "success", DateTimeOffset.UtcNow);
+        Fixture.Ok(await Send("audit.publish", audit));
+        Fixture.Ok(await Send("audit.publish", audit));
+        Fixture.Ok(await Send("audit.publish", audit with { EventId = Guid.NewGuid(), Source = "unknown" }), false);
+        Assert.Single(owner.Audit);
+        Assert.Equal(0, attempts);
+        Fixture.Ok(await Send("notifications.publish", new { }), false);
+        Assert.Equal(1, attempts);
+    }
+    [Fact] public async Task DeduplicationSurvivesRestartWithoutASecondMessageArchive()
+    {
+        var fixture = new Fixture();
+        var entry = fixture.Event();
+        await fixture.Publish(entry);
+        Assert.Equal(0, fixture.Host.LinkReads);
+        var store = new NotificationStore(fixture.Options, fixture.Protection, fixture.Clock);
+        using var db = new SqliteConnection("Pooling=False;Data Source=" + fixture.Options.DatabasePath);
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM nh_event_content";
+        Assert.Equal(0L, command.ExecuteScalar());
+        using var blocker = db.BeginTransaction(deferred: false);
+        Assert.Equal("duplicate", store.TryDuplicate(entry, Fixture.Hash(entry))?.Status);
+        Assert.Throws<NotificationException>(() => store.TryDuplicate(entry, "different"));
+        Assert.Single(store.Inbox(fixture.Host.Alice, 0, 25, null, false));
+    }
     [Fact] public async Task HealthTracksMissingAndRestoredOriginalStorageWithoutCreatingReplacement()
     {
         Directory.CreateDirectory(root);var path=Path.Combine(root,"notifications.db");var saved=Path.Combine(root,"original.db");

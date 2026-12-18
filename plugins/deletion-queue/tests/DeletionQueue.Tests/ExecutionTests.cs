@@ -82,8 +82,36 @@ public sealed class ExecutionTests : IDisposable
         var gateway = new Gateway { Anchored = anchor, Rechecked = recheck };
         var coordinator = new ExecutionCoordinator(store, gateway, new Clock(QueueRulesTests.Now.AddHours(48)));
         await coordinator.ExecuteAsync(id, default); Assert.Equal(0, gateway.Deletes);
-        Assert.Equal(ProposalStatus.Uncertain, QueueRules.Find(store.Read(), id).Status);
+        var stopped = QueueRules.Find(store.Read(), id);
+        Assert.Equal(ProposalStatus.Cancelled, stopped.Status);
+        Assert.Equal("DispatchStopped", stopped.Reason);
+        Assert.NotNull(stopped.Claim);
+        await Assert.ThrowsAsync<QueueException>(() => coordinator.ReconcileAsync(id, default));
         await Assert.ThrowsAsync<QueueException>(() => coordinator.ExecuteAsync(id, default));
+    }
+
+    [Fact] public async Task RestartDistinguishesAnUnsentArrPlanFromALegacyClaim()
+    {
+        using var store = new AuthenticatedStore(directory);
+        var id = Seed(store);
+        var other = Guid.NewGuid();
+        store.Write(Guid.NewGuid(), "fixture", "Interrupted", state =>
+        {
+            var p = QueueRules.Find(state, id);
+            p.Status = ProposalStatus.Claimed;
+            p.Claim = new(Guid.NewGuid(), QueueRulesTests.Now, p.Target.Fingerprint, p.Revision);
+            var target = p.Target with { ArrTarget = new(ArrSource.Radarr, ArrScope.Movie, 7, 100, "/movies/fixture") { Files = [new(10, "fixture.mkv", 1234)] } };
+            target = target with { Fingerprint = MediaIdentity.Fingerprint(target) };
+            state.Proposals.Add(new() { Id = other, Target = target, Status = ProposalStatus.Claimed, Claim = new(Guid.NewGuid(), QueueRulesTests.Now, target.Fingerprint, 1) });
+            return true;
+        });
+        var gateway = new Gateway();
+        var coordinator = new ExecutionCoordinator(store, gateway, TimeProvider.System);
+        coordinator.RecoverClaims();
+        Assert.Equal(ProposalStatus.Uncertain, QueueRules.Find(store.Read(), id).Status);
+        Assert.Equal("DispatchStopped", QueueRules.Find(store.Read(), other).Reason);
+        await Assert.ThrowsAsync<QueueException>(() => coordinator.ExecuteAsync(other, default));
+        Assert.Equal(0, gateway.Deletes);
     }
 
     [Fact] public async Task MissingRemoteCapabilitiesPreventsEvenAClaim()

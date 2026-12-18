@@ -119,7 +119,9 @@ public sealed class DiagnosticStore(string directory)
             var payload=JsonSerializer.Serialize(safe,Json);
             // Escaped stack frames can be much larger than their character count.
             if (Encoding.UTF8.GetByteCount(payload)>8192) payload=JsonSerializer.Serialize(safe with { Frames=null },Json);
-            command.Parameters.AddWithValue("$json",payload);command.ExecuteNonQuery();command.Parameters.Clear();
+            command.Parameters.AddWithValue("$json",payload);
+            if (command.ExecuteNonQuery() == 0) return value.Id;
+            command.Parameters.Clear();
             command.CommandText="DELETE FROM diagnostics WHERE created < $cutoff";
             command.Parameters.AddWithValue("$cutoff", RetentionCutoff());
             command.ExecuteNonQuery();
@@ -132,13 +134,14 @@ public sealed class DiagnosticStore(string directory)
     public DiagnosticRecord[] Search(string id,string source,string level,int skip)
     {
         using var access=Enter();using var db=Open(access);db.DefaultTimeout=access.TimeoutSeconds();using var command=db.CreateCommand();
-        command.CommandText="""
-            SELECT json FROM diagnostics
-            WHERE created >= $cutoff AND ($id='' OR id=$id) AND ($source='' OR source=$source) AND ($level='' OR level=$level)
-            ORDER BY created DESC,id DESC LIMIT 100 OFFSET $skip
-            """;
-        command.Parameters.AddWithValue("$cutoff", RetentionCutoff());command.Parameters.AddWithValue("$id",id);
-        command.Parameters.AddWithValue("$source",source);command.Parameters.AddWithValue("$level",level);command.Parameters.AddWithValue("$skip",skip);
+        // A concrete ID can use the primary key even when other filters apply.
+        command.CommandText = "SELECT json FROM diagnostics WHERE created >= $cutoff";
+        command.Parameters.AddWithValue("$cutoff", RetentionCutoff());
+        if (id != "") { command.CommandText += " AND id=$id"; command.Parameters.AddWithValue("$id",id); }
+        if (source != "") { command.CommandText += " AND source=$source"; command.Parameters.AddWithValue("$source",source); }
+        if (level != "") { command.CommandText += " AND level=$level"; command.Parameters.AddWithValue("$level",level); }
+        command.CommandText += " ORDER BY created DESC,id DESC LIMIT 100 OFFSET $skip";
+        command.Parameters.AddWithValue("$skip",skip);
         using var rows=command.ExecuteReader();var result=new List<DiagnosticRecord>();
         while(rows.Read())result.Add(JsonSerializer.Deserialize<DiagnosticRecord>(rows.GetString(0),Json)!);
         return result.ToArray();

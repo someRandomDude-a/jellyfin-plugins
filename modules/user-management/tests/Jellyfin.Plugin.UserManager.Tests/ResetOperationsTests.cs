@@ -28,6 +28,9 @@ public sealed class ResetOperationsTests
     {
         using var folder = new TempFolder();
         var store = new PluginStore(folder.Path);
+        Assert.True(store.RevocationCheckDue);
+        Assert.Empty(await store.PendingSessionRevocationsAsync());
+        Assert.False(store.RevocationCheckDue);
         await IssueAsync(store, "ambiguous", Guid.NewGuid());
         var passwordCalls = 0;
         var revokeCalls = 0;
@@ -39,6 +42,7 @@ public sealed class ResetOperationsTests
         Task Revoke(Guid _) { revokeCalls++; return Task.CompletedTask; }
         await Assert.ThrowsAnyAsync<Exception>(() => new ResetOperations(store).CompleteAsync("ambiguous", Change, () => Revoke(Guid.Empty)));
         Assert.Equal("claimed", (await store.GetResetTokenAsync("ambiguous"))!.Stage);
+        Assert.True(store.RevocationCheckDue);
 
         // Restart loses the live fence but not password uncertainty or completion.
         store = new PluginStore(folder.Path);

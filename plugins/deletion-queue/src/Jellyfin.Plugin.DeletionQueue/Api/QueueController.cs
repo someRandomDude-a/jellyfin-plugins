@@ -32,12 +32,11 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
     [HttpGet("proposals")]
     public IActionResult List([FromQuery] int skip = 0, [FromQuery] int take = 50, [FromQuery] string view = "all",[FromQuery]string scope="visible")
     {
-        var caller = identity.Caller(User);
+        var caller = identity.Caller(User, administrator: scope == "all-users");
         if(scope is not ("visible" or "all-users"))throw new QueueException("InvalidPagination");
-        if(scope=="all-users")caller=identity.Caller(User,administrator:true);
         if (skip < 0 || take is < 1 or > 100) throw new QueueException("InvalidPagination");
         if (view is not ("all" or "active" or "history")) throw new QueueException("InvalidPagination");
-        var state = runtime.Read();
+        var state = runtime.ReadForEvaluation();
         var now = clock.GetUtcNow();
         foreach (var proposal in state.Proposals) QueueRules.Expire(state, proposal, now);
         return Ok(state.Proposals
@@ -54,19 +53,20 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
     public IActionResult Detail(Guid id)
     {
         var caller = identity.Caller(User);
-        var state = runtime.Read();
+        var state = runtime.ReadForEvaluation();
         var p = Visible(state, id, caller.Id);
         return Ok(QueueRules.Project(state, p, caller.Id, clock.GetUtcNow(), QueueRuntime.DirectArrExecutionIntegrated));
     }
 
     [HttpGet("admin/approvals")]
     public IActionResult Approvals([FromQuery]int skip=0,[FromQuery]int take=50){
-        var caller=identity.Caller(User,administrator:true);if(skip<0||take is <1 or >100)throw new QueueException("InvalidPagination");var state=runtime.Read();var now=clock.GetUtcNow();
+        var caller=identity.Caller(User,administrator:true);if(skip<0||take is <1 or >100)throw new QueueException("InvalidPagination");var state=runtime.ReadForEvaluation();var now=clock.GetUtcNow();
         foreach(var p in state.Proposals)QueueRules.Expire(state,p,now);
         return Ok(state.Proposals.Where(p => !p.Terminal && p.Claim is null && !QueueRules.HistoricalMediaNeedsReview(p) &&
                 QueueRules.AdministratorApprovalConfigured(state, p) &&
                 (p.Workflow is null ? p.Reason == "AdministratorApprovalRequired" : p.Reason == "WorkflowPending") &&
-                !CurrentApproval(p) && targets.Accessible(caller.Id, p)).OrderBy(p=>p.ApprovalDeadline).ThenBy(p=>p.CreatedAt).Skip(skip).Take(take)
+                !CurrentApproval(p)).OrderBy(p=>p.ApprovalDeadline).ThenBy(p=>p.CreatedAt)
+            .Where(p => targets.Accessible(caller.Id, p)).Skip(skip).Take(take)
             .Select(p=>QueueRules.Project(state,p,caller.Id,now,QueueRuntime.DirectArrExecutionIntegrated) with{CanApprove=true,CanConsent=false,CanUndo=false,AdministratorApprovalSnapshot=QueueRules.AdministratorSnapshot(state,p),RequesterLabel=p.RequiresAutomaticRuleValidation&&p.RequesterId is null?"Automation · requester unknown":users.GetUserById(p.RequesterId??p.OwnerId)?.Username??"Requester unavailable"}).ToArray());
 
         bool CurrentApproval(Proposal p) => QueueRules.AdministratorApprovalCurrent(state, p) &&
@@ -78,9 +78,9 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
     public async Task<IActionResult> Preview(TargetSelection selection, CancellationToken ct)
     {
         var caller = identity.Caller(User);
-        _ = RequestWorkflowRules.ManualEntry(runtime.Read(), caller);
+        _ = RequestWorkflowRules.ManualEntry(runtime.ReadForEvaluation(), caller);
         var target = await targets.ResolveForIntakeAsync(caller, selection, ct);
-        var state = runtime.Read();
+        var state = runtime.ReadForEvaluation();
         var entry = RequireManualIntake(state, identity.Caller(User), target);
         QueueRules.RequireHistoricalIntake(state, target, clock.GetUtcNow());
         return Ok(new { target.Title, target.Fingerprint, Snapshot = QueueRules.Snapshot(state, target, caller.Id),
@@ -173,7 +173,7 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
     {
         var caller = identity.Caller(User);
         if (body.CommandId == Guid.Empty) throw new QueueException("CommandIdRequired");
-        _ = RequestWorkflowRules.ManualEntry(runtime.Read(), caller);
+        _ = RequestWorkflowRules.ManualEntry(runtime.ReadForEvaluation(), caller);
         var target = await targets.ResolveForIntakeAsync(caller, body.Selection, ct);
         if (body.Fingerprint != target.Fingerprint) throw new QueueException("TargetChanged");
         var id = runtime.Write(body.CommandId, caller.Id.ToString(), "ProposalCreatedOrJoined", state =>
@@ -236,7 +236,7 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
     public IActionResult Preferences()
     {
         var caller = identity.Caller(User);
-        return Ok(runtime.Read().Preferences.GetValueOrDefault(caller.Id) ?? new Preferences());
+        return Ok(runtime.PreferencesFor(caller.Id));
     }
 
     [HttpPatch("me/preferences")]
@@ -287,7 +287,7 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
     public IActionResult IntegrationState([FromServices] HubAvailability hub)
     {
         var caller = identity.Caller(User);
-        var state = runtime.Read();
+        var state = runtime.ReadForEvaluation();
         return Ok(new { ApiVersion = "1", HubAvailable = hub.Ready,
             IsAdministrator=caller.Administrator,RecentHistoryDays=state.Preferences.GetValueOrDefault(caller.Id)?.RecentHistoryDays is >0 and var days?days:state.Policy.RecentHistoryDays,
             DeviceBell = state.Hub.DeviceBell, EnhancedRequestsEnabled = enhanced.RequestsPageEnabled });
@@ -359,7 +359,7 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
                  .ToDictionary(p => p.Id, p => QueueRules.AdministratorSnapshot(state, p)),
             MonitoringLimits = new { Accounts = 500, Proposals = 200, Activity = 500 },
              Journal = includeDiagnostics ? runtime.History() : null,
-            HistoryAuthentication = "All events since first initialization are authenticated; no imported legacy history."
+            HistoryAuthentication = "The latest 200 queue history entries are authenticated."
         });
     }
 
@@ -369,7 +369,7 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
         var caller = identity.Caller(User, administrator: true);
         if (view is not ("active" or "closed" or "all") || skip < 0 || take is < 1 or > 50)
             throw new QueueException("InvalidPagination");
-        var state = runtime.Read();
+        var state = runtime.ReadForEvaluation();
         var now = clock.GetUtcNow();
         foreach (var proposal in state.Proposals) QueueRules.Expire(state, proposal, now);
         var matches = state.Proposals.Where(p => view == "all" || p.Terminal == (view == "closed"))
@@ -478,7 +478,7 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
     {
         var caller = identity.Caller(User, administrator: true);
         LiveIdentity.RequireSameOrigin(Request);
-        var saved = runtime.Read().Seerr;
+        var saved = runtime.Requester();
         if (body.Revision != saved.Revision) throw new QueueException("RevisionChanged");
         var endpoint = string.IsNullOrWhiteSpace(body.BaseUrl) ? saved.BaseUrl : body.BaseUrl.Trim();
         if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var url) || url.Scheme is not ("http" or "https") ||
@@ -514,7 +514,7 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
     public async Task<IActionResult> TestSeerr([FromServices] ISeerrClientFactory clients, CancellationToken ct)
     {
         _ = identity.Caller(User, administrator: true); Response.Headers.CacheControl = "no-store";
-        var settings = runtime.Read().Seerr;
+        var settings = runtime.Requester();
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(TimeSpan.FromSeconds(35));
         try {
@@ -527,7 +527,7 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch { /* Version discovery is optional; authenticated identity verification is not. */ }
             _ = identity.Caller(User, administrator: true);
-            if (runtime.Read().Seerr.Revision != settings.Revision) throw new QueueException("RevisionChanged");
+            if (runtime.Requester().Revision != settings.Revision) throw new QueueException("RevisionChanged");
             return Ok(new { working = matches, version, message = matches ? "Authenticated Seerr connection and Jellyfin server identity verified. No media or requests changed." : "Seerr authenticated, but its Jellyfin server identity does not match this server." });
         } catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (QueueException) { throw; }

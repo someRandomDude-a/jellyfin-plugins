@@ -237,9 +237,11 @@ public sealed class PartyStore(TimeProvider clock)
     }
     private void StopIfNoGuests(Guid party)
     {
-        if (GuestCount(party) == 0) GuestAccessEnded?.Invoke(party);
+        if (!HasGuests(party)) GuestAccessEnded?.Invoke(party);
     }
     public int GuestCount(Guid party) => _guests.Values.Count(g => g.PartyId == party);
+    internal bool HasGuests(Guid party) => _guests.Values.Any(g => g.PartyId == party);
+    internal Dictionary<Guid, int> GuestCounts() => _guests.Values.CountBy(g => g.PartyId).ToDictionary();
     public IEnumerable<Invite> Invites(Guid party) => _invites.Values.Where(i => i.PartyId == party).ToArray();
     public void RemoveSession(string session)
     {
@@ -266,6 +268,7 @@ public sealed class PartyStore(TimeProvider clock)
     }
     public void Sweep(Configuration config)
     {
+        if (_guests.Count == 0 && _invites.Count == 0) return;
         // Administrative revocation is permanent for existing guest links, not merely a UI toggle.
         // Account-only invitations are independent and remain usable.
         foreach (var party in Parties.Values.Where(p => !p.Policy.AllowGuests || !config.CanInviteGuests(p.Owner)).ToArray())

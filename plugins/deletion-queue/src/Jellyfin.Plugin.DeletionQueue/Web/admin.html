@@ -4,25 +4,29 @@
   <link rel="stylesheet" href="../DeletionQueue/assets/timeline.css" />
   <div data-role="content"><div class="content-primary dq-workspace">
     <h1 class="sectionTitle">Deletion Requests</h1>
+    <nav class="suiteSectionTabs" aria-label="Deletion Requests sections" data-workspace-nav>
+      <button type="button" data-workspace-tab="requests">Requests</button><button type="button" data-workspace-tab="rules">Rules</button><button type="button" data-workspace-tab="connections">Connections</button><button type="button" data-workspace-tab="presentation">Artwork</button><button type="button" data-workspace-tab="diagnostics">Diagnostics</button>
+    </nav>
     <p id="dqError" class="dq-page-status" role="alert"></p>
     <section class="dq-overview" aria-label="Request status">
       <div data-workspace-summary role="status"></div>
       <div class="dq-actions dq-overview-actions">
         <button type="button" class="emby-button button-flat" data-workspace-open="requests" data-active-requests hidden></button>
-        <button is="emby-button" type="button" id="dqRemovalPause" class="raised" disabled>Pause automatic removal</button>
+        <label class="dq-removal-switch"><input type="checkbox" role="switch" id="dqRemovalPause" disabled /><span>Automatic removal</span></label>
         <button is="emby-button" type="button" id="dqRefresh" class="emby-button button-flat">Refresh status</button>
       </div>
       <p id="dqRemovalPauseStatus" class="dq-page-status" role="status"></p>
     </section>
-    <nav class="suiteSectionTabs" aria-label="Deletion Requests sections" data-workspace-nav>
-      <button type="button" data-workspace-tab="requests">Requests</button><button type="button" data-workspace-tab="rules">Automatic rules</button><button type="button" data-workspace-tab="manual">Manual rules</button><button type="button" data-workspace-tab="connections">Connections</button><button type="button" data-workspace-tab="presentation">Artwork</button><button type="button" data-workspace-tab="diagnostics">Diagnostics</button>
-    </nav>
+    <section data-workspace-panel="rules" hidden>
     <section class="ar-wiring-overview" data-rule-overview aria-labelledby="dqRoutingTitle" hidden>
-      <h2 id="dqRoutingTitle">Routing overview</h2>
+      <div class="dq-section-heading"><h2 id="dqRoutingTitle">Rules</h2>
+        <div class="dq-actions"><button type="button" class="emby-button raised" data-editor="rules">Automation settings</button>
+        <button type="button" class="emby-button raised" data-editor="manual">Manual rules &amp; permissions</button></div>
+      </div>
       <p class="dq-page-status" data-routing-status role="status"></p>
     </section>
-    <section data-workspace-panel="manual" hidden>
-      <h2>Manual rules</h2>
+    <div data-rule-settings></div>
+    <section data-manual-settings hidden>
       <details class="dq-settings-card"><summary>Account permissions</summary>
       <form id="dqPolicy">
              <p data-help-for="#dqAuthority">Both this permission and the request source must allow the action.</p>
@@ -37,6 +41,7 @@
       </form>
       </details>
       <div data-manual-workspace><div data-workflow-settings></div></div>
+    </section>
     </section>
     <section data-workspace-panel="requests" hidden aria-labelledby="dqRequestsTitle">
       <div class="dq-section-heading">
@@ -53,7 +58,6 @@
         <button is="emby-button" type="button" id="dqNextRequests" class="raised">Next</button>
       </div>
     </section>
-    <section data-workspace-panel="rules" hidden aria-labelledby="dqRulesTitle"><h2 id="dqRulesTitle">Automatic rules</h2><div data-rule-settings></div></section>
     <section data-workspace-panel="connections" hidden aria-labelledby="dqConnectionsTitle"><h2 id="dqConnectionsTitle">Connections</h2><div data-arr-connections>
       <section data-seerr-card class="dq-connection-card">
         <header class="dq-connection-heading"><span class="material-icons dq-connection-icon" aria-hidden="true">link</span><div><h3>Seerr</h3><p>Optional requester details</p></div></header>

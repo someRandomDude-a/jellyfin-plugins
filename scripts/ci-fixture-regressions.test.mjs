@@ -54,6 +54,15 @@ test('Linux permission fallback stays offline and limited to stopped owned fixtu
     await assert.rejects(moveFixtureState(root,source,source+'.preserved',{container:'jellyfin-suite-test-1234abcd',docker:()=> 'true',move:async()=>{throw Object.assign(Error(),{code:'EPERM'});}}),/stopped/);
     await assert.rejects(moveFixtureState(root,source,source+'.preserved',{container:'jellyfin-suite-test-1234abcd',docker,move:async()=>{throw Object.assign(Error(),{code:'ENOENT'});}}),{code:'ENOENT'});
 });
+test('Rule storage recovery preserves only the matching SQLite file and sidecars', async () => {
+    const root = resolve('owned-fixture/config'), db = join(root, 'data/automatic-deletion-requests/rules.sqlite3');
+    const moves = [], options = { move: async (...args) => moves.push(args) };
+    for (const suffix of ['', '-wal', '-shm', '-journal'])
+        await moveFixtureState(root, db + suffix, db + suffix + '.preserved', options);
+    for (const suffix of ['.installed', '.pending', '-wal'])
+        await assert.rejects(moveFixtureState(root, db + suffix, db + '.preserved', options), /unscoped/);
+    assert.equal(moves.length, 4);
+});
 test('Notifications recovery permits only its exact owned database and corresponding sidecar moves',async()=>{
     const root=resolve('owned-fixture/config'),database=join(root,'plugins/configurations/Notifications/notifications.db');
     for(const suffix of ['','-wal','-shm','-journal']){

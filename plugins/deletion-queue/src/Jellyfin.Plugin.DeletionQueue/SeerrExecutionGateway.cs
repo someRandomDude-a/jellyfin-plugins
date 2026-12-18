@@ -14,7 +14,7 @@ public sealed class SeerrExecutionGateway(QueueRuntime runtime, TargetResolver t
         proposal.Target.ArrTarget is not null ? RequireDirectArr().VerifyEffectContractAsync(proposal, ct) : Task.CompletedTask;
     public Task<ExternalTargetChange?> InspectExternalChangeAsync(Proposal proposal, CancellationToken ct, SeerrSettings? connection = null) =>
         proposal.Target.ArrTarget is not null ? Task.FromResult<ExternalTargetChange?>(null) :
-        targets.InspectExternalChangeAsync(proposal, connection ?? runtime.Read().Seerr, ct);
+        targets.InspectExternalChangeAsync(proposal, connection ?? runtime.Requester(), ct);
     public async Task<ExecutionPreflight> PreflightAsync(Proposal proposal, CancellationToken ct)
     {
         if (proposal.Target.ArrTarget is not null) return await RequireDirectArr().PreflightAsync(proposal, ct);
@@ -43,9 +43,10 @@ public sealed class SeerrExecutionGateway(QueueRuntime runtime, TargetResolver t
     public Task<bool> AnchorClaimAsync(ExecutionClaim claim, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (runtime.Read().Proposals.Any(p => p.Claim?.Id == claim.Id && p.Target.ArrTarget is not null)) return RequireDirectArr().AnchorClaimAsync(claim, ct);
+        var current = runtime.Read().Proposals.SingleOrDefault(p => p.Claim?.Id == claim.Id);
+        if (current?.Target.ArrTarget is not null) return RequireDirectArr().AnchorClaimAsync(claim, ct);
         // Write returned only after the authenticated DB transaction and local head seal were persisted.
-        return Task.FromResult(claim.ActivityGeneration is {} generation&&generation==fence.Generation&&fence.Quiet&&runtime.CollectorHealthy&&runtime.Read().Proposals.Any(p => p.Claim == claim && p.Status == ProposalStatus.Claimed));
+        return Task.FromResult(claim.ActivityGeneration is {} generation&&generation==fence.Generation&&fence.Quiet&&runtime.CollectorHealthy&&current?.Claim == claim && current.Status == ProposalStatus.Claimed);
     }
 
     public async Task<bool> RecheckBeforeDispatchAsync(Proposal proposal, CancellationToken ct)
@@ -61,9 +62,11 @@ public sealed class SeerrExecutionGateway(QueueRuntime runtime, TargetResolver t
             current.ProposalRevision == proposal.Revision && current.ActivityGeneration==observedGeneration && fence.Quiet && observedGeneration == fence.Generation;
     }
 
-    public async Task DeleteOnceAsync(Proposal proposal, CancellationToken ct)
+    public Task DeleteOnceAsync(Proposal proposal, CancellationToken ct) => DeleteOnceAsync(proposal, static () => { }, ct);
+
+    public async Task DeleteOnceAsync(Proposal proposal, Action starting, CancellationToken ct)
     {
-        if (proposal.Target.ArrTarget is not null) { await RequireDirectArr().DeleteOnceAsync(proposal, ct); return; }
+        if (proposal.Target.ArrTarget is not null) { starting(); await RequireDirectArr().DeleteOnceAsync(proposal, ct); return; }
         if (proposal.Workflow is not null) throw new QueueException("WorkflowExecutionNotReady");
         var observedGeneration=proposal.Claim?.ActivityGeneration??throw new QueueException("DispatchVerificationFailed");
         if (!await AutomaticRuleMatchesAsync(proposal, ct)) throw new QueueException("AutomaticRuleVerificationRequired");
@@ -90,10 +93,12 @@ public sealed class SeerrExecutionGateway(QueueRuntime runtime, TargetResolver t
                 live.Policy.Revision!=state.Policy.Revision||!live.Policy.AutomaticDeletion||!live.Policy.SeerrManagedDeletionAcknowledged||live.Policy.Suspended||
                 !account.Enabled||!AuthorizerCurrent(live,current)||!targets.Accessible(account.Id,current.Target)||allowed==ProposalAuthority.Denied||
                 allowed==ProposalAuthority.OwnRequests&&!current.Target.OwnRequestVerified||live.Policy.RequireAdministratorApproval&&!AdministratorAuthorized(live,current))throw new QueueException("DispatchVerificationFailed");
+            ct.ThrowIfCancellationRequested();
+            starting();
         }
         if (p.Target.RequestOnly && p.Target.RequestId is { } requestId) {
             if (!await TargetResolver.MatchesRequestAsync(seerr, p.Target, requestId, expectedStatus: 1, ct) ||
-                !state.Seerr.UsesSameTransportAs(runtime.Read().Seerr))
+                !state.Seerr.UsesSameTransportAs(runtime.Requester()))
                 throw new QueueException("UpstreamTargetChanged");
             RequireCurrentDispatch();await seerr.DeclineRequestOnceAsync(requestId, ct);
         } else {
@@ -131,7 +136,7 @@ public sealed class SeerrExecutionGateway(QueueRuntime runtime, TargetResolver t
         await targets.VerifyServerAssociationAsync(seerr, state.Seerr, ct);
         if (proposal.Target.RequestOnly && proposal.Target.RequestId is { } requestId) {
             if (await TargetResolver.MatchesRequestAsync(seerr, proposal.Target, requestId, expectedStatus: 3, ct) &&
-                state.Seerr.UsesSameTransportAs(runtime.Read().Seerr))
+                state.Seerr.UsesSameTransportAs(runtime.Requester()))
                 return new(proposal.Target.Fingerprint, "Seerr reports the pending request declined; request history retained.");
             return null;
         }

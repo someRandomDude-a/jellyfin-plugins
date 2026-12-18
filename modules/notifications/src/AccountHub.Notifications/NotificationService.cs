@@ -172,7 +172,19 @@ public sealed partial class NotificationService(NotificationStore store, INotifi
         await host.NotificationCommandsAsync(user, entry, request, ct);
     }
 
-    public async Task<string> DispatchAsync(string json, CancellationToken ct, ProducerIdentity? producer = null, string? requiredOperation = null)
+    // The internal Hub endpoint must be able to validate and commit an audit
+    // without initializing Notifications storage or its protection provider.
+    public static Task<string> DispatchHubAsync(string json, CancellationToken ct, INotificationHost auditOwner,
+        Func<NotificationService> notifications) =>
+        DispatchCoreAsync(json, ct, notifications, auditOwner, null, null);
+
+    public Task<string> DispatchAsync(string json, CancellationToken ct, ProducerIdentity? producer = null, string? requiredOperation = null) =>
+        DispatchCoreAsync(json, ct, () => this, null, producer, requiredOperation);
+
+    private static readonly NotificationOptions HubAuditOptions = new() { DatabasePath = string.Empty };
+
+    private static async Task<string> DispatchCoreAsync(string json, CancellationToken ct, Func<NotificationService> notifications,
+        INotificationHost? auditOwner, ProducerIdentity? producer, string? requiredOperation)
     {
         try
         {
@@ -182,6 +194,27 @@ public sealed partial class NotificationService(NotificationStore store, INotifi
                 throw new NotificationException("invalid_request", "Invalid v1 envelope");
             if (requiredOperation is not null && request.Operation != requiredOperation && !(requiredOperation == "notifications.publish" && request.Operation is "notifications.publishBatch" or "notifications.upsert"))
                 throw new NotificationException("unauthorized", "Operation not permitted", 403);
+            if (request.Operation == "audit.publish" && auditOwner is not null)
+                return Contract.Serialize(Contract.Success(await PublishAuditAsync(request.Payload, auditOwner, HubAuditOptions, producer, ct)));
+            return await notifications().DispatchValidatedAsync(request, producer, ct);
+        }
+        catch (NotificationException ex) { return Contract.Serialize(Contract.Failure(ex.Code, ex.Message, ex.Status >= 500)); }
+        catch (JsonException) { return Contract.Serialize(Contract.Failure("invalid_request", "Invalid JSON")); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception) { return Contract.Serialize(Contract.Failure("unavailable", "Host unavailable", true)); }
+    }
+
+    private static async Task<object> PublishAuditAsync(JsonElement payload, INotificationHost owner, NotificationOptions policy,
+        ProducerIdentity? producer, CancellationToken ct)
+    {
+        if (Encoding.UTF8.GetByteCount(payload.GetRawText()) > Contract.EventLimit) throw new NotificationException("rejected", "Audit too large");
+        var audit = payload.Deserialize<AuditEvent>(Contract.Json) ?? throw new NotificationException("invalid_request", "Missing audit");
+        Validation.Audit(audit, policy, producer);
+        return await owner.AppendAuditAsync(audit, ct);
+    }
+
+    private async Task<string> DispatchValidatedAsync(Request request, ProducerIdentity? producer, CancellationToken ct)
+    {
             object data;
             switch (request.Operation)
             {
@@ -207,18 +240,10 @@ public sealed partial class NotificationService(NotificationStore store, INotifi
                     }
                     data = new { results }; break;
                 case "audit.publish":
-                    if (Encoding.UTF8.GetByteCount(request.Payload.GetRawText()) > Contract.EventLimit) throw new NotificationException("rejected", "Audit too large");
-                    var audit = request.Payload.Deserialize<AuditEvent>(Contract.Json) ?? throw new NotificationException("invalid_request", "Missing audit");
-                    Validation.Audit(audit, options, producer);
-                    data = await host.AppendAuditAsync(audit, ct); break;
+                    data = await PublishAuditAsync(request.Payload, host, options, producer, ct); break;
                 default: return Contract.Serialize(Contract.Failure("unsupported_operation", "Unknown operation"));
             }
             return Contract.Serialize(Contract.Success(data));
-        }
-        catch (NotificationException ex) { return Contract.Serialize(Contract.Failure(ex.Code, ex.Message, ex.Status >= 500)); }
-        catch (JsonException) { return Contract.Serialize(Contract.Failure("invalid_request", "Invalid JSON")); }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception) { return Contract.Serialize(Contract.Failure("unavailable", "Host unavailable", true)); }
     }
 
     private async Task<PublishResult> PublishAsync(JsonElement payload, CancellationToken ct, ProducerIdentity? producer, bool upsert = false)
@@ -235,14 +260,19 @@ public sealed partial class NotificationService(NotificationStore store, INotifi
     public async Task<PublishResult> PublishAsync(NotificationEvent entry, string hash, CancellationToken ct, ProducerIdentity? producer = null, bool upsert = false, bool legacyLibrary = false)
     {
         var registrations = host.NotificationRegistrations.Where(registration => registration.Source == entry.Source).ToArray();
-        var registered = store.NotificationTypes().FirstOrDefault(catalog => catalog.Source == entry.Source);
+        var catalogs = store.NotificationTypes();
+        var registered = catalogs.FirstOrDefault(catalog => catalog.Source == entry.Source);
         Validation.Event(entry, options, producer, registered is not null || registrations.Length > 0);
         // Acknowledged events do not depend on today's directory/link/preferences availability.
         if (upsert) Validation.Require(!string.IsNullOrWhiteSpace(entry.DedupeKey), "Upsert requires a stable dedupe key");
         if (store.TryDuplicate(entry, hash, upsert) is { } duplicate) return duplicate;
         foreach (var registration in registrations) Register(registration);
-        registered = store.NotificationTypes().FirstOrDefault(catalog => catalog.Source == entry.Source);
-        var definition = Definition(entry, store.NotificationTypes());
+        if (registrations.Length != 0)
+        {
+            catalogs = store.NotificationTypes();
+            registered = catalogs.FirstOrDefault(catalog => catalog.Source == entry.Source);
+        }
+        var definition = Definition(entry, catalogs);
         Validation.Require(legacyLibrary || (registered is null ? options.Sources.Contains(entry.Source) : registered.Types.Any(type=>Matches(type.Type,entry.Type))), "Unregistered notification type");
         if (definition is not null) {
             Validation.Require(definition.Recipients == "event" || entry.AdminOnly == (definition.Recipients == "administrators"), "Registered recipient policy denied");
@@ -259,7 +289,10 @@ public sealed partial class NotificationService(NotificationStore store, INotifi
         var settings = store.Settings(false);
         if (entry.Layout?.ExpireAfterViewHours is { } hours && hours > settings.NotificationDays * 24)
             entry = entry with { Layout = entry.Layout with { ExpireAfterViewHours = settings.NotificationDays * 24 } };
-        var routes = settings.Routes;
+        var routes = settings.Routes.Where(r => entry.Type != "notifications.delivery.failed" &&
+            (!r.AdminOnly || entry.AdminOnly) && Matches(r.Source, entry.Source) && Matches(r.Type, entry.Type)).ToArray();
+        var hasDirect = routes.Any(r => r.DirectMessage);
+        var mandatory = entry.Severity == "critical";
         var fanout = new List<(Guid, bool, Route[], string?)>();
         var publicRoutes = new HashSet<string>(StringComparer.Ordinal);
         foreach (var user in audience)
@@ -268,18 +301,16 @@ public sealed partial class NotificationService(NotificationStore store, INotifi
             if (!await host.UserExistsAsync(user, ct)) { if (entry.Type.StartsWith("library.", StringComparison.Ordinal)) continue; Validation.Require(false, "Unknown recipient"); }
             if (!await host.CanAccessNotificationAsync(user, entry, ct)) continue;
             if (entry.AdminOnly && !await host.IsAdministratorAsync(user, ct)) continue;
-            var prefs = store.Preferences(user);
-            var mandatory = entry.Severity == "critical";
+            var prefs = mandatory ? Array.Empty<Preference>() : store.Preferences(user);
             var inbox = mandatory || Enabled(prefs, entry, "in-app", definition?.Defaults?.InApp ?? true)&&CategoryEnabled(prefs,entry,"in-app");
-            var link = await host.DiscordLinkAsync(user, ct);
+            var link = hasDirect && (mandatory || Enabled(prefs, entry, "discord", definition?.Defaults?.Discord ?? false)
+                && CategoryEnabled(prefs, entry, "discord")) ? await host.DiscordLinkAsync(user, ct) : null;
             var selected = new List<Route>();
-            foreach (var route in routes.Where(r => Matches(r.Source, entry.Source) && Matches(r.Type, entry.Type)))
+            foreach (var route in routes)
             {
-                // Failure summaries remain local: never recursively fan out another delivery failure.
-                if (entry.Type == "notifications.delivery.failed" || (route.AdminOnly && !entry.AdminOnly)) continue;
                 if (route.DirectMessage)
                 {
-                    if (link is null || (!mandatory && (!Enabled(prefs, entry, "discord", definition?.Defaults?.Discord ?? false)||!CategoryEnabled(prefs,entry,"discord")))) continue;
+                    if (link is null) continue;
                     selected.Add(route with { Destination = link });
                 }
                 // Private user events NEVER enter shared channels or webhooks.

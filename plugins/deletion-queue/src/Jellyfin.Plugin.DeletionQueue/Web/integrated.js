@@ -507,7 +507,7 @@
         if (!approvalView && get(p, 'stage') && get(p, 'stage') !== 'History') content.append(node('span', get(p, 'stage'), 'dq-stage'));
         const scheduled = date(get(p, 'scheduledFor'));
         if (scheduled && !['Completed','Cancelled','Expired'].includes(status)) { const days=Math.ceil((scheduled-(date(get(p,'evaluatedAt'))||new Date()))/86400000);const summary=node('p',days>0?'Earliest removal in '+days+' days':'Safety delay elapsed','dq-schedule');summary.title=scheduled.toLocaleString();content.append(summary); }
-        else if (!approvalView && !['Claimed', 'Uncertain', 'FilesDeleted', 'Completed', 'Cancelled', 'Expired'].includes(status)) content.append(node('p', 'Not scheduled yet', 'dq-hint'));
+        else if (!approvalView && get(p, 'reason') !== 'RemovalIncomplete' && !['Claimed', 'Uncertain', 'FilesDeleted', 'Completed', 'Cancelled', 'Expired'].includes(status)) content.append(node('p', 'Not scheduled yet', 'dq-hint'));
         const answer = get(p, 'ownAnswer');
         const rejectionUntil = date(get(p, 'ownRejectionUntil'));
         if (rejectionUntil) content.append(node('p', 'Your Keep blocks removal until '+rejectionUntil.toLocaleString()+' or your next activity on this media. New activity uses normal consent and safety-delay protection.'));

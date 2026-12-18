@@ -13,6 +13,18 @@ namespace AccountHub.Notifications.Tests;
 public sealed class WebhookTests
 {
     [Fact]
+    public async Task ConnectionRefusedBeforePostIsSafeToRetry()
+    {
+        using var socket = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+        socket.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+        var f = new Fixture();
+        var route = new Route("web", "*", "*", "webhook", $"http://{socket.LocalEndPoint}/hook", AllowPrivate: true, AllowHttp: true, Secret: new('s', 32));
+        var delivery = new Delivery(Guid.NewGuid(), f.Host.Bob, true, f.Event(true), route, 1, "lease", "{}", null);
+        var result = await new WebhookSender(f.Clock).SendAsync(delivery, default);
+        Assert.Equal("connection_failed", result.Error);
+        Assert.True(result.Retryable);
+    }
+    [Fact]
     public async Task PinnedConnectionFallsBackOnlyAfterValidatingEveryAnswer()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);

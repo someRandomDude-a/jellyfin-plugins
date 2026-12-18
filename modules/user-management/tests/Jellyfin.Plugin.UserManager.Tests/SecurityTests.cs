@@ -137,7 +137,9 @@ public sealed class SecretProtectorTests
         var protector = new SecretProtector(folder.Path);
         var cipher = protector.Protect("secret");
         var parts = cipher.Split('.');
-        var tampered = string.Join('.', parts[0], parts[1], parts[2], parts[3].Substring(0, parts[3].Length - 2) + "AA");
+        // Always change a significant bit, including when the original ends in AA.
+        parts[3] = (parts[3][0] == 'A' ? "B" : "A") + parts[3][1..];
+        var tampered = string.Join('.', parts);
 
         Assert.False(protector.TryUnprotect(null, out _));
         Assert.False(protector.TryUnprotect("", out _));

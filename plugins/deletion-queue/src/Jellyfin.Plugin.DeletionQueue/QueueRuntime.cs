@@ -109,6 +109,14 @@ public sealed class QueueRuntime : IDisposable, IStateStore
         {
             store = new AuthenticatedStore(Path.Combine(paths.DataPath, "deletion-queue"));
             var current = store.Read();
+            // Reclaim obsolete delivery copies before an upgrade needs space for
+            // new fields. Use the authenticated journal without publishing events.
+            if (HubIntegration.HasAcceptedCopies(current))
+                current = store.Write(Guid.NewGuid(), "maintenance", "AcceptedDeliveryCopiesReleased", state =>
+                {
+                    HubIntegration.ReleaseAcceptedCopies(state);
+                    return state;
+                });
             if (current.Schema == 1)
                 current = store.Write(Guid.NewGuid(), "migration", "AccountHubFormatV2", state => { state.Schema = 2; return state; });
             if (current.Schema == 2)
@@ -147,6 +155,7 @@ public sealed class QueueRuntime : IDisposable, IStateStore
                 store.Write(Guid.NewGuid(), "migration", "AutomaticNotificationRouting", state => {
                     state.Hub.NotificationMode = NotificationMode.Auto; state.Hub.Revision++; return true;
                 });
+            if (current.Schema == 4) store.EnsureIndexed();
         }
         catch (Exception error)
         {
@@ -155,11 +164,25 @@ public sealed class QueueRuntime : IDisposable, IStateStore
     }
 
     public QueueState Read() => Guard(nameof(Read), () => RequireStore().Read());
+    internal QueueState ReadForEvaluation() => Guard(nameof(Read), () => RequireStore().ReadForEvaluation());
+    internal bool TryIdleHeartbeat(DateTimeOffset at) => Guard(nameof(Write), () => RequireStore().TryIdleHeartbeat(at));
+    public Preferences PreferencesFor(Guid user) => Guard(nameof(Read), () => RequireStore().PreferencesFor(user));
+    internal ArrConnectionSettings Connection(ArrSource source) => Guard(nameof(Read), () => RequireStore().Connection(source));
+    internal SeerrSettings Requester() => Guard(nameof(Read), () => RequireStore().Requester());
     public IReadOnlyList<JournalEntry> History() => Guard(nameof(History), () => RequireStore().History());
-    public T Write<T>(Guid command, string actor, string kind, Func<QueueState, T> update) {
+    public T Write<T>(Guid command, string actor, string kind, Func<QueueState, T> update) =>
+        Apply(command, actor, kind, update);
+
+    internal T Observe<T>(string actor, string kind, Func<QueueState, T> update) =>
+        Apply(null, actor, kind, update);
+
+    private T Apply<T>(Guid? command, string actor, string kind, Func<QueueState, T> update) {
         var reevaluate = false;
         var wakeHub = false;
-        var committed=Guard(nameof(Write), () => RequireStore().Write(command, actor, kind, state =>
+        var committed = Guard(nameof(Write), () => command is { } id
+            ? RequireStore().Write(id, actor, kind, Update)
+            : RequireStore().Observe(actor, kind, Update));
+        T Update(QueueState state)
         {
             var policyRevision=state.Policy.Revision;var seerrRevision=state.Seerr.Revision;var coverageHealthy=state.CoverageHealthy;
             var hubRevision = state.Hub.Revision;
@@ -168,7 +191,7 @@ public sealed class QueueRuntime : IDisposable, IStateStore
                 .ToDictionary(p => p.Id, p => (p.Workflow!.HandlerId, p.Workflow.Runtime.Notifications.Count));
             var revisions = state.Proposals.ToDictionary(p => p.Id, p => p.Revision);
             var notices = state.Notices.Select(n => n.Id).ToHashSet();
-            var configurationBefore = HubIntegration.ConfigurationSummary(state);
+            var configurationBefore = HubIntegration.AuditsConfiguration(kind) ? HubIntegration.ConfigurationSummary(state) : null;
             var result = update(state);
             reevaluate=state.Policy.Revision!=policyRevision||state.Seerr.Revision!=seerrRevision||!coverageHealthy&&state.CoverageHealthy||
                 kind is "PreferencesChanged" or "AdministratorApprovalChanged" or "ConsentChanged" or "AutomaticRemovalRequested" or
@@ -197,7 +220,7 @@ public sealed class QueueRuntime : IDisposable, IStateStore
                     RequestWorkflowService.Mutable(p) &&
                     (!workflowNotices.TryGetValue(p.Id, out var prior) || prior != (workflow.HandlerId, workflow.Runtime.Notifications.Count)));
             return result;
-        }));
+        }
         if (reevaluate) RequestReevaluation();
         if (wakeHub) hubChanges.Writer.TryWrite(true);
         return committed;
@@ -222,7 +245,13 @@ public sealed class QueueRuntime : IDisposable, IStateStore
     {
         if (Interlocked.Exchange(ref failed, 1) != 0) return;
         var integrity = error as IntegrityException;
-        var stage = integrity?.Stage ?? (error is QueueException { Code: "QueueBusy" } ? "StorageBusy" : "Operation");
+        var stage = integrity?.Stage ?? (error switch
+        {
+            QueueException { Code: "QueueBusy" } => "StorageBusy",
+            QueueException { Code: "StateCapacityReached" } => "StateCapacityReached",
+            QueueException { Code: "CheckpointCapacityReached" } => "CheckpointCapacityReached",
+            _ => "Operation"
+        });
         // Exception messages and stack traces can contain paths or protected records.
         try
         {

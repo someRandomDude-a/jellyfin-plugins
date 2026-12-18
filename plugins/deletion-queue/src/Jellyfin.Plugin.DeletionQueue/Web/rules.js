@@ -8,13 +8,13 @@
       <button is="emby-button" type="button" class="raised" id="arRetry" hidden>Try again</button>
       <details id="arConnections" hidden></details>
       <form id="arForm" novalidate><input id="arHours" type="hidden" value="24" />
-        <div class="dq-editor-toolbar"><button is="emby-button" id="arAddRule" type="button" class="raised">Add rule or library input</button><label><input role="switch" id="arEnabled" type="checkbox" /><span>Run rules on a schedule</span></label></div>
+        <div class="dq-editor-toolbar"><button is="emby-button" id="arAddRule" type="button" class="raised">Add automatic rule</button><label><input role="switch" id="arEnabled" type="checkbox" /><span>Run rules on a schedule</span></label></div>
         <div id="arRuleCards"></div>
         <details id="arRuleReviews" class="dq-settings-card"><summary>Matches awaiting review</summary></details>
         <div data-rule-exchange></div>
-        <div class="dq-savebar dq-sticky-save"><button is="emby-button" type="submit" class="raised button-submit dq-primary-save" aria-keyshortcuts="Control+S Meta+S">Save automation</button><button is="emby-button" type="button" id="arReload" class="button-flat">Reload saved</button><span data-rule-draft role="status"></span></div>
+        <div class="dq-savebar dq-sticky-save"><button is="emby-button" type="submit" class="raised button-submit dq-primary-save" aria-keyshortcuts="Control+S Meta+S">Save automation</button><button is="emby-button" type="button" id="arReload" class="button-flat">Discard changes</button><span data-rule-draft role="status"></span></div>
       </form>
-      <dialog id="arNewCard" class="dialog" aria-labelledby="arNewHeading"><h2 id="arNewHeading">Add a rule or library input</h2><div class="selectContainer"><label for="arNewType">Add</label><select is="emby-select" id="arNewType"><option value="rule">Rule</option><option value="filter">Library input</option></select></div><div class="inputContainer"><label for="arNewTitle">Name</label><input is="emby-input" id="arNewTitle" maxlength="100" required /></div><div class="inputContainer"><label for="arNewDescription">Description (optional)</label><input is="emby-input" id="arNewDescription" maxlength="1000" /></div><div class="dq-actions"><button is="emby-button" type="button" id="arNewCreate" class="raised button-submit">Create card</button><button is="emby-button" type="button" id="arNewCancel">Cancel</button></div></dialog>
+      <dialog id="arNewCard" class="dialog" aria-labelledby="arNewHeading"><h2 id="arNewHeading">Add automatic rule</h2><div class="inputContainer"><label for="arNewTitle">Name</label><input is="emby-input" id="arNewTitle" maxlength="100" required /></div><div class="inputContainer"><label for="arNewDescription">Description (optional)</label><input is="emby-input" id="arNewDescription" maxlength="1000" /></div><div class="dq-actions"><button is="emby-button" type="button" id="arNewCreate" class="raised button-submit">Create rule</button><button is="emby-button" type="button" id="arNewCancel">Cancel</button></div></dialog>
     </div>`;
     const inner = root.firstElementChild;
     // Never synthesize Jellyfin lifecycle names: native document listeners expect

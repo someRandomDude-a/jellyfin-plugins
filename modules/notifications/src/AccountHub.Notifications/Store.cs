@@ -172,22 +172,25 @@ public sealed partial class NotificationStore
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { /* Durable deadline due. */ }
     }
 
+    private static PublishResult? ExistingEvent(SqliteConnection c, NotificationEvent entry, string hash)
+    {
+        using var command = Command(c, "SELECT hash,result FROM nh_events WHERE source=$0 AND event_id=$1", entry.Source, entry.EventId);
+        using var row = command.ExecuteReader();
+        if (!row.Read()) return null;
+        if (row.GetString(0) != hash) throw new NotificationException("rejected", "event_conflict", 409);
+        return JsonSerializer.Deserialize<PublishResult>(row.GetString(1), Contract.Json)! with { Status = "duplicate" };
+    }
+
     public PublishResult? TryDuplicate(NotificationEvent entry, string hash, bool upsert = false) => Run(c =>
     {
-        using var tx = c.BeginTransaction(deferred: false);
-        var oldHash = Scalar(c, "SELECT hash FROM nh_events WHERE source=$0 AND event_id=$1", entry.Source, entry.EventId);
-        if (oldHash is not null)
-        {
-            if (oldHash != hash) throw new NotificationException("rejected", "event_conflict", 409);
-            return JsonSerializer.Deserialize<PublishResult>(Scalar(c, "SELECT result FROM nh_events WHERE source=$0 AND event_id=$1", entry.Source, entry.EventId)!, Contract.Json)! with { Status = "duplicate" };
-        }
+        using var tx = c.BeginTransaction(deferred: true);
+        if (ExistingEvent(c, entry, hash) is { } duplicate) return duplicate;
         var key = entry.DedupeKey ?? entry.EventId.ToString();
         if (upsert) return null;
         var prior = Scalar(c, "SELECT result FROM nh_logical WHERE source=$0 AND logical_key=$1", entry.Source, key);
         if (prior is null) return null;
         var result = JsonSerializer.Deserialize<PublishResult>(prior, Contract.Json)! with { Status = "duplicate" };
         Execute(c, "INSERT INTO nh_events VALUES($0,$1,$2,$3,$4,$5)", entry.Source, entry.EventId, hash, key, Contract.Serialize(result), Now);
-        Execute(c, "INSERT INTO nh_event_content VALUES($0,$1,$2,$3)", entry.Source, entry.EventId, Contract.Serialize(entry), Now);
         tx.Commit(); return result;
     });
 
@@ -195,13 +198,7 @@ public sealed partial class NotificationStore
         => Run(c =>
         {
             using var transaction = c.BeginTransaction(deferred: false);
-            var oldHash = Scalar(c, "SELECT hash FROM nh_events WHERE source=$0 AND event_id=$1", entry.Source, entry.EventId);
-            if (oldHash is not null)
-            {
-                if (oldHash != hash) throw new NotificationException("rejected", "event_conflict", 409);
-                var old = JsonSerializer.Deserialize<PublishResult>(Scalar(c, "SELECT result FROM nh_events WHERE source=$0 AND event_id=$1", entry.Source, entry.EventId)!, Contract.Json)!;
-                return old with { Status = "duplicate" };
-            }
+            if (ExistingEvent(c, entry, hash) is { } duplicate) return duplicate;
             var key = entry.DedupeKey ?? entry.EventId.ToString();
             var prior = Scalar(c, "SELECT result FROM nh_logical WHERE source=$0 AND logical_key=$1", entry.Source, key);
             var queuedWork = false;
@@ -212,6 +209,7 @@ public sealed partial class NotificationStore
             {
                 var ids = new List<Guid>();
                 bool? pushEnabled = null;
+                var eventJson = Contract.Serialize(entry);
                 var configJson=Scalar(c,"SELECT json FROM nh_settings WHERE id=1");var presentation=configJson is null?new Settings(0,[]):Decrypt<Settings>(configJson);
                 foreach (var recipient in fanout)
                 {
@@ -221,12 +219,12 @@ public sealed partial class NotificationStore
                         var id = existing is null ? Guid.NewGuid() : Guid.Parse(existing); if(recipient.Inbox)ids.Add(id);
                         var update=true;
                         var expiryChanged = false;
-                        if (existing is null) Execute(c, "INSERT INTO nh_inbox(id,user_id,event,created) VALUES($0,$1,$2,$3)", id, recipient.User, Contract.Serialize(entry), Now);
+                        if (existing is null) Execute(c, "INSERT INTO nh_inbox(id,user_id,event,created) VALUES($0,$1,$2,$3)", id, recipient.User, eventJson, Now);
                         else {
                             var previous = JsonSerializer.Deserialize<NotificationEvent>(Scalar(c, "SELECT event FROM nh_inbox WHERE id=$0", id)!, Contract.Json)!;
                             update=entry.OccurredAt>=previous.OccurredAt;
                             expiryChanged = previous.FirstViewedAt is not null;
-                            if (update) Execute(c, "UPDATE nh_inbox SET rowid=(SELECT COALESCE(MAX(rowid),0)+1 FROM nh_inbox),event=$1,created=$2,is_read=0,dismissed=0 WHERE id=$0", id, Contract.Serialize(entry), Now);
+                            if (update) Execute(c, "UPDATE nh_inbox SET rowid=(SELECT COALESCE(MAX(rowid),0)+1 FROM nh_inbox),event=$1,created=$2,is_read=0,dismissed=0 WHERE id=$0", id, eventJson, Now);
                         }
                         if (update)
                         {
@@ -265,7 +263,7 @@ public sealed partial class NotificationStore
                         Execute(c, """
                             INSERT INTO nh_deliveries(id,user_id,admin_only,event,route,body,discord_link,status,next_at,created)
                             VALUES($0,$1,$2,$3,$4,$5,$6,'pending',$7,$7)
-                            """, id, recipient.User, entry.AdminOnly, Contract.Serialize(entry), Encrypt(route), body, recipient.Link, Now);
+                            """, id, recipient.User, entry.AdminOnly, eventJson, Encrypt(route), body, route.DirectMessage ? recipient.Link : null, Now);
                         queuedWork = true;
                     }
                 }
@@ -273,7 +271,8 @@ public sealed partial class NotificationStore
                 Execute(c, "INSERT OR REPLACE INTO nh_logical VALUES($0,$1,$2,$3)", entry.Source, key, Contract.Serialize(result), Now);
             }
             Execute(c, "INSERT INTO nh_events VALUES($0,$1,$2,$3,$4,$5)", entry.Source, entry.EventId, hash, key, Contract.Serialize(result), Now);
-            Execute(c, "INSERT INTO nh_event_content VALUES($0,$1,$2,$3)", entry.Source, entry.EventId, Contract.Serialize(entry), Now);
+            // The inbox and pending transports own their snapshots. nh_events
+            // holds the hash and original result; legacy content expires normally.
             transaction.Commit();
             foreach (var (user, expiryChanged) in inboxChanges) SignalInbox(user, expiryChanged);
             if (queuedWork) SignalWork();
@@ -528,7 +527,7 @@ public sealed partial class NotificationStore
         using var cmd = Command(c, "SELECT source,scopes FROM nh_tokens WHERE hash=$0 AND revoked=0", Validation.Hash(token));
         using var r = cmd.ExecuteReader(); return r.Read() ? new ProducerIdentity(r.GetString(0), JsonSerializer.Deserialize<string[]>(r.GetString(1), Contract.Json)!) : null;
     });
-    public void RevokeToken(string hash) => Run(c => Execute(c, "UPDATE nh_tokens SET revoked=1 WHERE hash=$0", hash));
+    public void RevokeToken(string hash) => Run(c => Execute(c, "UPDATE nh_tokens SET revoked=1 WHERE hash=$0 AND revoked=0", hash));
 
     public Delivery? Claim() => Run(c =>
     {

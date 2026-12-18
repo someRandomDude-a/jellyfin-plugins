@@ -42,7 +42,12 @@ public sealed class FakeHost : INotificationHost
         return Task.CompletedTask;
     }
     public Task AuthorizeAuditAsync(HttpContext context, CancellationToken ct) => AuthorizeManagementAsync(context, true, ct);
-    public Task<string?> DiscordLinkAsync(Guid userId, CancellationToken ct) => Task.FromResult(Links.GetValueOrDefault(userId));
+    public int LinkReads { get; private set; }
+    public Task<string?> DiscordLinkAsync(Guid userId, CancellationToken ct)
+    {
+        LinkReads++;
+        return Task.FromResult(Links.GetValueOrDefault(userId));
+    }
     public Task<object> AppendAuditAsync(AuditEvent entry, CancellationToken ct)
     {
         if (FailAudit) throw new InvalidOperationException("Core unavailable");

@@ -49,6 +49,7 @@
         el('dqRequestsPaging').hidden = true;
         el('dqRequestsStatus').textContent = '';
         el('dqRemovalPause').disabled = true;
+        el('dqRemovalPause').checked = false;
         el('dqRemovalPauseStatus').textContent = '';
         el('dqRemoveSeerr').hidden = true;
         el('dqDeliverySettings').open = false;
@@ -154,8 +155,8 @@
                 providerConfigured: value(current,'arrRemovalConfigured')
             }}));
             const pause = el('dqRemovalPause');
-            pause.textContent = value(policy, 'suspended') ? 'Resume automatic removal' : 'Pause automatic removal';
-            pause.disabled = false;
+            pause.checked = value(policy, 'suspended') === false;
+            pause.disabled = typeof value(policy, 'suspended') !== 'boolean';
             const seerr = value(current, 'seerr');
             const sharedUrl = value(seerr, 'sharedBaseUrl');
             el('dqSharedSeerrUrl').value = sharedUrl || '';
@@ -431,8 +432,12 @@
                     details.closest('dialog')?.close();
                     await Promise.all([refresh(), loadRequests(requestOffset)]);
                 } catch (err) {
-                    if (details.isConnected && err?.name !== 'AbortError')
-                        actionStatus.textContent = 'The result could not be confirmed. Close this review and refresh requests before trying again.';
+                    if (details.isConnected && err?.name !== 'AbortError') {
+                        if (path === 'reconcile') actionStatus.textContent = 'The check could not confirm removal. No removal command was sent.';
+                        else if ([400, 401, 403, 404, 409, 422, 429].includes(err?.status))
+                            actionStatus.textContent = 'The decision was rejected. Refresh requests to review the current state.';
+                        else actionStatus.textContent = 'The result could not be confirmed. Close this review and refresh requests before trying again.';
+                    }
                 }
             };
             actions.append(control);
@@ -453,13 +458,14 @@
     el('dqRequestFilter').addEventListener('change', () => { requestOffset = 0; void loadRequests(); });
     el('dqPreviousRequests').addEventListener('click', () => loadRequests(Math.max(0, requestOffset - requestsPageSize)));
     el('dqNextRequests').addEventListener('click', () => loadRequests(requestOffset + requestsPageSize));
-    el('dqRemovalPause').addEventListener('click', async () => {
+    el('dqRemovalPause').addEventListener('change', async () => {
         const button = el('dqRemovalPause'), policy = value(current, 'policy'), view = epoch;
+        button.checked = value(policy, 'suspended') === false;
         if (!policy || busy || button.disabled) return;
         const paused = !value(policy, 'suspended'), message = el('dqRemovalPauseStatus');
         if (!paused && !await window.DeletionRequestsUI?.confirm('Resume automatic removal? The scheduled task can attempt eligible requests after fresh safety checks.',
             { confirmLabel: 'Resume removal', destructive: true })) return;
-        if (!active || view !== epoch || button.disabled) return;
+        if (!active || view !== epoch || button.disabled || policy !== value(current, 'policy')) return;
         button.disabled = true;
         message.textContent = paused ? 'Pausing…' : 'Resuming…';
         try {

@@ -64,7 +64,7 @@ public sealed class WorkflowInboxDispatcher(QueueRuntime runtime, RequestWorkflo
         return clock.GetUtcNow().AddSeconds(5);
     }
 
-    private void Retry(Guid request, Guid notice) => runtime.Write(Guid.NewGuid(), "workflow-inbox", "WorkflowInboxDeferred", state =>
+    private void Retry(Guid request, Guid notice) => runtime.Observe("workflow-inbox", "WorkflowInboxDeferred", state =>
     {
         var p = QueueRules.Find(state, request);
         if (!RequestWorkflowService.Mutable(p) || p.Workflow?.Runtime.Notifications.GetValueOrDefault(notice.ToString("D")) is not { } n) return false;
@@ -79,7 +79,7 @@ public sealed class WorkflowInboxDispatcher(QueueRuntime runtime, RequestWorkflo
 
     private void Update(Guid request, Guid notice, Action<Proposal, WorkflowNotificationIntent> update)
     {
-        runtime.Write(Guid.NewGuid(), "workflow-inbox", "WorkflowInboxObserved", state =>
+        runtime.Observe("workflow-inbox", "WorkflowInboxObserved", state =>
         {
             var proposal = QueueRules.Find(state, request);
             if (proposal.Workflow?.Runtime.Notifications.GetValueOrDefault(notice.ToString("D")) is not { } current || !workflows.RecipientCurrent(state, proposal, current)) return false;

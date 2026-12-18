@@ -32,6 +32,102 @@ public sealed class CheckpointTests : IDisposable
     }
 
     [Fact]
+    public void SmallUpdatesExcludeUnchangedHistoryAndAuthenticateAcrossRestart()
+    {
+        var command = Guid.NewGuid();
+        var notice = new Notice(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), new string('x', 64000));
+        using (var store = new AuthenticatedStore(directory))
+        {
+            store.Write(Guid.NewGuid(), "migration", "V2", s => s.Schema = 2);
+            store.Write(Guid.NewGuid(), "migration", "V3", s => { QueueMigrations.UpgradeToV3(s); return true; });
+            store.Write(Guid.NewGuid(), "migration", "V4", s => { QueueMigrations.UpgradeToV4(s, []); return true; });
+            store.Write(Guid.NewGuid(), "owner", "History", s => { s.Notices.Add(notice); return true; });
+            store.EnsureIndexed();
+            byte[] NoticeBytes()
+            {
+                using var db = new SqliteConnection($"Data Source={Database};Mode=ReadOnly;Pooling=False");
+                db.Open();
+                using var cmd = db.CreateCommand();
+                cmd.CommandText = "SELECT value FROM records WHERE id LIKE 'rnotice:%'";
+                return (byte[])cmd.ExecuteScalar()!;
+            }
+            var original = NoticeBytes();
+            store.Write(command, "admin", "Delay", s => s.Policy.DelayHours = 96);
+            Assert.Equal(original, NoticeBytes());
+        }
+        using var reopened = new AuthenticatedStore(directory);
+        var state = reopened.Read();
+        Assert.Equal(notice, Assert.Single(state.Notices));
+        Assert.Equal(96, state.Policy.DelayHours);
+        Assert.Equal("CommandReplay", Assert.Throws<QueueException>(() =>
+            reopened.Write(command, "admin", "Delay", s => s.Policy.DelayHours = 48)).Code);
+        Alter("UPDATE records SET value=zeroblob(length(value)) WHERE id LIKE 'rsettings:%'");
+        Assert.Throws<IntegrityException>(() => reopened.Read());
+    }
+
+    [Theory]
+    [InlineData("IndexBeforeCommit", 1)]
+    [InlineData("IndexCommitted", 2)]
+    public void IndexedCutoverRestartsOnEitherSideOfCommit(string stage, int version)
+    {
+        var user = Guid.NewGuid();
+        var old = Guid.NewGuid();
+        using (var store = new AuthenticatedStore(directory, at => { if (at == stage) throw new IOException(); }))
+        {
+            store.Write(old, "migration", "V2", s => s.Schema = 2);
+            store.Write(Guid.NewGuid(), "migration", "V3", s => { QueueMigrations.UpgradeToV3(s); return true; });
+            store.Write(Guid.NewGuid(), "migration", "V4", s => {
+                QueueMigrations.UpgradeToV4(s, []);
+                return s.Preferences[user] = new() { DelayHours = 96 };
+            });
+            Assert.Throws<IOException>(store.EnsureIndexed);
+        }
+        Assert.Equal(version, Scalar("PRAGMA user_version"));
+        using var reopened = new AuthenticatedStore(directory);
+        reopened.EnsureIndexed();
+        Assert.Equal(96, reopened.PreferencesFor(user).DelayHours);
+        Assert.Equal(48, reopened.PreferencesFor(Guid.NewGuid()).DelayHours);
+        Assert.Equal("CommandReplay", Assert.Throws<QueueException>(() =>
+            reopened.Write(old, "admin", "Replay", s => s.Policy.DelayHours = 12)).Code);
+        Alter("DELETE FROM records WHERE id LIKE 'rpreferences:%'");
+        Assert.Throws<IntegrityException>(() => reopened.PreferencesFor(user));
+        Assert.Throws<IntegrityException>(() => reopened.Read());
+    }
+
+    [Fact]
+    public void NoticePagesPreserveOrderAndReadStateAcrossRestart()
+    {
+        var notices = Enumerable.Range(0, 137).Select(i =>
+            new Notice(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), i.ToString())).ToArray();
+        using (var store = new AuthenticatedStore(directory))
+        {
+            store.Write(Guid.NewGuid(), "migration", "V2", s => s.Schema = 2);
+            store.Write(Guid.NewGuid(), "migration", "V3", s => { QueueMigrations.UpgradeToV3(s); return true; });
+            store.Write(Guid.NewGuid(), "migration", "V4", s => {
+                QueueMigrations.UpgradeToV4(s, []);
+                s.Notices.AddRange(notices);
+                return true;
+            });
+            store.EnsureIndexed();
+            Assert.Empty(store.ReadForEvaluation().Notices);
+            Assert.Equal("StateCapacityReached", Assert.Throws<QueueException>(() =>
+                store.Observe("collector", "Overflow", s => {
+                    for (var i = 0; i < s.Notices.Count; i++)
+                        s.Notices[i] = s.Notices[i] with { Text = new string('x', 33000) };
+                    return true;
+                })).Code);
+            Assert.Equal(notices, store.Read().Notices);
+            notices[64] = notices[64] with { ReadAt = DateTimeOffset.UnixEpoch };
+            store.Write(Guid.NewGuid(), "owner", "Read", s => s.Notices[64] = notices[64]);
+        }
+        using var reopened = new AuthenticatedStore(directory);
+        Assert.Equal(notices, reopened.Read().Notices);
+        Alter("UPDATE records SET value=zeroblob(length(value)) WHERE id LIKE 'c__'");
+        Assert.Throws<IntegrityException>(() => reopened.Write(reopened.History().Last().CommandId,
+            "owner", "Repeat", s => s.Notices.Count));
+    }
+
+    [Fact]
     public void ReplayBudgetRejectsBeforeAppendAndRecoversWithTheSameJournalAndSeal()
     {
         var clock = new ReplayClock();

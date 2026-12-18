@@ -20,7 +20,7 @@ public sealed class ArrConnectionsController(QueueRuntime runtime, LiveIdentity 
     {
         _ = identity.Caller(User, administrator: true);
         Response.Headers.CacheControl = "private, no-store";
-        return Ok(Status(runtime.Read().Arr.Get(Source(source))));
+        return Ok(Status(runtime.Connection(Source(source))));
     }
 
     [HttpPut]
@@ -30,7 +30,7 @@ public sealed class ArrConnectionsController(QueueRuntime runtime, LiveIdentity 
         LiveIdentity.RequireSameOrigin(Request);
         var parsed = Source(source);
         if (body is null || body.CommandId == Guid.Empty || body.Connection is null) throw new QueueException("CommandIdRequired");
-        var saved = runtime.Read().Arr.Get(parsed);
+        var saved = runtime.Connection(parsed);
         var updated = ArrRemovalRules.Change(saved, body.Connection);
         // Turning removal off must work even if the saved service is unreachable.
         var revoking = saved.EffectsEnabled && !updated.EffectsEnabled && updated.BaseUrl == saved.BaseUrl &&
@@ -66,11 +66,11 @@ public sealed class ArrConnectionsController(QueueRuntime runtime, LiveIdentity 
         _ = identity.Caller(User, administrator: true);
         LiveIdentity.RequireSameOrigin(Request);
         var parsed = Source(source);
-        var saved = runtime.Read().Arr.Get(parsed);
+        var saved = runtime.Connection(parsed);
         using var client = CreateClient(parsed, saved);
         var version = await client.TestAsync(ct);
         _ = identity.Caller(User, administrator: true);
-        var current = runtime.Read().Arr.Get(parsed);
+        var current = runtime.Connection(parsed);
         if (current.Revision != saved.Revision) throw new QueueException("RevisionChanged");
         return Ok(new { working = true, source, version, readOnly = true, effectsConfigured = saved.EffectsEnabled,
              effectContractReviewed = client.EffectContractReviewed(version),

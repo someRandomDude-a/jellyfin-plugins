@@ -127,6 +127,7 @@ public sealed class PartyController(PrivateSyncPlayManager manager, PartyStore s
             IEnumerable<Party> candidates = party is null ? store.Parties.Values : [];
             var items = new Dictionary<Guid, BaseItem?>();
             var viewerAccounts = new Dictionary<Guid, User?>();
+            var guestCounts = party is null ? store.GuestCounts() : null;
             var rows = candidates.Where(p => browseAll || (p.Mode == GroupMode.Public && !p.BlockedUsers.Contains(account.Id)))
                 .OrderByDescending(p => p.Owner == account.Id).ThenByDescending(p => p.CreatedAt).ThenBy(p => p.Id)
                 .Select(p =>
@@ -141,7 +142,7 @@ public sealed class PartyController(PrivateSyncPlayManager manager, PartyStore s
                     var duration = item?.RunTimeTicks / (double)TimeSpan.TicksPerSecond;
                     var media = item is null ? null : new { item.Id, item.Name, HasImage = item.HasImage(ImageType.Primary, 0),
                         Duration = duration, Position = Math.Clamp(playback!.Value.Position, 0, duration ?? double.MaxValue) };
-                    var guests = store.GuestCount(p.Id);
+                    var guests = guestCounts!.GetValueOrDefault(p.Id);
                     var viewers = p.Members.Count + guests;
                     var capacity = Math.Min(p.Capacity, config.MaxViewers);
                     var canJoin = playback.HasValue && nativeAccess

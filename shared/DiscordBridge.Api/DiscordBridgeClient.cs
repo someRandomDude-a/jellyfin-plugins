@@ -39,6 +39,7 @@ public sealed class DiscordBridgeClient(IServiceProvider services)
     // Null proves this client did not invoke the handler. Once invoked, a lost or
     // unreadable response cannot prove that the external effect was rejected.
     public Task<JsonElement?> CallDeliveryAsync(object payload, CancellationToken ct = default) => CallCoreAsync("send",payload,true,ct);
+    public Task<JsonElement?> CallSecretDeliveryAsync(object payload, CancellationToken ct = default) => CallCoreAsync("send.secret",payload,true,ct);
     private static JsonElement UncertainDelivery() => JsonSerializer.SerializeToElement(new { apiVersion="1",ok=false,error=new { code="outcome_uncertain",retryable=false } });
     private async Task<JsonElement?> CallCoreAsync(string operation, object payload, bool preserveUncertainty, CancellationToken ct)
     {

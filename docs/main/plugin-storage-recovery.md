@@ -37,7 +37,7 @@ Restore the database, marker and original keys from the same consistent backup. 
 
 On first successful initialization, the identity is committed inside the plugin database before the marker is durably created. An interruption before marker creation can resume using the existing database identity. Older installations enroll only after their existing validation succeeds; enrollment is not proof that a pre-upgrade incomplete restore was complete.
 
-Deletion Queue checkpoints preserve authenticated state, recent history and command replay evidence. Once checkpoint-format state is present, do not downgrade to a build that cannot read it; use a reviewed complete backup/compatible build. Never remove a checkpoint to force journal replay.
+Manager 3.1 converts Deletion Queue checkpoints and journal entries to authenticated SQLite records. Keep the database and its head seal together. The indexed store retains request state, the latest 200 history entries and prior command IDs. Do not downgrade to a build that cannot read it. Never remove a checkpoint or a seal to force recovery.
 
 Deletion Requests returns `429 QueueBusy` with `Retry-After: 2` when it cannot
 admit a request or start its write transaction. Wait before trying the action
@@ -56,6 +56,7 @@ Installed path-loss/restore tests and long-running checkpoint growth acceptance 
 | Notifications | Owned `Notifications/` database/key ring and migration checkpoints; initial extraction also requires the intact original Hub backup until migration is validated |
 | Discord Bridge | Complete Bridge database, original key ring and installation marker |
 | Deletion Queue | Complete `DataPath/deletion-queue/`, including `queue.sqlite3`, SQLite sidecars, `keys.json`, head/checkpoint seals, initialization artifacts and preserved artwork/receipts |
+| Automatic rules | Complete `DataPath/automatic-deletion-requests/`, including `rules.sqlite3`, sidecars, installation markers and any original `rules.json`. After migration, editing the JSON file has no effect. Never remove the marker to force a new import. |
 | Private SyncPlay | Native XML settings plus `DataPath/private-syncplay/integration-v1.db` and sidecars; parties/invitations/guest leases are in memory and intentionally expire on restart |
 
 Hub migration history is forward-only; future/unknown schemas and invalid audit

@@ -47,14 +47,17 @@ async function consolidatedRules(t, respond) {
 automaticTest('default wiring follows saved library routes, opens the correct editor and preserves the document view',async t=>{
     const {d,w,calls,button,edit}=await consolidatedRules(t);
     w.eval(await source('plugins/deletion-queue/src/Jellyfin.Plugin.DeletionQueue/Web/workspace.js'));
-    const overview=d.querySelector('.ar-wiring-overview'),library=overview.querySelector('button[data-kind=filter]'),rule=overview.querySelector('button[data-kind=rule]');
-    assert(!overview.closest('details'));assert.match(library.textContent,/Synthetic movies/);
+    const overview=d.querySelector('.ar-wiring-overview'),rule=overview.querySelector('button[data-kind=rule]');
+    assert(!overview.closest('details'));assert.match(rule.textContent,/Synthetic movies/);
     assert.match(rule.textContent,/Removal request/);
     assert(calls.every(c=>c.method==='GET'));
-    library.click();assert.match(d.querySelector('.ar-rule legend').textContent,/Library.*Library input/);
-    d.querySelector('[aria-label="Disconnect Saved rule"]').click();
+    await edit();
+    const scope=()=>d.querySelector('[data-route-choice="library"]');
+    assert(scope().checked);
+    scope().click();
     assert.deepEqual(JSON.parse(d.querySelector('#arRules').value).filters[0].outputs, []);
-    d.querySelector('[aria-label="Connect Saved rule"]').click();
+    assert.equal(JSON.parse(d.querySelector('#arRules').value).rules[0].enabled,false);
+    scope().click();
     await edit();assert.match(d.querySelector('.ar-rule legend').textContent,/Saved rule.*Rule/);
     assert.equal(d.activeElement,d.querySelector('.ar-rule legend'));
     assert.equal(d.querySelector('[data-workspace-tab="rules"]').getAttribute('aria-selected'), 'true');
@@ -63,6 +66,7 @@ automaticTest('default wiring follows saved library routes, opens the correct ed
     assert.equal(calls.length, callsBeforeReselect);
     assert(calls.every(c=>c.method==='GET'||(c.method==='POST'&&c.path.endsWith('/media/testable'))));
     const title=d.querySelector('.ar-rule input[maxlength="100"]');title.value='Renamed rule';title.dispatchEvent(new w.Event('input'));
+    w.DeletionRequestsUI.confirm = async () => true;
     button('Save automation').click();await turn();await turn();
     const write=calls.find(c=>c.method==='PUT');
     assert.deepEqual(write.body.configuration.view,{zoom:1.2,panX:42,panY:-17});
@@ -101,7 +105,10 @@ automaticTest('rule input picker connects only a compatible output in the draft'
 });
 automaticTest('selected test media updates live rule output after coalesced edits and clears across sessions without effect commands',async t=>{
     const mediaId='33333333-3333-3333-3333-333333333333';const f=await consolidatedRules(t,c=>c.path.endsWith('/media/testable')?{items:[{id:mediaId,title:'Synthetic movie'}]}:c.path.endsWith('/test')?{previewOnly:true,matches:c.body.rule.conditions[0].value>1990,trace:{native:null,condition:c.body.rule.conditions[0].value>1990,delete:c.body.rule.conditions[0].value>1990},evidence:{year:{state:'available',value:1985}},evaluatedAt:'2026-11-12T00:00:00Z',yaml:'live: true'}:undefined);f.d.querySelector('[data-workspace-panel=rules]').hidden=false;const flush=liveClock(f.w);await f.edit();await flush();assert.equal(f.calls.filter(c=>c.path.endsWith('/test')).length,1);
-    const input=f.d.querySelector('[aria-label="Condition value"]');input.focus();for(const value of ['1980','1981','2001']){input.value=value;input.dispatchEvent(new f.w.Event('change'));}await flush();assert.equal(f.calls.filter(c=>c.path.endsWith('/test')).length,2);assert.equal(f.d.activeElement,input);assert.equal(f.d.querySelector('[data-id=condition]').dataset.signal,'true');
+    const input=f.d.querySelector('[aria-label="Condition value"]');
+    input.value='1980';input.dispatchEvent(new f.w.Event('change'));await flush();
+    assert.match(f.d.querySelector('#arRuleCards').textContent,/Does not match/);
+    input.focus();for(const value of ['1980','1981','2001']){input.value=value;input.dispatchEvent(new f.w.Event('change'));}await flush();assert.equal(f.calls.filter(c=>c.path.endsWith('/test')).length,3);assert.equal(f.d.activeElement,input);assert.equal(f.d.querySelector('[data-id=condition]').dataset.signal,'true');
     f.d.querySelector('[data-id=condition] .dq-block-summary').click();assert.match(f.d.querySelector('.dq-signal-inspector').textContent,/1985/);const before=f.calls.length;f.switchSession();f.d.querySelector('[data-id=condition] .dq-block-summary').click();assert.equal(f.d.querySelector('#arRuleCards').textContent,'');await flush();assert.equal(f.calls.length,before);assert(!f.calls.some(c=>c.method==='PUT'||/\/run$|\/preview$/.test(c.path)));
 });
 automaticTest('rule deletion focuses canvas and navigation preserves redo without rewinding the viewport',async t=>{
@@ -216,7 +223,7 @@ automaticTest('adding a rule bundle remaps its inputs without replacing enabled 
     assert.equal(draft.rules[1].enabled, false);
     assert.notEqual(draft.rules[1].id, original.rules[0].id);
     assert.deepEqual(draft.filters.find(filter => filter.id !== original.filters[0].id && filter.outputs.length).outputs, [draft.rules[1].id]);
-    f.button('Export all rules and library inputs').click();
+    f.button('Export all rules and libraries').click();
     await turn();
     const exported = JSON.parse(f.d.querySelector('[data-rule-exchange] .dq-code').textContent);
     assert.deepEqual(exported, draft);
@@ -246,7 +253,7 @@ automaticTest('integrated rule authoring help preserves the executable circuit w
     [...exchange.querySelectorAll('button')].find(button=>button.textContent==='AI guide').click();
     const guide = f.d.querySelector('[data-authoring-guide]').textContent;
     assert.match(guide,/Metadata fields in this build/);
-    assert.match(guide,/Edit request workflow/);
+    assert.match(guide,/Removal request settings/);
     assert.doesNotMatch(guide,/handlerId/);
     assert.deepEqual(JSON.parse(f.d.querySelector('#arRules').value).rules,before);assert(!f.calls.some(c=>c.method==='PUT'||c.path.endsWith('/run')));
 });
@@ -275,10 +282,10 @@ automaticTest('library and collection test selection stays read-only and retains
     assert.deepEqual(JSON.parse(f.d.querySelector('#arRules').value),before);assert(!f.calls.some(c=>c.method==='PUT'||c.path.endsWith('/run')));
 });
 automaticTest('a rule opens its own workflow and imported rules stay disabled',async t=>{
-    const f=await consolidatedRules(t);await f.edit();
+    const f=await consolidatedRules(t);
     let editor;
     f.d.querySelector('#deletionQueueAdmin').addEventListener('dq-edit-automatic-workflow', event=>{editor=event.detail;});
-    f.button('Edit request workflow').click(); await turn();
+    await f.edit();
     assert.equal(editor.id, JSON.parse(f.d.querySelector('#arRules').value).rules[0].id);
     assert(editor.host.isConnected);
     assert(!f.calls.some(c=>c.method==='PUT'||c.path.endsWith('/run')));
@@ -563,10 +570,12 @@ automaticTest('automatic rule editor uses typed Jellyfin/Seerr controls and does
         w.eval(await source('plugins/automatic-deletion-requests/src/Jellyfin.Plugin.AutomaticDeletionRequests/Web/routing.js'));
         w.eval(await source('plugins/automatic-deletion-requests/src/Jellyfin.Plugin.AutomaticDeletionRequests/Web/circuit.js'));
         w.eval(await source('plugins/automatic-deletion-requests/src/Jellyfin.Plugin.AutomaticDeletionRequests/Web/admin.js')); await turn(); await turn();
-        assert.match(d.querySelector('[data-rule-overview]').textContent, /Movies/);
         assert.equal(d.querySelector('#arActor'), null); assert.equal(d.querySelector('#arLibrary'), null);
         assert(!d.body.textContent.includes('Execution settings'));
         d.querySelector('#arAddRule').click();d.querySelector('#arNewTitle').value='Old media';d.querySelector('#arNewCreate').click(); assert.equal(writes.length, 0);
+        assert.match(d.querySelector('.dq-library-choices').textContent, /Movies/);
+        assert.equal(d.querySelector('[data-route-choice]').checked, false);
+        d.querySelector('[data-route-choice]').click();
         d.querySelector('.ar-viewport').dispatchEvent(new w.MouseEvent('contextmenu',{bubbles:true,cancelable:true}));[...d.querySelectorAll('[role=menuitem]')].find(b=>b.textContent==='Seerr metadata').click();
         const seerr=d.querySelector('.ar-block[data-source-type=seerr]');[...seerr.querySelectorAll('button')].find(b=>b.textContent==='Show outputs').click();
         d.querySelector('[data-field="seerr.ownRequest"]').click();d.querySelector('.ar-block[data-kind=condition] .ar-input').click();
@@ -579,6 +588,7 @@ automaticTest('automatic rule editor uses typed Jellyfin/Seerr controls and does
         assert.equal(writes.length, 1); assert.equal(writes[0].configuration.enabled, false); assert.equal(writes[0].configuration.rules[0].enabled, false);
         assert(!('actorId' in writes[0].configuration)); assert(!('libraryId' in writes[0].configuration));
         assert.equal(writes[0].configuration.filters[0].libraryId,library);
+        assert.deepEqual(writes[0].configuration.filters[0].outputs,[writes[0].configuration.rules[0].id]);
         assert.equal(d.querySelector('#arPreview'),null);assert.equal(writes.length,1);
         d.querySelector('#automaticDeletionAdmin').dispatchEvent(new w.Event('viewhide')); assert.equal(d.querySelector('#arRules').value, ''); assert.equal(d.querySelector('#arRuleCards').children.length, 0);
     } finally { dom.window.close(); }
@@ -606,7 +616,7 @@ queueTest('Deletion Queue hides routing mode and confirms permissions-only reset
     const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'https://example.test/web/' });
     const w = dom.window, d = w.document, calls = []; let confirmed = false;
     const status = { mode: 'test', storageAvailable: true,
-        policy: { revision: 42, defaultAuthority: 1, activityDays: 30, delayHours: 48, accounts: {} },
+        policy: { revision: 42, suspended: true, defaultAuthority: 1, activityDays: 30, delayHours: 48, accounts: {} },
         seerr: { baseUrl: 'https://seerr.example.test', keyConfigured: true }, accounts: [], enhanced: { connectionAvailable: false }, proposals: [], journal: [] };
     w.confirm = () => confirmed;
     w.ApiClient = { getUrl: path => path, ajax: async options => {
@@ -633,6 +643,9 @@ queueTest('Deletion Queue hides routing mode and confirms permissions-only reset
         assert.equal(d.querySelector('#dqEnhanced').hidden, false); assert.equal(d.querySelector('#dqEnhanced').disabled, false);
         status.enhanced.connectionAvailable = false; d.querySelector('#dqRefresh').click(); await turn(); await turn();
         assert.equal(d.querySelector('#dqEnhanced').hidden, true);
+        const removal = d.querySelector('#dqRemovalPause');
+        removal.click(); await turn();
+        assert.equal(removal.checked,false);
         const button = d.querySelector('#dqResetAllPermissions'); button.click(); await turn();
         assert.equal(calls.filter(c => c.type !== 'GET').length, 0);
         d.querySelector('#dqAuthority').value = '2'; confirmed = true; button.click(); await turn(); await turn();
@@ -641,7 +654,12 @@ queueTest('Deletion Queue hides routing mode and confirms permissions-only reset
         const body = JSON.parse(resets[0].data); assert.equal(body.revision, 42); assert.match(body.commandId, /^[a-f0-9-]{36}$/);
         assert.deepEqual(Object.keys(body).sort(), ['commandId', 'revision']);
         assert(!d.querySelector('.dq-overview #dqPolicy'));
-        assert(d.querySelector('[data-workspace-panel=manual] #dqPolicy'));
+        assert(d.querySelector('[data-workspace-panel=rules] [data-manual-settings] #dqPolicy'));
+        removal.click(); await turn(); await turn();
+        const resumes = calls.filter(call => call.url.endsWith('/admin/removal-pause'));
+        assert.equal(resumes.length,1);
+        assert.equal(JSON.parse(resumes[0].data).paused,false);
+        assert.equal(JSON.parse(resumes[0].data).revision,42);
         d.querySelector('#dqAuthority').value = '2';
         d.querySelector('#dqPolicy').dispatchEvent(new w.Event('submit', { cancelable: true })); await turn(); await turn();
         const savedPolicy = JSON.parse(calls.find(c => c.type === 'PATCH' && c.url.endsWith('/admin/manual-permissions')).data);

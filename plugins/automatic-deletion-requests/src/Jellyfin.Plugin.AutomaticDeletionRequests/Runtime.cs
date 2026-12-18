@@ -270,7 +270,7 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
              {
                  if (change != MetadataChange.None) return (null, null);
                  return (
-                    store.Read(s => s.Configuration.Enabled && s.Configuration.Revision == snapshot.Revision) &&
+                    store.Current(snapshot.Revision) &&
                     NativeAccess.Administrator(users, snapshot.ActorId) && (request.ConfigurationRevision is null || settings is not null)
                          ? false : null, null);
              }
@@ -305,7 +305,7 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
                 scoped == true && predicate == true ? true : null;
             // Awaited reads cannot turn an obsolete rule/native authority snapshot
             // into either a grant or a lifecycle-changing confirmed no-match.
-            if (!store.Read(s => s.Configuration.Enabled && s.Configuration.Revision == snapshot.Revision) ||
+            if (!store.Current(snapshot.Revision) ||
                 !NativeAccess.Administrator(users, snapshot.ActorId)) return (null, null);
             if (settings is null || evaluation != true) return (evaluation, null);
             var actions = trace is null ? [] : PresentationActions(circuit!, evidence, trace,
@@ -344,6 +344,10 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
             var now = DateTimeOffset.UtcNow; var matches = new List<object>(); var count = 0;var matched=0;var scanned=0;var awaitingReview=0;
             var queueState = selected.Length == 0 ? null : submissionHistory?.Read();
             var history = queueState?.Proposals ?? [];
+            var latestByRule = new Dictionary<(string Rule, Guid Item), global::DeletionQueue.Core.Proposal>();
+            foreach (var proposal in history)
+                foreach (var origin in RequestContributions.SubmittedRules(proposal))
+                    latestByRule[(origin, proposal.Target.JellyfinItemId)] = proposal;
             var settings = queueState?.Presentation.Settings;
             var presentationQueued = 0; var presentationBlocked = 0; var presentationChanged = false;
             foreach (var rule in selected) {
@@ -358,10 +362,6 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
                      : ConnectedConditions(rule, routes, presentation: true), circuit);
                 var scopes = routes.Select(f => f.LibraryId).Distinct().Order().ToArray();
                  var legacyReceipts = submittedReceipts.GetValueOrDefault(rule.Id);
-                var latestByItem = new Dictionary<Guid, global::DeletionQueue.Core.Proposal>();
-                foreach (var proposal in history)
-                    if (RequestContributions.SubmittedRules(proposal).Contains(rule.Id, StringComparer.Ordinal))
-                        latestByItem[proposal.Target.JellyfinItemId] = proposal;
                 for (var scopeIndex = 0; scopeIndex < scopes.Length; scopeIndex++) {
                     var scope = scopes[scopeIndex];
                     const int pageSize = 200;
@@ -370,7 +370,7 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
                     var previousPage = new HashSet<Guid>();
                     while(true) {
                         ct.ThrowIfCancellationRequested();
-                        if(!store.Read(s=>s.Configuration.Revision==snapshot.Revision))throw new InvalidOperationException("Configuration changed; run stopped");
+                        if(!store.Current(snapshot.Revision, requireEnabled: false))throw new InvalidOperationException("Configuration changed; run stopped");
                         var limit = anchor is null ? pageSize : pageSize + 1;
                          var rows=library.GetItemList(new InternalItemsQuery{ParentId=scope,Recursive=true,IncludeItemTypes=kinds,StartIndex=anchor is null ? offset : offset - 1,Limit=limit,
                             OrderBy=[(ItemSortBy.SortName,Jellyfin.Database.Implementations.Enums.SortOrder.Ascending),
@@ -403,11 +403,19 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
                  AddScopedPlayback(item, plan, evidence, DateTimeOffset.UtcNow, ct);
                  // Deduplicate only within the current decision, not across awaited evidence reads.
                  var matchedScope = Guid.Empty;
-                 var scopeUnknown = false;
-                 foreach (var route in routes)
-                 {
-                     var match = RuleEngine.Evaluate(route.Predicate, evidence, now);
-                     if (match == false || !InScope(route.LibraryId)) continue;
+                  var scopeUnknown = false;
+                  Dictionary<Guid, bool>? membership = null;
+                  foreach (var route in routes)
+                  {
+                      var match = RuleEngine.Evaluate(route.Predicate, evidence, now);
+                      if (match == false) continue;
+                      if (route.LibraryId != scope)
+                      {
+                          membership ??= [];
+                          if (!membership.TryGetValue(route.LibraryId, out var member))
+                              membership[route.LibraryId] = member = InScope(route.LibraryId);
+                          if (!member) continue;
+                      }
                      if (match is null) { scopeUnknown = true; continue; }
                      matchedScope = route.LibraryId;
                      break;
@@ -437,11 +445,11 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
                      { presentationBlocked++; }
                  }
                  if (!proposes) continue;
-                var latest = latestByItem.GetValueOrDefault(item.Id);
+                var latest = latestByRule.GetValueOrDefault((rule.Id, item.Id));
                  var prior = (latest is not null || legacyReceipts?.Contains(item.Id) == true) && !RequestContributions.CanReplaceReceipt(latest, rule.Id);
                   matched++;if(matches.Count<100)matches.Add(new { ruleId = rule.Id, itemId = item.Id, title = RuleTargets.Title(item), alreadySubmitted = prior });
                  if (preview || prior || !queue.Available) continue;
-                if (!store.Read(s => s.Configuration.Enabled && s.Configuration.Revision == snapshot.Revision) || !NativeAccess.Administrator(users,snapshot.ActorId)) throw new InvalidOperationException("Configuration or native authorization changed; run stopped");
+                if (!store.Current(snapshot.Revision) || !NativeAccess.Administrator(users,snapshot.ActorId)) throw new InvalidOperationException("Configuration or native authorization changed; run stopped");
                 JsonElement submitted;
                 try { submitted = await queue.SubmitAsync(new(Guid.NewGuid(), snapshot.ActorId, item.Id, rule.Id) { ConfigurationRevision = snapshot.Revision }, ct); }
                 catch (global::DeletionQueue.Core.QueueException e) when (e.Code is "PriorRemovalDeclined" or "AlreadyClaimed" or "HistoricalTargetReviewRequired" or "HistoricalKeepActive" or "ArrScopeConflict")
@@ -462,7 +470,7 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
                     }
                 }
             }
-            if (!preview) store.Write(s => { s.LastRun = now; return true; });
+            // Jellyfin owns task history. A scan alone changes no rule or receipt.
             if (presentationChanged)
             {
                 try { await presentation!.SyncAsync(ct); }
@@ -512,7 +520,8 @@ public sealed class RuleController(RuleStore store, RuleRunner runner, IUserMana
              collectionPresets = state?.Presentation.Settings.CollectionPresets,
              artworkFields = MetadataCatalog.Fields.Where(CircuitRules.ArtworkField).Select(field => field.Id),
             metadataUsers=users.GetUsers().Where(u=>!u.HasPermission(Jellyfin.Database.Implementations.Enums.PermissionKind.IsDisabled)).Take(500).Select(u=>new{u.Id,name=u.Username}),
-            libraries = library.GetVirtualFolders().Where(f => Guid.TryParse(f.ItemId, out _)).Take(500).Select(f => new { id = Guid.Parse(f.ItemId), f.Name }),
+            libraries = library.GetVirtualFolders().Where(f => Guid.TryParse(f.ItemId, out _)).Take(500)
+                .Select(f => new { id = Guid.Parse(f.ItemId), f.Name, type = f.CollectionType.ToString() }),
              collections = library.GetItemList(new InternalItemsQuery { IncludeItemTypes=[BaseItemKind.BoxSet],Recursive=true,Limit=501 }).Take(500).Select(i=>new{i.Id,i.Name}),
              legacyRuntimeLoaded = AutomationOwnership.LegacyRuntimeLoaded });
     }

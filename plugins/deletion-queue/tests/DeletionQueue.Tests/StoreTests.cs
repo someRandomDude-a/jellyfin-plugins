@@ -1,13 +1,94 @@
 using System.Text;
 using DeletionQueue.Core;
 using DeletionQueue.Infrastructure;
+using Jellyfin.Plugin.DeletionQueue;
+using MediaBrowser.Common.Configuration;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DeletionQueue.Tests;
 
 public sealed class StoreTests : IDisposable
 {
     private readonly string directory = Path.Combine(Path.GetTempPath(), "dq-tests-" + Guid.NewGuid().ToString("N"));
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IdleObservationsLeaveHeadAloneAndRestartRequiresFreshLiveness(bool indexed)
+    {
+        var start = DateTimeOffset.UnixEpoch;
+        using (var store = new AuthenticatedStore(directory))
+        {
+            if (indexed)
+            {
+                store.Write(Guid.NewGuid(), "migration", "V2", s => s.Schema = 2);
+                store.Write(Guid.NewGuid(), "migration", "V3", s => { QueueMigrations.UpgradeToV3(s); return true; });
+                store.Write(Guid.NewGuid(), "migration", "V4", s => { QueueMigrations.UpgradeToV4(s, []); return true; });
+                store.EnsureIndexed();
+            }
+            store.Observe("collector", "Coverage", s => { s.CoverageHealthy = true; return s.LastHeartbeat = start; });
+            var head = File.ReadAllBytes(Path.Combine(directory, "head.seal"));
+            for (var i = 1; i <= 12; i++)
+                store.Observe("collector", "Coverage", s => s.LastHeartbeat = start.AddSeconds(i * 30));
+            Assert.Equal(start.AddMinutes(6), store.Read().LastHeartbeat);
+            Assert.Equal(head, File.ReadAllBytes(Path.Combine(directory, "head.seal")));
+            Assert.Single(store.History(), e => e.Kind == "Coverage");
+        }
+        using var reopened = new AuthenticatedStore(directory);
+        Assert.Equal(start, reopened.Read().LastHeartbeat);
+        reopened.Observe("collector", "Gap", s => s.CoverageHealthy = false);
+        Assert.False(reopened.Read().CoverageHealthy);
+    }
+
+    [Fact] public void FullNoticeHistoryFitsRuleUpgradeWithoutLosingDeliveryState()
+    {
+        var lease = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var payload = System.Text.Json.JsonSerializer.Serialize(new { text = new string('x', 450) });
+        var data = Path.Combine(directory, "deletion-queue");
+        var paths = System.Reflection.DispatchProxy.Create<IApplicationPaths, ProductionGatewayTests.Proxy>();
+        ((ProductionGatewayTests.Proxy)(object)paths).Call = (m, _) => m.Name == "get_DataPath" ? directory : throw new NotSupportedException();
+        QueueRuntime Start() => new(paths, NullLogger<QueueRuntime>.Instance, TimeProvider.System);
+        using (var store = new AuthenticatedStore(data))
+        {
+            store.Write(Guid.NewGuid(), "migration", "V2", s => s.Schema = 2);
+            store.Write(Guid.NewGuid(), "migration", "V3", s =>
+            {
+                QueueMigrations.UpgradeToV3(s);
+                for (var i = 0; i < 10000; i++)
+                    s.Notices.Add(new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "Removal request updated.",
+                        i == 1 ? now : null, i switch { 0 => "pending", 1 => "local", _ => "hub" }));
+                for (var i = 0; i < 2000; i++)
+                    s.Outbox.Add(new() { Kind = "notification", NoticeId = s.Notices[i].Id, PayloadJson = payload,
+                        CreatedAt = now, NextAttemptAt = now, Status = i == 0 ? "delivering" : "delivered",
+                        LeaseId = i == 0 ? lease : null, LeaseUntil = i == 0 ? now.AddMinutes(1) : null,
+                        DeliveredAt = i == 0 ? null : now });
+                s.Outbox[1].Status = "local_fallback";
+                s.Outbox[2].Status = "dead_letter";
+                var remaining = 4 * 1024 * 1024 - System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(s).Length;
+                s.Outbox[^1].PayloadJson = payload + new string(' ', remaining - 230);
+                return true;
+            });
+            Assert.Equal("StateCapacityReached", Assert.Throws<QueueException>(() =>
+                store.Write(Guid.NewGuid(), "migration", "V4", s => { QueueMigrations.UpgradeToV4(s, []); return true; })).Code);
+        }
+        using (var upgraded = Start()) Assert.Equal(4, upgraded.Read().Schema);
+        var seal = File.ReadAllBytes(Path.Combine(data, "head.seal"));
+        using var reopened = Start();
+        Assert.Equal(seal, File.ReadAllBytes(Path.Combine(data, "head.seal")));
+        var state = reopened.Read();
+        Assert.Equal(4, state.Schema);
+        Assert.Equal(2, state.Notices.Count);
+        Assert.Equal(now, state.Notices[1].ReadAt);
+        Assert.Null(state.Notices[0].ReadAt);
+        Assert.Equal(2000, state.Outbox.Count);
+        Assert.Equal(state.Notices[0].Id, state.Outbox[0].NoticeId);
+        Assert.Equal(lease, state.Outbox[0].LeaseId);
+        Assert.Equal(now, state.Outbox[1].DeliveredAt);
+        Assert.All(state.Outbox.Take(3), item => Assert.Equal(payload, item.PayloadJson));
+        Assert.All(state.Outbox.Skip(3), item => { Assert.Equal("delivered", item.Status); Assert.Empty(item.PayloadJson); });
+    }
 
     [Fact] public void EncryptedStateAndAuthenticatedHistorySurviveRestart()
     {

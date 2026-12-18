@@ -35,6 +35,22 @@ public sealed record AdapterReceipt(Guid ActorId, string InputHash, string Resul
 
 public static class HubIntegration
 {
+    // Older releases marked accepted drafts "hub" instead of removing them.
+    // The inbox owns those messages; the queue needs only the delivery receipt.
+    private static bool Accepted(IntegrationEvent entry) =>
+        entry is { Kind: "notification" or "audit", Status: "delivered", DeliveredAt: not null,
+            LeaseId: null, LeaseUntil: null, LastError: null, PayloadJson.Length: > 0 };
+
+    public static bool HasAcceptedCopies(QueueState state) =>
+        state.Notices.Any(n => n.Delivery == "hub") || state.Outbox.Any(Accepted);
+
+    public static void ReleaseAcceptedCopies(QueueState state)
+    {
+        state.Notices.RemoveAll(n => n.Delivery == "hub");
+        foreach (var entry in state.Outbox.Where(Accepted))
+            entry.PayloadJson = "";
+    }
+
     public static void Capture(QueueState state, IReadOnlyDictionary<Guid, long> revisions, HashSet<Guid> noticesBefore,
         string actor, string commandKind, DateTimeOffset now, bool hubAvailable, object? configurationBefore = null, object? commandSummary = null)
     {
@@ -87,13 +103,15 @@ public static class HubIntegration
                     dedupeKey = $"deletionqueue:playback:{p.Id:D}:{reset.UtcTicks}", metadata = new { proposalId = p.Id.ToString("D"), days, imageItemId = p.Target.JellyfinItemId.ToString("D") } });
                 Add(state, reminder); p.LastPlaybackNoticeAt = reset;
             }
-            if (state.Hub.PublishAudit) Audit(state, "deletion." + ProposalType(p, !revisions.ContainsKey(p.Id)), p.Id, actor, now);
-            if (p.Status == ProposalStatus.Uncertain && state.Hub.NotificationMode is NotificationMode.Auto or NotificationMode.Hub)
+            if (state.Hub.PublishAudit && commandKind is not ("PlaybackProgressCaptured" or "PlaybackStoppedCaptured"))
+                Audit(state, "deletion." + ProposalType(p, !revisions.ContainsKey(p.Id)), p.Id, actor, now);
+            if ((p.Status == ProposalStatus.Uncertain || p.Reason == "RemovalIncomplete") && state.Hub.NotificationMode is NotificationMode.Auto or NotificationMode.Hub)
             {
                 var alert = new IntegrationEvent { Kind = "notification", CreatedAt = now, NextAttemptAt = now };
                 alert.PayloadJson = JsonSerializer.Serialize(new { schemaVersion = 1, eventId = alert.EventId, source = "deletion-queue",
                     type = "alert.removal_uncertain", severity = "critical", title = p.Target.Title[..Math.Min(200,p.Target.Title.Length)],
-                    body = "Removal could not be confirmed. Open Requests for a read-only outcome check.",
+                    body = p.Reason == "RemovalIncomplete" ? "Removal stopped after confirmed changes. Review monitoring and files in the provider." :
+                        "Removal could not be confirmed. Open Requests for a read-only outcome check.",
                     link = "#/configurationpage?name=DeletionQueueAdmin&deletionQueueSection=requests", audience = Array.Empty<Guid>(), adminOnly = true,
                     actions = new[] { new { label = "Review deletion", link = "#/configurationpage?name=DeletionQueueAdmin&deletionQueueSection=requests", size = "normal" } },
                     dedupeKey = $"deletionqueue:uncertain:{p.Id:D}:{p.Claim?.Id:D}", occurredAt = now, correlationId = p.Id,
@@ -101,11 +119,14 @@ public static class HubIntegration
                 Add(state, alert);
             }
         }
-        if (state.Hub.PublishAudit && commandKind is ("AdministratorPolicyChanged" or "UserPolicyAndPreferencesReset" or "AllUserPermissionsReset" or "SeerrConfigurationChanged" or
-            "EnhancedSeerrConnectionImported" or "AccountHubAdapterChanged" or "AccountHubPolicyReset"))
+        if (state.Hub.PublishAudit && AuditsConfiguration(commandKind))
             Audit(state, commandKind is "UserPolicyAndPreferencesReset" or "AllUserPermissionsReset" or "AccountHubPolicyReset" ? "deletion.policy.reset" : "deletion.policy.changed", null, actor, now,
                 new { before = configurationBefore, after = ConfigurationSummary(state), summary = commandSummary });
     }
+
+    public static bool AuditsConfiguration(string kind) => kind is "AdministratorPolicyChanged" or "UserPolicyAndPreferencesReset"
+        or "AllUserPermissionsReset" or "SeerrConfigurationChanged" or "EnhancedSeerrConnectionImported"
+        or "AccountHubAdapterChanged" or "AccountHubPolicyReset";
 
     public static object ConfigurationSummary(QueueState s) => new { defaultAuthority = s.Policy.DefaultAuthority.ToString(),
         activityDays = s.Policy.ActivityDays, delayHours = s.Policy.DelayHours,administratorApprovalDays=s.Policy.AdministratorApprovalDays,recentHistoryDays=s.Policy.RecentHistoryDays, automaticDeletion = s.Policy.AutomaticDeletion,
@@ -131,10 +152,9 @@ public static class HubIntegration
 
     private static void Add(QueueState state, IntegrationEvent evt)
     {
-        // Only terminal delivery metadata is pruned; original authenticated journal events remain retained.
-        state.Outbox.RemoveAll(e => e.DeliveredAt < evt.CreatedAt.AddDays(-30));
-        // Bounded terminal delivery metadata may roll out earlier under pressure. Source events remain in the
-        // authenticated journal. A delivered event is never backfilled.
+        // Only terminal metadata may expire. A delivered event is never backfilled.
+        var cutoff = evt.CreatedAt.AddDays(-30);
+        state.Outbox.RemoveAll(e => e.DeliveredAt < cutoff);
         if (state.Outbox.Count >= 2000)
         {
             var terminal = state.Outbox.Where(e => e.DeliveredAt.HasValue).OrderBy(e => e.DeliveredAt).FirstOrDefault();
@@ -158,6 +178,7 @@ public static class HubIntegration
         if (result == "delivered")
         {
             e.Status = "delivered"; e.DeliveredAt = now; e.LastError = null;
+            e.PayloadJson = "";
             // Notifications owns the inbox after acceptance. Pending copies
             // are fallback drafts, not a second delivered inbox or read ledger.
             if (e.Kind == "notification" && e.NoticeId is { } notice)

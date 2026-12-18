@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Jellyfin.Data;
+using Jellyfin.Database.Implementations.Enums;
 using AccountHub.Core;
 using AccountHub.Core.Seerr;
 using Jellyfin.Plugin.UserManager.Services;
@@ -13,7 +15,8 @@ public sealed class SeerrNativeDirectory(JellyfinUserService users) : ISeerrDire
     public SeerrNativeUser? Find(Guid id)
     {
         var user = users.GetUser(id);
-        return user is null ? null : new(id, user.Username, users.IsAdministrator(id), users.IsDisabled(id));
+        return user is null ? null : new(id, user.Username, user.HasPermission(PermissionKind.IsAdministrator),
+            user.HasPermission(PermissionKind.IsDisabled));
     }
 }
 public sealed class SeerrEvents(HubStore store) : ISeerrEvents

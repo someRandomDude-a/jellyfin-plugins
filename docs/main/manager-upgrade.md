@@ -1,5 +1,31 @@
 # Jellyfin Manager: installation and upgrade
 
+## Updating Jellyfin Manager
+
+Stop Jellyfin and back up the complete installation together, including data,
+configuration and keys. Start Jellyfin, update Manager through the existing
+catalog and restart. Check Deletion requests and Diagnostics. Version 3.1
+automatically releases redundant delivery copies before upgrading old queues.
+Requests and automatic rules move to indexed SQLite storage. Keep the original
+backup. Earlier versions cannot read these databases; do not downgrade binaries
+or use a backup to repeat an uncertain action.
+
+Account Hub keeps 15–90 days of audit history. Older settings above 90 days
+are capped at 90. Export older history before upgrading if you need it.
+Startup and daily maintenance remove expired entries. A 16 MiB budget for
+event data and estimated row overhead can expire the oldest entries earlier.
+SQLite reuses freed pages; the shared database and temporary journal can be
+larger. Up to 1,024 additional event receipts retain IDs and hashes for duplicate
+checks. Commands, approvals and delivery claims have independent lifetimes.
+
+When final checks stop a removal before dispatch, the request closes without
+sending a command. A new request requires fresh checks. **Removal incomplete**
+means the provider confirmed some steps and the remaining steps were never
+sent. Review monitoring and file records in the provider. A lost reply after
+dispatch requires a read-only check; the queue never resends the command.
+
+## Moving from separate plugins
+
 Manager has a new plugin ID. Jellyfin cannot update five plugin identities
 into one. For an existing server, replace the binaries during one maintenance
 window. **Do not run Manager alongside the old plugins.**

@@ -85,7 +85,7 @@ public sealed class HubDispatcher(QueueRuntime runtime, AccountHubClient client,
     private async Task DeliverAsync(HashSet<Guid> due, DateTimeOffset now, CancellationToken ct)
     {
         var lease = Guid.NewGuid();
-        var (settings, batch) = runtime.Write(Guid.NewGuid(), "hub-delivery", "HubDeliveryLeased", state =>
+        var (settings, batch) = runtime.Observe("hub-delivery", "HubDeliveryLeased", state =>
         {
             var entries = state.Outbox.Where(e => due.Contains(e.EventId) && DueAt(e) <= now).ToArray();
             foreach (var entry in entries)
@@ -127,7 +127,7 @@ public sealed class HubDispatcher(QueueRuntime runtime, AccountHubClient client,
             // Keep completed acknowledgments even if shutdown interrupts the
             // remaining batch. Unobserved entries retain their existing lease.
             if (results.Count > 0)
-                runtime.Write(Guid.NewGuid(), "hub-delivery", "HubDeliveryAcknowledged", state =>
+                runtime.Observe("hub-delivery", "HubDeliveryAcknowledged", state =>
                 {
                     var acknowledgedAt = clock.GetUtcNow();
                     foreach (var (id, result) in results) HubIntegration.Complete(state, id, lease, result, acknowledgedAt);

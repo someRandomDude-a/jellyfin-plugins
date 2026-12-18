@@ -638,16 +638,16 @@
         return `# Deletion Requests — ${part} authoring guide
 
 ## Choose the right exchange
-- \`Automatic rules → Import / export rules\` transfers matching rules and library inputs. Use \`Add disabled drafts\` to keep existing rules and give the imports new IDs. \`Replace draft\` keeps the file’s IDs and turns off scheduling in the draft. Nothing changes on the server until you save.
-- \`Edit request workflow → Workflow blocks\` transfers delay, checks and actions as separate workflow graph JSON. For a rule that creates requests, set up its own workflow before enabling it. Review local libraries, users and presets before saving. \`Test\` is read-only.
+- \`Rules → Import / export rules\` transfers matching rules and library selections. Use \`Add disabled drafts\` to keep existing rules and give the imports new IDs. \`Replace draft\` keeps the file’s IDs and turns off scheduling in the draft. Nothing changes on the server until you save.
+- \`Removal request settings → Workflow blocks\` transfers delay, checks and actions as separate workflow graph JSON. For a rule that creates requests, set up its own workflow before enabling it. Review local libraries, users and presets before saving. \`Test\` is read-only.
 - \`Rule circuit → Import / export blocks\` reuses a matching circuit as a custom block. This uses a different document from workflow blocks.
 
 ## Ask an AI for a draft
 Use native JSON. Share a synthetic or redacted example. Do not share passwords, API keys, session tokens, personal history or production paths. Do not invent library or Jellyfin user IDs. Ask for JSON plus a short explanation of what will and will not match.
 
 ## Documents
- - Rule set: { "version":2, "format":"deletion-requests-rules", "rules":[rule], "filters":[filter] }. Set targetScope to "season", "series" or "movie" on each rule. Version 1 rules keep their original movies-and-whole-series scope. Include every rule referenced by a library input's outputs array, or use [] to import it disconnected. A filter has id, name, libraryId (a local Jellyfin library GUID), predicate (a rule without targetScope) and outputs (rule IDs). A disabled predicate means no extra filter: items still have to be in that library. Any independently matching connected library input may qualify.
-- Rule: { "id":"rule-id", "name":"Rule name", "enabled":false, "match":"all", "conditions":[condition] }. At least one declared condition is required, even with a circuit. A circuit, when present, controls evaluation. A flat rule uses "all" (AND) or "any" (OR). Connect a library input before enabling. reviewBeforeSubmission:true stages candidates for review. noMatchDays (1–365, default 30) sets the expiry window after a confirmed miss.
+ - Rule set: { "version":2, "format":"deletion-requests-rules", "rules":[rule], "filters":[filter] }. Set targetScope to "season", "series" or "movie" on each rule. Version 1 rules keep their original movies-and-whole-series scope. Include every rule referenced by a library filter's outputs array, or use [] to import it disconnected. A filter has id, name, libraryId (a local Jellyfin library GUID), predicate (a rule without targetScope) and outputs (rule IDs). A disabled predicate means no extra filter: items still have to be in that library. Any independently matching connected library filter may qualify.
+- Rule: { "id":"rule-id", "name":"Rule name", "enabled":false, "match":"all", "conditions":[condition] }. At least one declared condition is required, even with a circuit. A circuit, when present, controls evaluation. A flat rule uses "all" (AND) or "any" (OR). Select a library before enabling. reviewBeforeSubmission:true stages candidates for review. noMatchDays (1–365, default 30) sets the expiry window after a confirmed miss.
 - A saved enabled rule can submit a request or change presentation when run. Submission review is separate from consent and administrator approval, and only Deletion Requests dispatches removal. Radarr handles movies and Sonarr handles whole series or seasons after opt-in and exact verification. Seerr supplies optional requester metadata.
 - Import custom block takes a complete reusable circuit: { "version":3, "nodes":[node], "zoom":1, "panX":0, "panY":0 }. After import, place it from the palette and connect its Boolean output. Each node has id, kind, x, y and inputs (source node IDs). Use "metadata" with source and no inputs, "condition" with condition and matching metadata input, and one "delete" result with one Boolean input. No "start" node in formats 2 or 3. Nested "custom" nodes have a circuit and no inputs. A custom block cannot run arbitrary code or access the parent graph.
 
@@ -864,7 +864,7 @@ ${catalog().map(f=>`- ${f.id}: ${f.label} (${f.source}, ${f.type}${f.unit?', '+f
         const cards=()=>[...stage.querySelectorAll('.ar-block[data-id]')].map(card=>[card.dataset.id,card]);
         const selectMany=ids=>{boxed=ids;selected=null;selection.value='';for(const [,card]of cards())card.dataset.selected='false';paintSelection();message.textContent=ids.size===1?'1 block selected':ids.size?ids.size+' blocks selected':'';};
         boxSelection(viewport,cards,()=>boxed.size?boxed:new Set(selected?[selected]:[]),ids=>{selectMany(ids);wires();},()=>closeMenu());
-        viewport.setAttribute('aria-label',filterMode ? 'Library input canvas' : 'Rule canvas');
+        viewport.setAttribute('aria-label',filterMode ? 'Saved filter canvas' : 'Rule canvas');
         const fieldSelections=new Map();
         let previewEvidence={},previewMeta={};
         const fieldsFor=n=>[...new Set(g.nodes.flatMap(other=>['condition','artwork'].includes(other.kind)?other.inputs.flatMap((source,index)=>source===n.id?[fieldAt(other,index)]:[]):[]))].filter(Boolean);
@@ -944,7 +944,7 @@ ${catalog().map(f=>`- ${f.id}: ${f.label} (${f.source}, ${f.type}${f.unit?', '+f
             viewport.focus({preventScroll:true});message.textContent=removable.size===1?'Block deleted · Undo to restore':removable.size+' blocks deleted · Undo to restore';
         }
         const custom=[];
-        const part = filterMode ? 'Library input and custom blocks' : 'Rule circuit and custom blocks';
+        const part = filterMode ? 'Saved filter and custom blocks' : 'Rule circuit and custom blocks';
         jsonExchange(root, {
             title: 'Import / export blocks', label: 'Circuit JSON', valid: () => !disposed,
             description: 'Export this matching circuit or load a reusable custom block into the palette.',
@@ -1317,8 +1317,8 @@ ${catalog().map(f=>`- ${f.id}: ${f.label} (${f.source}, ${f.type}${f.unit?', '+f
                 stage.append(block);
             }
             if(!filterMode&&allSources.length){
-                const scope=el('section');scope.className='ar-block ar-scope-anchor paperList';scope.style.left='-260px';scope.style.top='40px';scope.append(el('header','Library inputs'));
-                const port=btn(scope,'●',()=>{if(libraryLink){const source=libraryLink;libraryLink=null;onRoute(source,true);}});port.className='ar-socket ar-input';port.setAttribute('aria-label','Connect library input');
+                const scope=el('section');scope.className='ar-block ar-scope-anchor paperList';scope.style.left='-260px';scope.style.top='40px';scope.append(el('header','Library filters'));
+                const port=btn(scope,'●',()=>{if(libraryLink){const source=libraryLink;libraryLink=null;onRoute(source,true);}});port.className='ar-socket ar-input';port.setAttribute('aria-label','Connect library filter');
                 scope.onclick = event => { if (libraryLink && !event.target.closest('button')) port.click(); };
                 stage.append(scope);
             }
@@ -1328,7 +1328,7 @@ ${catalog().map(f=>`- ${f.id}: ${f.label} (${f.source}, ${f.type}${f.unit?', '+f
                 const title=el('header','LIBRARY FILTER · '+source.name);card.append(title);let moving,moved=false;
                 title.onpointerdown=e=>{moved=false;moving={x:e.clientX,y:e.clientY,ox:position.x,oy:position.y};title.setPointerCapture?.(e.pointerId);};title.onpointermove=e=>{if(!moving)return;const dx=(e.clientX-moving.x)/g.zoom,dy=(e.clientY-moving.y)/g.zoom;moved ||= Math.abs(dx)+Math.abs(dy)>4;position.x=Math.max(-10000,Math.min(10000,moving.ox+dx));position.y=Math.max(-10000,Math.min(10000,moving.oy+dy));card.style.left=position.x+'px';card.style.top=position.y+'px';wires();};title.onpointerup=title.onpointercancel=()=>{moving=null;g.sources[source.id]=position;sync();};
                 card.onclick=e=>{if(!moved&&!e.target.closest('button'))onEditSource(source);};card.tabIndex=0;card.setAttribute('role','group');card.setAttribute('aria-label','Library filter '+source.name);card.onkeydown=e=>{if(e.target===card&&(e.key==='Enter'||e.key===' ')){e.preventDefault();onEditSource(source);}};
-                const port=btn(card,'●',()=>{libraryLink=source;message.textContent='Select Library inputs to connect.';});port.className='ar-socket ar-output';port.setAttribute('aria-label','Library output '+source.name);
+                const port=btn(card,'●',()=>{libraryLink=source;message.textContent='Select Library filters to connect.';});port.className='ar-socket ar-output';port.setAttribute('aria-label','Library output '+source.name);
                 btn(card,attached?'Disconnect':'Connect',()=>onRoute(source,!attached));btn(card,'Test path',()=>onSource(source));stage.append(card);
             }
             const output=g.nodes.find(n=>n.kind==='delete');

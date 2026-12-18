@@ -190,6 +190,31 @@ async function setup(t, respond) {
     if (advanced) advanced.open = true;
     return { w, calls, switchAccount: () => token = 'session-b' };
 }
+test('inline workflow setup changes only the chosen automatic rule and never creates workflows on selection', async t => {
+    const { w, calls } = await setup(t);
+    const page = w.document.querySelector('main');
+    const select = id => {
+        const host = w.document.createElement('div');
+        page.querySelector('section[data-workspace-panel]').append(host);
+        page.dispatchEvent(new w.CustomEvent('dq-edit-automatic-workflow', { detail: { id, host } }));
+        return host;
+    };
+    select('first');
+    select('second');
+    assert(!calls.some(call => call.method === 'PUT'));
+    button(w, 'Use standard workflow').click();
+    button(w, 'Save rule workflows').click();
+    await turn();
+    const writes = calls.filter(call => call.method === 'PUT');
+    assert.equal(writes.length, 1);
+    assert.deepEqual(writes[0].body.automatic.map(rule => rule.ruleId), ['second']);
+    assert.deepEqual(writes[0].body.manual, []);
+    const first = select('first');
+    assert(!first.querySelector('[data-workflow-blocks]'));
+    assert(button(w, 'Use standard workflow'));
+    assert(select('second').querySelector('[data-workflow-blocks]'));
+    assert.equal(calls.filter(call => call.method === 'GET').length, 1);
+});
 test('opening a manual rule focuses its permissions after loading only if the section is still active', async t => {
     for (const leave of [false, true]) {
         const pending = deferred(), data = fixture();

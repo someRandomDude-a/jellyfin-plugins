@@ -21,6 +21,7 @@ public sealed partial class HubStore(HubPaths paths, TimeProvider clock) : IDisp
     private readonly Channel<bool> _invitationWork = Channel.CreateBounded<bool>(
         new BoundedChannelOptions(1) { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite });
     private volatile bool _ready;
+    private long auditBytes;
     private IDataProtectionProvider? _protection;
     private byte[]? _fingerprintKey;
     public bool Ready => _ready;
@@ -137,8 +138,15 @@ public sealed partial class HubStore(HubPaths paths, TimeProvider clock) : IDisp
             }
             else _fingerprintKey = Convert.FromBase64String(Protector(fingerprint.Name).Unprotect(fingerprint.Ciphertext));
             if (_fingerprintKey.Length != 32) throw new CryptographicException("Unsupported command fingerprint key; restore the original protected state");
-            var verification = await AuditLedger.VerifyAsync(db, ct);
-            if (!verification.Valid) throw new InvalidDataException("Audit chain integrity check failed");
+            await using (var retention = await db.Database.BeginTransactionAsync(ct))
+            {
+                var verification = await AuditLedger.VerifyAsync(db, ct);
+                if (!verification.Valid) throw new InvalidDataException("Audit chain integrity check failed");
+                await AuditLedger.PruneAsync(db, clock, Guid.Empty, ct, alreadyVerified: true);
+                await db.SaveChangesAsync(ct);
+                await retention.CommitAsync(ct);
+                auditBytes = db.AuditBytes;
+            }
             // Initialize before the first installation seal. Established optional
             // Seerr state is validated by its own boundary/worker, so module damage
             // cannot disable unrelated account administration or be reset here.
@@ -170,9 +178,16 @@ public sealed partial class HubStore(HubPaths paths, TimeProvider clock) : IDisp
             await db.Database.OpenConnectionAsync(ct);
             await db.Database.ExecuteSqlRawAsync("PRAGMA synchronous=FULL;", ct);
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            db.AuditBytes = auditBytes;
             var result = await action(db, ct);
             await db.SaveChangesAsync(ct);
+            if (db.AuditBytes > AuditLedger.MaximumBytes)
+            {
+                await AuditLedger.PruneAsync(db, clock, Guid.Empty, ct);
+                await db.SaveChangesAsync(ct);
+            }
             await transaction.CommitAsync(ct);
+            auditBytes = db.AuditBytes;
             return result;
         }
         catch (Exception ex) when (ex is SqliteException or DbUpdateException or IOException or CryptographicException)

@@ -74,7 +74,9 @@ const selected = option('plugins') === 'none' ? [] : [...new Set((option('plugin
 assert(selected.every(key => key in pluginNames), 'Unknown plugin selection');
 const manager = process.argv.includes('--manager');
 const upgrade = option('manager-upgrade');
+const unifiedUpgrade = process.argv.includes('--from-manager-v2');
 const subset = option('upgrade-only');
+if (unifiedUpgrade) assert(upgrade && !subset);
 if (subset) assert(upgrade && ['AccountHub','DeletionQueue'].includes(subset) && !process.argv.includes('--keep'),
     'Subset checks require a disposable published upgrade');
 if (upgrade) assert(manager && platform === 'linux/amd64' && !option('security') && !liveDiscord,
@@ -925,6 +927,8 @@ try {
     // Docker creates it as root and the stopped-server fault injection fails.
     if (subset) await mkdir(join(pluginRoot, 'configurations'), { recursive: true });
     const previous = [];
+    const candidateFolder = manager ? `Jellyfin Manager_${manifest[0].versions[0].version}` : null;
+    if (manager) assert.match(candidateFolder, /^Jellyfin Manager_\d+\.\d+\.\d+\.\d+$/);
     if (upgrade) {
         const packages131 = {
             AccountHub:'1b3a004ff47ead463d47cf2ac742d877e6fc28502921ac4a81353287f4e550f5',
@@ -933,9 +937,10 @@ try {
             Notifications:'f264d5ff935a902ef9f97fa7d5f6e8fffba44a8416a2c7938db6c541dc8f878d',
             PrivateSyncPlay:'1a145b46a3921bd545929d6fbbc48856228b2ff7a1fbe0e0db79c0c6ba7cdc6d'
         };
-        for (const [asset, digest] of Object.entries(packages131)) {
+        const baseline = unifiedUpgrade ? { JellyfinManager:'2e4ffca2d729633cbb949f280e5a2d8077b6e5eab2e3daec412fe21e05f1e949' } : packages131;
+        for (const [asset, digest] of Object.entries(baseline)) {
             if (subset && subset !== asset) continue;
-            const zip = resolve(upgrade, asset+'-1.3.1.0-linux-x64.zip');
+            const zip = resolve(upgrade, asset+(unifiedUpgrade ? '-2.0.0.0' : '-1.3.1.0')+'-linux-x64.zip');
             assert((await stat(zip)).size < 256*1024*1024);
             assert.equal(createHash('sha256').update(await readFile(zip)).digest('hex'),digest);
             previous.push(asset);
@@ -990,7 +995,7 @@ try {
         await request(routes[subset]);
         docker('stop','--time=30',name);
         await rename(join(pluginRoot,subset),join(root,'previous-'+subset));
-        await rename(join(root,'candidate'),join(pluginRoot,'Jellyfin Manager_2.0.0.0'));
+        await rename(join(root,'candidate'),join(pluginRoot,candidateFolder));
         const config = join(pluginRoot,'configurations','JellyfinManager');
         await mkdir(config+'.new');
         await writeFile(join(config+'.new','modules.json'), '{"Version":');
@@ -1016,7 +1021,10 @@ try {
     }
     async function installedScenarios() {
     if (upgrade) {
-        assert.equal((await request('Plugins')).data.filter(p=>p.version==='1.3.1.0' && p.status==='Active').length,5);
+        const baselinePlugins = (await request('Plugins')).data;
+        const installed = baselinePlugins.filter(p=>p.status==='Active');
+        if (unifiedUpgrade) assert(installed.some(p=>p.name==='Jellyfin Manager' && p.version==='2.0.0.0'));
+        else assert.equal(installed.filter(p=>p.version==='1.3.1.0').length,5, JSON.stringify(baselinePlugins.map(({name,version,status})=>({name,version,status}))));
         const partyPath='PrivateSyncPlay/admin/account-hub/v1/settings';
         const original=(await request(partyPath)).data.data;
         await request(partyPath,{method:'PUT',body:{revision:original.revision,commandId:randomUUID(),settings:{
@@ -1031,11 +1039,14 @@ try {
         await request('AccountHub/api/v1/workspace');
         docker('stop','--time=30',name);
         for (const folder of previous) await rename(join(pluginRoot,folder),join(root,'previous-'+folder));
-        await rename(join(root,'candidate'),join(pluginRoot,'Jellyfin Manager_2.0.0.0'));
+        await rename(join(root,'candidate'),join(pluginRoot,candidateFolder));
         for (const stage of ['replacement','restart']) {
             docker('start',name);
             base=`http://127.0.0.1:${docker('port',name,'8096/tcp').split(':').at(-1)}/suite`;
             await until(async()=>{try{return (await request('Plugins',{expected:null})).status===200;}catch{return false;}},stage,90);
+            const currentPlugins = (await request('Plugins')).data;
+            assert(currentPlugins.some(p=>p.name==='Jellyfin Manager' && p.status==='Active' && p.version===manifest[0].versions[0].version),
+                JSON.stringify(currentPlugins.map(({name,version,status})=>({name,version,status}))));
             const current=(await request(partyPath)).data.data;
             assert.equal(current.revision,party.revision);
             assert.equal(current.settings.nativeNotifications,false);
@@ -1045,7 +1056,7 @@ try {
             await request('AccountHub/api/v1/workspace');
             if(stage==='replacement') docker('stop','--time=30',name);
         }
-        console.log('PASS published v1.3.1 replacement and restart: party settings, inbox, Discord revision, queue and account access.');
+        console.log(`PASS published ${unifiedUpgrade?'v2.0.0':'v1.3.1'} replacement and restart: party settings, inbox, Discord revision, queue and account access.`);
     }
     const installed = (await request('Plugins')).data;
     if (manager) {
@@ -1679,10 +1690,15 @@ try {
             const historyEndpoint = 'DeletionQueue/admin/requests?view=closed';
             const original = (await request(endpoint)).data.configuration;
             const saved = (await request(endpoint, { method: 'PUT', body: { configuration: original, confirmAutomation: false } })).data;
-            const file = join(root, 'config', 'data', 'automatic-deletion-requests', 'rules.json');
+            const file = join(root, 'config', 'data', 'automatic-deletion-requests', 'rules.sqlite3');
             assert(await exists(file + '.installed'), 'Rule state must retain its installation marker');
             docker('stop', '--time=30', name);
-            await move(file, file + '.preserved');
+            const preservedRules = [];
+            for (const suffix of ['', '-wal', '-shm', '-journal']) if (await exists(file + suffix)) {
+                await move(file + suffix, file + suffix + '.preserved');
+                preservedRules.push(suffix);
+            }
+            assert(preservedRules.includes(''), 'Expected the established rules database');
             try {
                 docker('start', name); base = `http://127.0.0.1:${docker('port', name, '8096/tcp').split(':').at(-1)}/suite`;
                 await until(async () => { try { return (await request('System/Info/Public', { auth: null, expected: null })).status === 200; } catch { return false; } }, 'native startup with missing rule state');
@@ -1695,8 +1711,9 @@ try {
                 assert(await exists(file + '.installed'), 'Rule state must retain its installation marker while unavailable');
             } finally {
                 docker('stop', '--time=30', name);
-                if (await exists(file)) await move(file, file + '.unexpected');
-                await move(file + '.preserved', file);
+                for (const suffix of ['', '-wal', '-shm', '-journal'])
+                    if (await exists(file + suffix)) await move(file + suffix, file + suffix + '.unexpected');
+                for (const suffix of preservedRules) await move(file + suffix + '.preserved', file + suffix);
             }
             docker('start', name); base = `http://127.0.0.1:${docker('port', name, '8096/tcp').split(':').at(-1)}/suite`;
             await until(async () => { try { return (await request(endpoint, { expected: null })).status === 200; } catch { return false; } }, 'rule state recovery after original restoration');
@@ -1834,12 +1851,12 @@ try {
         try{
             docker('run','--rm','--network=none','--read-only','--mount',`type=bind,source=${root},target=/input,readonly`,'--mount',`type=bind,source=${join(root,'config','plugins','configurations','AccountHub')},target=/data`,'python:alpine','python','-c',seed);
             await mkdir(join(root,'link-screenshots'),{recursive:true});
-            console.log(docker('run','--rm','--network','container:'+name,'--mount',`type=bind,source=${resolve('scripts')},target=/checks,readonly`,'--mount',`type=bind,source=${input},target=/synthetic-link-fixture.json,readonly`,'--mount',`type=bind,source=${join(root,'link-screenshots')},target=/evidence`,'--env','ADMIN_SCREENSHOTS=/evidence','--env','DISPOSABLE_THEME_TEST=true','--env','THEME_TEST_BASE_URL=http://127.0.0.1:8096/suite','mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe','/bin/sh','/checks/run-public-link-acceptance.sh'));
+            console.log(docker('run','--rm','--network','container:'+name,'--mount',`type=bind,source=${resolve('scripts')},target=/checks,readonly`,'--mount',`type=bind,source=${input},target=/synthetic-link-fixture.json,readonly`,'--mount',`type=bind,source=${join(root,'link-screenshots')},target=/evidence`,'--env','ADMIN_SCREENSHOTS=/evidence','--env','DISPOSABLE_THEME_TEST=true','--env','THEME_TEST_BASE_URL=http://127.0.0.1:8096/suite','mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199','/bin/sh','/checks/run-public-link-acceptance.sh'));
         }finally{await rm(input,{force:true});if(linkFactor)linkFactor.secret=null;}
     }); }
     if(publicOnboardingUi){ await browserResults.run('public-onboarding', async () => {
         await mkdir(join(root,'signup-screenshots'),{recursive:true});
-        console.log(docker('run','--rm','--network','container:'+name,'--mount',`type=bind,source=${resolve('scripts')},target=/checks,readonly`,'--mount',`type=bind,source=${join(root,'signup-screenshots')},target=/evidence`,'--env','ADMIN_SCREENSHOTS=/evidence','--env','DISPOSABLE_THEME_TEST=true','--env','THEME_TEST_BASE_URL=http://127.0.0.1:8096/suite','mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe','/bin/sh','/checks/run-public-onboarding-acceptance.sh'));
+        console.log(docker('run','--rm','--network','container:'+name,'--mount',`type=bind,source=${resolve('scripts')},target=/checks,readonly`,'--mount',`type=bind,source=${join(root,'signup-screenshots')},target=/evidence`,'--env','ADMIN_SCREENSHOTS=/evidence','--env','DISPOSABLE_THEME_TEST=true','--env','THEME_TEST_BASE_URL=http://127.0.0.1:8096/suite','mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199','/bin/sh','/checks/run-public-onboarding-acceptance.sh'));
     }); }
     if(diagnosticsUi){ await browserResults.run('diagnostics', async () => {
         const member=(await nativeFixtureUser({Name:'diagnostics-ui-member'})).data;
@@ -1847,14 +1864,14 @@ try {
         await request(`Users/${member.id}/Policy`,{method:'POST',body:{...member.policy,isHidden:true},expected:204});
         await mkdir(join(root,'diagnostics-screenshots'),{recursive:true});
         const startPage=has('notifications')?'Notifications':{hub:'AccountHub',discord:'DiscordBridge',deletion:'DeletionQueueAdmin',syncplay:'privateSyncPlay'}[selected[0]];
-        const output=docker('run','--rm','--network','container:'+name,'--mount',`type=bind,source=${resolve('scripts')},target=/checks,readonly`,'--mount',`type=bind,source=${join(root,'diagnostics-screenshots')},target=/evidence`,'--env','ADMIN_SCREENSHOTS=/evidence','--env','DISPOSABLE_THEME_TEST=true','--env','THEME_TEST_BASE_URL=http://127.0.0.1:8096/suite','--env','DIAGNOSTICS_START_PAGE='+startPage,'mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe','/bin/sh','/checks/run-diagnostics-acceptance.sh');
+        const output=docker('run','--rm','--network','container:'+name,'--mount',`type=bind,source=${resolve('scripts')},target=/checks,readonly`,'--mount',`type=bind,source=${join(root,'diagnostics-screenshots')},target=/evidence`,'--env','ADMIN_SCREENSHOTS=/evidence','--env','DISPOSABLE_THEME_TEST=true','--env','THEME_TEST_BASE_URL=http://127.0.0.1:8096/suite','--env','DIAGNOSTICS_START_PAGE='+startPage,'mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199','/bin/sh','/checks/run-diagnostics-acceptance.sh');
         console.log(output);
     }); }
     if (browserWorkflows) { await browserResults.run('scoped-browser-commands', async () => {
         const output = docker('run', '--rm', '--network', 'container:' + name,
             '--mount', `type=bind,source=${resolve('scripts')},target=/checks,readonly`,
             '--env', 'DISPOSABLE_BROWSER_TEST=true', '--env', 'BROWSER_TEST_BASE_URL=http://127.0.0.1:8096/suite',
-            'mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe',
+            'mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199',
             '/bin/sh', '/checks/run-browser-workflows.sh');
         const line = output.split(/\r?\n/).find(line => line.startsWith('{"checks":'));
         assert(line, 'Browser check result missing');

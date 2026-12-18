@@ -69,7 +69,7 @@ public sealed class ActivityWorker(QueueRuntime runtime, TargetResolver resolver
                              continue;
                         }
                          var kind = captured.Notify ? "ActivityCaptured" : captured.Stopped ? "PlaybackStoppedCaptured" : "PlaybackProgressCaptured";
-                         runtime.Write(Guid.NewGuid(), "jellyfin-activity", kind, state =>
+                         runtime.Observe("jellyfin-activity", kind, state =>
                         {
                             foreach (var user in captured.Users) QueueRules.RecordActivity(state, user, key, captured.Session, captured.Stopped, captured.At);
                             return true;
@@ -151,7 +151,12 @@ public sealed class ActivityWorker(QueueRuntime runtime, TargetResolver resolver
         var clockHealthy = Math.Abs(((now - lastUtc) - elapsed).TotalSeconds) < 10;
         var gap=runtime.CollectorFailureGeneration;
         var recovering=!runtime.CollectorHealthy;
-        runtime.Write(Guid.NewGuid(), "collector", "CoverageHeartbeatAndEvaluation", state =>
+        if (clockHealthy && !recovering && runtime.TryIdleHeartbeat(now))
+        {
+            lastUtc = now; lastTimestamp = timestamp;
+            return;
+        }
+        runtime.Observe("collector", "CoverageHeartbeatAndEvaluation", state =>
         {
             if (!clockHealthy) { state.ClockHealthy = false; QueueRules.BreakCoverage(state, "ClockDiscontinuity", now); }
             if (recovering) QueueRules.BreakCoverage(state, "CollectorFailure", now);

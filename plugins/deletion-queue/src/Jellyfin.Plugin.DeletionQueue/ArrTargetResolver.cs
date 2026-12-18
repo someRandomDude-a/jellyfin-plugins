@@ -47,7 +47,7 @@ public sealed class ArrTargetResolver(ILibraryManager library, IUserManager user
         if (native.Provider != target.ProviderId || native.ActivityKey != proposal.Target.ActivityKey || native.Scope != target.Scope || native.Season != target.SeasonNumber)
             throw new QueueException("ArrNativeMappingChanged");
         var root = target.Path.Replace('\\', '/').TrimEnd('/');
-        var mappings = currentMappings ?? runtime.Read().Arr.Get(target.Source).PathMappings;
+        var mappings = currentMappings ?? runtime.Connection(target.Source).PathMappings;
         var translate = ArrPathMappings.NativeTranslator(mappings);
         if (native.Scope != ArrScope.Movie && translate(native.SeriesOrMovie.Path).TrimEnd('/') != root)
             throw new QueueException("ArrNativeMappingChanged");
@@ -66,7 +66,7 @@ public sealed class ArrTargetResolver(ILibraryManager library, IUserManager user
         var source = native.Scope == ArrScope.Movie ? ArrSource.Radarr : ArrSource.Sonarr;
         for (var attempt = 0; attempt < 3; attempt++)
         {
-            var connection = runtime.Read().Arr.Get(source);
+            var connection = runtime.Connection(source);
             using var client = clients.Create(source, connection);
             var translate = ArrPathMappings.NativeTranslator(connection.PathMappings);
             var mappedFiles = native.Files.Select(f => f with { Path = translate(f.Path) }).ToArray();

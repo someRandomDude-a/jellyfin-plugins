@@ -50,9 +50,9 @@ Settings PUT uses flat optional fields: `notificationMode`, `hubIntegrationEnabl
 
 ## Persistence and dispatch
 
-The plugin-owned SQL journal stays at `user_version=1`. The authenticated snapshot
-payload is currently revision 3; see the [published upgrade path](../dev/migration-consolidation-review.md)
-for the retained steps. Migrations preserve encrypted events, keys, installation
+Manager 3.1 migrates the SQL journal to indexed SQLite records at `user_version=2`.
+The queue state is revision 4; see the [published upgrade path](../dev/migration-consolidation-review.md)
+for the retained steps. Migrations preserve recent history, keys, installation
 identity, local notices, consent and claims. Old notices are not backfilled.
 For an interrupted migration or rollback, follow [storage recovery](plugin-storage-recovery.md)
 with a consistent backup of stopped storage, keys and seals.
@@ -64,7 +64,9 @@ Personal media notices contain only the recipient-authorized title/proposal cont
 never paths, other viewers' votes/activity, credentials or journal payloads. Policy
 audit carries non-secret before/after safety summaries. Uncertainty also creates a
 critical administrator alert and remains visible locally. Optional preferences do
-not suppress audit. Domain actions are projected live, not pre-authorized in event JSON.
+not suppress audit. Playback progress and stop observations retain activity
+evidence without emitting an audit message for every tick. Domain actions
+are projected live, not pre-authorized in event JSON.
 
 One dispatcher probes compatibility/health, leases up to ten events for five minutes,
 sends after commit, then persists acknowledgements in one batch. Restart recovers
@@ -81,7 +83,14 @@ work can remain local when the provider is unavailable; that does not permit new
 intake without required Notifications capabilities. Audit is separately enabled.
 Old local notices are not migrated/backfilled when providers appear or data is wiped.
 
-Limits remain fail-closed: 32 KiB browser mutations, 500-account classification, 2,000 current outbox entries, 2,000 adapter receipts, 4 MiB snapshots, 256 MiB journal and two-second replay. Terminal delivery metadata expires after 30 days or rolls out earlier under capacity pressure; original encrypted journal events remain retained, notice ownership remains durable, and `deliveryMetadataRolledOff` reports the boundary. Pending evidence is not silently discarded to make space. Saturation requires operator review. This is **not** a validated 10k-pending-event/high-volume archival solution.
+After acceptance, Notifications owns the inbox message and Account Hub owns its
+audit entry. The queue keeps a delivery receipt instead of the full payload.
+Before upgrades, startup releases legacy `hub` drafts and acknowledged payloads
+through the authenticated journal. It skips the write when there is nothing to
+release. Local notices, pending work, leases, failures and uncertain outcomes
+remain intact.
+
+Limits remain fail-closed: 32 KiB browser mutations, 500-account classification, 2,000 current outbox entries, 2,000 adapter receipts, 4 MiB queue state, 256 MiB database and two-second legacy journal replay. Terminal delivery metadata expires after 30 days or rolls out earlier under capacity pressure; `deliveryMetadataRolledOff` reports early rolloff. Pending evidence is not silently discarded to make space. Saturation requires operator review.
 
 An accepted response can be lost forever. Idempotent retries resolve ordinary ambiguity,
 but after the fallback budget a permanently lost acknowledgement can still produce

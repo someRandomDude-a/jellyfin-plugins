@@ -108,20 +108,29 @@ public sealed class WebPush(NotificationStore store,INotificationHost host,TimeP
             if(!store.ClaimPush(job))continue;
             var accepted=false;var uncertain=false;var rateLimited=false;var rejected=false;TimeSpan? retryAfter=null;
             foreach(var target in store.PushTargets(job.User)){
-                if(budget.IsCancellationRequested){uncertain=true;break;}
+                if(budget.IsCancellationRequested){rejected=true;break;}
                 if(!store.PushSettings().Enabled)break;
                 if(!await host.UserExistsAsync(job.User,ct)||entry.AdminOnly&&!await host.IsAdministratorAsync(job.User,ct)||!await host.CanAccessNotificationAsync(job.User,entry,ct))break;
-                if(!store.PushTargets(job.User).Any(t=>t.Id==target.Id))continue;
+                if(store.PushTarget(target.Id)!=target)continue;
+                var inFlight=false;
                 try{
                     if(!AllowedEndpoint(target.Subscription.Endpoint)){store.RemovePush(job.User,target.Id);continue;}
-                    var response=await (transport??new WebPushTransport()).SendAsync(target.Subscription.Endpoint,Authorization(config,target.Subscription.Endpoint,clock.GetUtcNow()),budget.Token,urgency,EncryptTarget(target.Subscription,job.NotificationId));
+                    var authorization=Authorization(config,target.Subscription.Endpoint,clock.GetUtcNow());
+                    var payload=EncryptTarget(target.Subscription,job.NotificationId);
+                    budget.Token.ThrowIfCancellationRequested();
+                    inFlight=true;
+                    var response=await (transport??new WebPushTransport()).SendAsync(target.Subscription.Endpoint,authorization,budget.Token,urgency,payload);
+                    inFlight=false;
                     var status=response.Status;
                     if(status is HttpStatusCode.Gone or HttpStatusCode.NotFound)store.RemovePush(job.User,target.Id);
                     else if((int)status>=200&&(int)status<300)accepted=true;
                     else if((int)status==429){rateLimited=true;if(response.RetryAfter is {} delay&&(retryAfter is null||delay>retryAfter))retryAfter=delay;}
                     else if((int)status>=500)uncertain=true;
                     else rejected=true;
-                }catch(OperationCanceledException)when(ct.IsCancellationRequested){store.CompletePush(job,PushOutcome.Uncertain);throw;}catch{uncertain=true;}
+                }catch(OperationCanceledException)when(ct.IsCancellationRequested){
+                    store.CompletePush(job,inFlight?PushOutcome.Uncertain:accepted?PushOutcome.Partial:PushOutcome.Rejected);
+                    throw;
+                }catch{if(inFlight)uncertain=true;else rejected=true;}
                 if(uncertain)break;
             }
             store.CompletePush(job,uncertain?PushOutcome.Uncertain:accepted&&(rateLimited||rejected)?PushOutcome.Partial:rejected?PushOutcome.Rejected:rateLimited?PushOutcome.RateLimited:PushOutcome.Complete,retryAfter);

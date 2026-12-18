@@ -299,7 +299,8 @@ public sealed class ArrTargetResolverTests : IDisposable
         };
         await new ExecutionCoordinator(runtime, gateway, TimeProvider.System).ExecuteAsync(id, default);
         var current = QueueRules.Find(runtime.Read(), id);
-        Assert.Equal(ProposalStatus.Uncertain, current.Status);
+        Assert.Equal(ProposalStatus.Cancelled, current.Status);
+        Assert.Equal("DispatchStopped", current.Reason);
         Assert.NotNull(current.Claim);
         Assert.Null(current.ArrExecution);
         Assert.Equal(0, writes);
@@ -392,7 +393,8 @@ public sealed class ArrTargetResolverTests : IDisposable
             afterUnmonitor = () => ownerAdministrator = false;
             await coordinator.ExecuteAsync(id, default);
             var request = QueueRules.Find(runtime.Read(), id);
-            Assert.Equal(ProposalStatus.Uncertain, request.Status);
+            Assert.Equal(ProposalStatus.Blocked, request.Status);
+            Assert.Equal("RemovalIncomplete", request.Reason);
             Assert.Single(request.ArrExecution!.Effects);
             Assert.Equal(1, writes);
         }
@@ -442,7 +444,7 @@ public sealed class ArrTargetResolverTests : IDisposable
         var runner = new ExecutionCoordinator(runtime, gateway, TimeProvider.System);
         await runner.ExecuteAsync(id, default);
         var p = QueueRules.Find(runtime.Read(), id);
-        Assert.Equal(cosmetic ? ProposalStatus.Completed : ProposalStatus.Uncertain, p.Status);
+        Assert.Equal(cosmetic ? ProposalStatus.Completed : ProposalStatus.Blocked, p.Status);
         Assert.Equal(cosmetic ? 3 : 1, writes);
         Assert.NotNull(p.Claim!.Workflow);
         if (!cosmetic)
@@ -500,7 +502,7 @@ public sealed class ArrTargetResolverTests : IDisposable
             state.Arr.Radarr.PathMappings = [new("/other", "/movies")]; return true;
         });
         await new ExecutionCoordinator(runtime, gateway, TimeProvider.System).ExecuteAsync(id, default);
-        Assert.Equal(ProposalStatus.Uncertain, QueueRules.Find(runtime.Read(), id).Status);
+        Assert.Equal(ProposalStatus.Blocked, QueueRules.Find(runtime.Read(), id).Status);
         Assert.Equal(1, writes); Assert.True(hasFile);
     }
 
@@ -549,7 +551,7 @@ public sealed class ArrTargetResolverTests : IDisposable
         Assert.Equal((HttpMethod.Put, "radarr.fixture.invalid"), providerCalls.First(call => call.Method != HttpMethod.Get));
         if (differentRecord)
         {
-            Assert.Equal(ProposalStatus.Uncertain, request.Status);
+            Assert.Equal(ProposalStatus.Blocked, request.Status);
             Assert.Equal(ArrEffectStatus.Confirmed, Assert.Single(request.ArrExecution!.Effects).Status);
             Assert.True(hasFile);
             Assert.Equal(1, writes);
@@ -583,7 +585,7 @@ public sealed class ArrTargetResolverTests : IDisposable
         var coordinator = new ExecutionCoordinator(runtime, gateway, TimeProvider.System);
         await coordinator.ExecuteAsync(id, default);
         var request = QueueRules.Find(runtime.Read(), id);
-        Assert.Equal(ProposalStatus.Uncertain, request.Status);
+        Assert.Equal(ProposalStatus.Blocked, request.Status);
         Assert.Equal(ArrEffectKind.Unmonitor, Assert.Single(request.ArrExecution!.Effects).Kind);
         Assert.True(hasFile);
         Assert.Equal(1, writes);
@@ -719,7 +721,7 @@ public sealed class ArrTargetResolverTests : IDisposable
     {
         var (id, gateway) = await PrepareGatewayAsync(); revokeAfterUnmonitor = true;
         await new ExecutionCoordinator(runtime, gateway, TimeProvider.System).ExecuteAsync(id, default);
-        Assert.Equal(ProposalStatus.Uncertain, QueueRules.Find(runtime.Read(), id).Status);
+        Assert.Equal(ProposalStatus.Blocked, QueueRules.Find(runtime.Read(), id).Status);
         Assert.Equal(1, writes); Assert.True(hasFile); Assert.True(recordExists);
     }
 

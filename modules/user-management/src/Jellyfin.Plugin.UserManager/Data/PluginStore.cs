@@ -105,7 +105,13 @@ public sealed class PluginStore
         }
     }
 
-    // ---------------------------------------------------------------- invites
+    // One owner. Always discover unfinished claims on startup. A concurrent
+    // commit must not be hidden by an older empty maintenance read.
+    private long _revocationGeneration = 1;
+    private long _emptyRevocationGeneration;
+    public bool RevocationCheckDue =>
+        Volatile.Read(ref _emptyRevocationGeneration) != Volatile.Read(ref _revocationGeneration);
+
     // One host owns this store. Hold this fence across native password/session effects,
     // not just SQL transitions; an expired lease could revoke before a live password write.
     public async Task<IDisposable> AcquireResetEffectsAsync(CancellationToken ct = default)
@@ -130,7 +136,8 @@ public sealed class PluginStore
         }
         await InitializeAsync(ct);
         await using var connection = await OpenAsync(ct);
-        await connection.ExecuteAsync("UPDATE reset_tokens SET Stage=@Stage WHERE TokenHash=@Hash AND UsedAt IS NOT NULL", new { Stage = stage, Hash = tokenHash });
+        if (await connection.ExecuteAsync("UPDATE reset_tokens SET Stage=@Stage WHERE TokenHash=@Hash AND UsedAt IS NOT NULL AND Stage<>@Stage", new { Stage = stage, Hash = tokenHash }) > 0)
+            Interlocked.Increment(ref _revocationGeneration);
     }
     public async Task MarkResetSessionsRevokedAsync(string tokenHash, CancellationToken ct = default)
     {
@@ -147,8 +154,17 @@ public sealed class PluginStore
     /// <summary>Selects and durably rotates at most 50 attempts, including failures.</summary>
     public async Task<IReadOnlyList<ResetTokenRecord>> PendingSessionRevocationsAsync(CancellationToken ct = default)
     {
+        var generation = Volatile.Read(ref _revocationGeneration);
         await InitializeAsync(ct);
         await using var connection = await OpenAsync(ct);
+        if (await connection.ExecuteScalarAsync<int>("""
+            SELECT EXISTS(SELECT 1 FROM reset_tokens WHERE UsedAt IS NOT NULL AND SessionsRevokedAt IS NULL
+              AND Stage IN ('claimed','password_changed','remediation_pending'))
+            """) == 0)
+        {
+            Volatile.Write(ref _emptyRevocationGeneration, generation);
+            return [];
+        }
         using var transaction = connection.BeginTransaction();
         var records = (await connection.QueryAsync<ResetTokenRecord>("""
             SELECT * FROM reset_tokens
@@ -521,7 +537,8 @@ public sealed class PluginStore
             new { Now = now, TokenHash = tokenHash },
             transaction).ConfigureAwait(false);
 
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        try { await transaction.CommitAsync(cancellationToken).ConfigureAwait(false); }
+        finally { Interlocked.Increment(ref _revocationGeneration); }
         return token;
     }
 

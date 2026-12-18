@@ -17,37 +17,14 @@
         const stage = node('div', '', 'ar-wiring-stage');
         stage.tabIndex = -1;
         const entries = [...entryPoints].sort((a, b) => matchGroup(b.kind) - matchGroup(a.kind) || b.priority - a.priority || a.id.localeCompare(b.id));
-        const entryStart = Math.max(rules.length, 1);
         root.append(stage);
-        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        svg.setAttribute('preserveAspectRatio', 'none');
-        svg.setAttribute('aria-hidden', 'true');
-        stage.append(svg);
         const names = new Map(libraries.map(item => [item.id, item.name]));
-        const rulesById = new Map(rules.map(rule => [rule.id, rule]));
-        const linkedRules = new Set(), cards = new Map(), wires = [];
-        function wire(sourceKey, targetKey) {
-            const path = document.createElementNS(svg.namespaceURI, 'path');
-            path.setAttribute('vector-effect', 'non-scaling-stroke');
-            svg.append(path);
-            wires.push({ path, sourceKey, targetKey });
+        const cards = new Map(), scopes = new Map();
+        for (const filter of filters) for (const id of filter.outputs) {
+            if (!scopes.has(id)) scopes.set(id, new Set());
+            scopes.get(id).add(names.get(filter.libraryId) || 'Unavailable library');
         }
-        function alignWires() {
-            if (!svg.clientWidth || !stage.clientHeight) return;
-            svg.setAttribute('viewBox', `0 0 ${stage.clientWidth} ${stage.clientHeight}`);
-            const bounds = new Map([...cards].map(([key, card]) => [
-                key, { left: card.offsetLeft, right: card.offsetLeft + card.offsetWidth, y: card.offsetTop + card.offsetHeight / 2 }
-            ]));
-            for (const { path, sourceKey, targetKey } of wires) {
-                const source = bounds.get(sourceKey), target = bounds.get(targetKey);
-                const leftToRight = source.left < target.left;
-                const x = leftToRight ? source.right : source.left;
-                const targetX = leftToRight ? target.left : target.right;
-                const middle = (x + targetX) / 2;
-                path.setAttribute('d', `M ${x} ${source.y} C ${middle} ${source.y}, ${middle} ${target.y}, ${targetX} ${target.y}`);
-            }
-        }
-        function card(kind, data, position, detail, state, tone, destinations = []) {
+        function card(kind, data, position, detail, state, tone) {
             const card = node('button', '', 'ar-wiring-card');
             card.dataset.kind = kind;
             card.dataset.id = data.id;
@@ -60,7 +37,6 @@
                 card.append(description);
             }
             if (state) card.append(window.SuiteAdminUI?.badge?.(state, tone) || node('span', state, 'ar-wiring-state'));
-            if (destinations.length) card.append(node('span', `Routes to: ${destinations.join(', ')}`, 'ar-wiring-destinations'));
             card.type = 'button';
             cards.set(cardKey(kind, data.id), card);
             card.addEventListener('click', () => edit(kind, data.id));
@@ -75,45 +51,32 @@
             empty.dataset.kind = kind;
             stage.append(empty);
         }
-        group('filter', 'Library inputs', filters.length ? '' : 'No library inputs');
-        for (const [i, filter] of filters.entries()) {
-            const destinations = [...new Set(filter.outputs || [])].map(id => rulesById.get(id)).filter(Boolean);
-            for (const rule of destinations) {
-                linkedRules.add(rule.id);
-                wire(cardKey('filter', filter.id), cardKey('rule', rule.id));
-            }
-            const library = names.get(filter.libraryId);
-            card('filter', filter, i, library === filter.name ? '' : library,
-                !library ? 'Library unavailable' : !destinations.length ? 'Not connected' : '', 'warning',
-                destinations.map(rule => rule.name));
-        }
-        group('rule', 'Rules', rules.length ? '' : 'No automatic rules yet');
+        group('rule', 'Automatic', rules.length ? '' : 'No scheduled rules');
         for (const [i, rule] of rules.entries()) {
-            card('rule', rule, i, rule.proposesRemoval ? 'Removal request' : 'No removal request',
-                linkedRules.has(rule.id) ? rule.enabled ? 'Enabled' : 'Disabled' : 'No library input', linkedRules.has(rule.id) ? rule.enabled ? 'success' : 'neutral' : 'warning');
+            const scope = scopes.get(rule.id);
+            const action = rule.proposesRemoval ? 'Removal request' : 'No removal request';
+            card('rule', rule, i, scope ? action + ' · ' + [...scope].join(', ') : action,
+                !scope ? 'Choose libraries' : rule.enabled ? 'Enabled' : 'Disabled',
+                !scope ? 'warning' : rule.enabled ? 'success' : 'neutral');
         }
+        group('entry', 'Manual', entries.length ? '' : 'No manual rules');
         for (const [index, entry] of entries.entries()) {
             const enabled = entry.enabled !== false, denied = entry.authority === 0 || entry.authority === 'Denied';
             const state = !enabled ? 'Disabled' : denied ? 'Denied' : 'Enabled';
-            card('entry', { ...entry, name: entryName(entry) }, entryStart + index,
+            card('entry', { ...entry, name: entryName(entry) }, index,
                 `${matchLabel(entry.kind)} · Match priority ${entry.priority}`,
                 state, state === 'Enabled' ? 'success' : 'neutral');
         }
         const help = node('details');
         help.append(node('summary', 'How priorities work'), node('p', 'Manual rules match selected accounts first, then account properties, then defaults. Higher match priority wins within a group. If rules request the same item, the highest shared request priority wins.'));
         root.append(help);
-        alignWires();
-        const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(alignWires) : null;
-        observer?.observe(stage);
-        for (const card of stage.querySelectorAll('.ar-wiring-card')) observer?.observe(card);
         return {
             stage, help, cards,
             select(selection) {
                 const key = selection && cardKey(selection.kind, selection.id);
                 for (const [id, card] of cards) card.setAttribute('aria-pressed', String(id === key));
-                for (const { path, sourceKey, targetKey } of wires) path.dataset.selected = String(key === sourceKey || key === targetKey);
             },
-            dispose() { observer?.disconnect(); root.remove(); }
+            dispose() { root.remove(); }
         };
     }
     function overview(host, edit) {

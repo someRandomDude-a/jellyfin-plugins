@@ -18,13 +18,16 @@ public sealed class InviteDeliveryWorker(HubStore store, InviteOnboardingService
                     await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
                     continue;
                 }
-                var attempted = await invites.DeliverPendingAsync(async (destination, token, ct) =>
+                var attempted = await invites.DeliverWithOutcomeAsync(async (destination, token, ct) =>
                 {
                     var config = await settings.GetAsync(ct);
                     if (!Uri.TryCreate(config.PublicBaseUrl, UriKind.Absolute, out var baseUrl) || baseUrl.Scheme != "https") return false;
                     var link = baseUrl.ToString().TrimEnd('/') + "/AccountHub/invite#token=" + token;
-                    var reply = await bridge.CallAsync("send.secret", new { destination, directMessage = true, text = "Accept your Jellyfin invitation: " + link, expiresAt = DateTimeOffset.UtcNow.AddMinutes(5) }, ct);
-                    return reply is { } response && response.GetProperty("ok").GetBoolean();
+                    var reply = await bridge.CallSecretDeliveryAsync(new { destination, directMessage = true, text = "Accept your Jellyfin invitation: " + link, expiresAt = DateTimeOffset.UtcNow.AddMinutes(5) }, ct);
+                    if (reply is not { } response) return false;
+                    if (response.GetProperty("ok").GetBoolean())
+                        return response.GetProperty("data").GetProperty("delivered").GetBoolean() ? true : null;
+                    return response.GetProperty("error").GetProperty("code").GetString() is "denied" or "invalid_request" or "unavailable" ? false : null;
                 }, stoppingToken);
                 // Do not raise the existing transport rate limit when several
                 // invitations arrive together.

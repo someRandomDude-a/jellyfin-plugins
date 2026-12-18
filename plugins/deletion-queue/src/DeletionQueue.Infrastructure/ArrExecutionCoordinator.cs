@@ -36,12 +36,15 @@ public sealed class ArrExecutionCoordinator(IStateStore store,
         try { await ExecutePlanAsync(id, initial, execution, target, authorize, ct, verifyClaim); }
         catch
         {
-            // Persist uncertainty even for cancellation. Storage failure propagates;
-            // it must never become permission to retry an unsealed effect claim.
-            store.Write(Guid.NewGuid(), "arr-executor", "ArrExecutionUncertain", state =>
+            // No provider mutation is allowed before the first effect claim.
+            store.Write(Guid.NewGuid(), "arr-executor", "ArrExecutionStopped", state =>
             {
                 var current = QueueRules.Find(state, id);
-                if (current.Claim?.Id == execution.Id && current.Status == ProposalStatus.Claimed) QueueRules.Uncertain(state, id);
+                if (current.Claim?.Id == execution.Id && current.Status == ProposalStatus.Claimed)
+                {
+                    if (current.ArrExecution is null) QueueRules.StopBeforeDispatch(current, clock.GetUtcNow());
+                    else QueueRules.Uncertain(state, id);
+                }
                 return true;
             });
             throw;
@@ -124,7 +127,9 @@ public sealed class ArrExecutionCoordinator(IStateStore store,
             if (!await InspectAsync(client, new(pending.Kind, target, pending.FileId), ct)) return false;
             store.Write(Guid.NewGuid(), "arr-reconciliation", "ArrEffectConfirmed", current =>
             {
-                ArrExecutionRules.Confirm(QueueRules.Find(current, id), execution.ExecutionClaimId, pending.Id, clock.GetUtcNow());
+                var live = QueueRules.Find(current, id);
+                ArrExecutionRules.Confirm(live, execution.ExecutionClaimId, pending.Id, clock.GetUtcNow());
+                if (!ArrExecutionRules.Complete(live)) QueueRules.Uncertain(current, id);
                 return true;
             });
         }

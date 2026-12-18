@@ -33,7 +33,7 @@ ${css}<div data-role="content"><main class="content-primary">
 <a href="${href('AccountHub')}&amp;section=invitation-settings">Invitation settings</a>
 <a href="${href('AccountHub')}&amp;section=templates">Access templates</a>
 <a href="${href('DeletionQueueAdmin')}&amp;deletionQueueSection=connections">Media connections</a>
-<a href="${href('DeletionQueueAdmin')}&amp;deletionQueueSection=rules">Automatic rules</a>
+<a href="${href('DeletionQueueAdmin')}&amp;deletionQueueSection=rules">Deletion rules</a>
 <a href="${href('privateSyncPlayPlayer')}">Guest player</a>
 </div></main></div></div>`;
 await writeFile(join(output, 'Jellyfin.Manager.Web.home.html'), home);

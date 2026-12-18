@@ -14,6 +14,11 @@ public interface IExecutionGateway
     Task<bool> AnchorClaimAsync(ExecutionClaim claim, CancellationToken cancellationToken);
     Task<bool> RecheckBeforeDispatchAsync(Proposal proposal, CancellationToken cancellationToken);
     Task DeleteOnceAsync(Proposal proposal, CancellationToken cancellationToken);
+    Task DeleteOnceAsync(Proposal proposal, Action starting, CancellationToken cancellationToken)
+    {
+        starting();
+        return DeleteOnceAsync(proposal, cancellationToken);
+    }
     Task<DeletionProof?> InspectOutcomeAsync(Proposal proposal, CancellationToken cancellationToken);
 }
 
@@ -38,13 +43,15 @@ public sealed class ExecutionCoordinator(IStateStore store, IExecutionGateway ga
             var current=QueueRules.Claim(state,id,preflight.ProposalRevision,preflight.Evidence,now,context) with { ActivityGeneration=preflight.ActivityGeneration };
             QueueRules.Find(state,id).Claim=current;return current;
         });
+        var dispatchStarted = false;
         try
         {
             proposal = QueueRules.Find(store.Read(), id);
             if (!await gateway.AnchorClaimAsync(claim, cancellationToken) ||
                 !await gateway.RecheckBeforeDispatchAsync(proposal, cancellationToken))
                 throw new QueueException("DispatchVerificationFailed");
-            await gateway.DeleteOnceAsync(proposal, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            await gateway.DeleteOnceAsync(proposal, () => dispatchStarted = true, cancellationToken);
             var proof = await gateway.InspectOutcomeAsync(proposal, cancellationToken);
             if (proof is null) throw new QueueException("OutcomeUnverified");
             store.Write(Guid.NewGuid(), "executor", "FilesDeleted", state =>
@@ -53,8 +60,19 @@ public sealed class ExecutionCoordinator(IStateStore store, IExecutionGateway ga
         catch
         {
             // A storage/integrity failure here is allowed to propagate; the durable claim still forbids a retry.
-            store.Write(Guid.NewGuid(), "executor", "ExecutionUncertain", state =>
-            { QueueRules.Uncertain(state, id); return true; });
+            var current = QueueRules.Find(store.Read(), id);
+            // Arr records a separate claim before each provider mutation. Seerr
+            // has no such second boundary, so only trust the local preflight.
+            if (current.Claim?.Id != claim.Id || current.Status != ProposalStatus.Claimed) return;
+            var stopped = !dispatchStarted || (current.Target.ArrTarget is not null && current.ArrExecution is null);
+            store.Write(Guid.NewGuid(), "executor", stopped ? "DispatchStopped" : "ExecutionUncertain", state =>
+            {
+                var live = QueueRules.Find(state, id);
+                if (live.Claim?.Id != claim.Id || live.Status != ProposalStatus.Claimed) throw new QueueException("InvalidCheckpoint");
+                if (stopped) QueueRules.StopBeforeDispatch(live, clock.GetUtcNow());
+                else QueueRules.Uncertain(state, id);
+                return true;
+            });
             return;
         }
         store.Write(Guid.NewGuid(), "executor", "MonitoringCleanupNotApplicable", state =>
@@ -66,11 +84,15 @@ public sealed class ExecutionCoordinator(IStateStore store, IExecutionGateway ga
         var pending = store.Read().Proposals.Where(p => p.Status == ProposalStatus.Claimed)
             .ToDictionary(p => p.Id, p => p.Claim?.Id);
         if (pending.Count == 0) return;
-        store.Write(Guid.NewGuid(), "recovery", "ExecutionUncertain", state =>
+        store.Write(Guid.NewGuid(), "recovery", "ExecutionRecovered", state =>
         {
             foreach (var p in state.Proposals)
                 if (p.Status == ProposalStatus.Claimed && pending.TryGetValue(p.Id, out var claim) && p.Claim?.Id == claim)
-                    QueueRules.Uncertain(state, p.Id);
+                {
+                    if (p.Target.ArrTarget is not null && p.ArrExecution is null)
+                        QueueRules.StopBeforeDispatch(p, clock.GetUtcNow());
+                    else QueueRules.Uncertain(state, p.Id);
+                }
             return true;
         });
     }
@@ -81,7 +103,13 @@ public sealed class ExecutionCoordinator(IStateStore store, IExecutionGateway ga
         var p = QueueRules.Find(store.Read(), id);
         if (p.Status != ProposalStatus.Uncertain) throw new QueueException("NotUncertain");
         var proof = await gateway.InspectOutcomeAsync(p, cancellationToken);
-        if (proof is null) throw new QueueException("OutcomeUnverified");
+        if (proof is null)
+        {
+            var current = QueueRules.Find(store.Read(), id);
+            if (current.Claim?.Id == p.Claim?.Id && current.Status == ProposalStatus.Blocked &&
+                current.Reason == "RemovalIncomplete") return;
+            throw new QueueException("OutcomeUnverified");
+        }
         store.Write(Guid.NewGuid(), "reconciliation", "FilesDeleted", state =>
         { QueueRules.FilesDeleted(state, id, proof.Fingerprint, proof.Evidence, clock.GetUtcNow()); return true; });
     }
