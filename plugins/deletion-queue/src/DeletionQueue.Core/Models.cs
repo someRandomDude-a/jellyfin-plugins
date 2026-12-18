@@ -129,6 +129,13 @@ public sealed class Proposal
 
 public sealed class QueueState
 {
+    public QueueState WithoutIndexedCollections()
+    {
+        var copy = (QueueState)MemberwiseClone();
+        copy.Preferences = []; copy.Proposals = []; copy.Activity = []; copy.Notices = []; copy.Outbox = [];
+        copy.Arr = new(); copy.Seerr = new();
+        return copy;
+    }
     public MediaPresentationState Presentation { get; set; } = new();
     public int Schema { get; set; } = 1;
     public HubSettings Hub { get; set; } = new();

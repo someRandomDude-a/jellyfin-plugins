@@ -4,6 +4,8 @@ namespace AccountHub.Core.Data;
 
 public sealed class AccountHubDbContext(DbContextOptions<AccountHubDbContext> options) : DbContext(options)
 {
+    // Transaction-local estimate. Rebuilt from the verified chain on startup.
+    internal long AuditBytes { get; set; }
     public DbSet<HubState> State => Set<HubState>();
     public DbSet<AuditRow> Audit => Set<AuditRow>();
     public DbSet<EventReceipt> Receipts => Set<EventReceipt>();

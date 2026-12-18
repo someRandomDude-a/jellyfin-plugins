@@ -19,7 +19,7 @@ public sealed class DirectArrExecutionGateway(QueueRuntime runtime, ArrTargetRes
     public async Task VerifyEffectContractAsync(Proposal proposal, CancellationToken ct)
     {
         var target = proposal.Target.ArrTarget ?? throw new QueueException("ArrNativeMappingUnverified");
-        using var client = clients.Create(target.Source, runtime.Read().Arr.Get(target.Source));
+        using var client = clients.Create(target.Source, runtime.Connection(target.Source));
         await client.RequireReviewedEffectContractAsync(ct);
     }
 

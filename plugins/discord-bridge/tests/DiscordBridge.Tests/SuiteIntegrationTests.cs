@@ -90,7 +90,12 @@ public sealed class SuiteIntegrationTests
             using(var uncertain=JsonDocument.Parse(await runtime.DispatchAsync(request,default))){Assert.Equal("outcome_uncertain",uncertain.RootElement.GetProperty("error").GetProperty("code").GetString());Assert.False(uncertain.RootElement.GetProperty("error").GetProperty("retryable").GetBoolean());}
             store.CompleteDelivery(id,true);
             using(var delivered=JsonDocument.Parse(await runtime.DispatchAsync(request,default)))Assert.True(delivered.RootElement.GetProperty("data").GetProperty("deduplicated").GetBoolean());
-            Assert.Equal("delivered",new BridgeStore(directory).BeginDelivery(id,hash));
+            var reopened = new BridgeStore(directory);
+            using var db = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+                { DataSource = Path.Combine(directory, "discord-bridge.db"), Pooling = false }.ToString());
+            db.Open();
+            using var blocker = db.BeginTransaction(deferred: false);
+            Assert.Equal("delivered",reopened.BeginDelivery(id,hash));
             Assert.Throws<ArgumentException>(()=>store.BeginDelivery(id,"different payload"));
         }finally{if(Directory.Exists(directory))Directory.Delete(directory,true);}
     }

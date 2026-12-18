@@ -238,12 +238,12 @@ public sealed class GuestMedia : IDisposable
     {
         if (_jobs.Count == 0 && _borrowed.Count == 0 && _retryAfter.Count == 0) return;
         foreach (var id in _jobs.Keys.ToArray())
-            if (!store.Parties.ContainsKey(id) || store.GuestCount(id) == 0) Stop(id);
+            if (!store.Parties.ContainsKey(id) || !store.HasGuests(id)) Stop(id);
         foreach (var id in _borrowed.Keys.ToArray())
-            if (!store.Parties.ContainsKey(id) || store.GuestCount(id) == 0) Stop(id);
+            if (!store.Parties.ContainsKey(id) || !store.HasGuests(id)) Stop(id);
         if (!_disposed)
             foreach (var id in _borrowed.Keys.Concat(_jobs.Keys).Skip(Config.MaxGuestStreams).ToArray()) Stop(id);
-        foreach (var id in _retryAfter.Keys.Where(id => !store.Parties.ContainsKey(id) || store.GuestCount(id) == 0).ToArray()) _retryAfter.Remove(id);
+        foreach (var id in _retryAfter.Keys.Where(id => !store.Parties.ContainsKey(id) || !store.HasGuests(id)).ToArray()) _retryAfter.Remove(id);
     }
     private void EnsureAvailable(Party party)
     {
@@ -251,7 +251,7 @@ public sealed class GuestMedia : IDisposable
         if (_disposed) throw new PartyException(503, "Guest playback is unavailable.");
         if (!store.Parties.TryGetValue(party.Id, out var current) || !ReferenceEquals(party, current))
             throw new PartyException(410, "Party ended.");
-        if (store.GuestCount(party.Id) == 0)
+        if (!store.HasGuests(party.Id))
         { Stop(party.Id); throw new PartyException(410, "Guest access ended."); }
         // Do not wait for the maintenance timer to invalidate a disconnected/disabled final member.
         if (!HasActiveMember(party)) { store.Close(party.Id); Stop(party.Id); throw new PartyException(410, "Party ended."); }

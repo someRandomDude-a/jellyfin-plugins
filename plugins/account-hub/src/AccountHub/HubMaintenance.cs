@@ -25,6 +25,7 @@ public sealed class HubMaintenance(IServiceProvider services, HubStore store) : 
     public async Task RevokePendingSessionsAsync(CancellationToken ct)
     {
         var lifecycle = services.GetRequiredService<PluginStore>();
+        if (!lifecycle.RevocationCheckDue) return;
         await new ResetOperations(lifecycle).RevokePendingAsync(
             userId => services.GetRequiredService<JellyfinUserService>().RevokeSessionsAsync(userId), ct);
     }

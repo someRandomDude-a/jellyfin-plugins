@@ -95,6 +95,8 @@ public sealed class ArrExecutionTests
         f.Uncertain(); f.Restart();
         var runner = new ArrExecutionCoordinator(f.Store, client, TimeProvider.System);
         Assert.False(await runner.ReconcileAsync(f.Id, default));
+        Assert.Equal("RemovalIncomplete", f.Read().Reason);
+        Assert.Equal(ProposalStatus.Blocked, f.Read().Status);
         Assert.Equal(ArrEffectStatus.Confirmed, Assert.Single(f.Read().ArrExecution!.Effects).Status);
         await Assert.ThrowsAsync<QueueException>(() => runner.ExecuteAsync(f.Id, Authorized, default));
         Assert.Single(client.Writes); Assert.Null(f.Read().FilesDeletedAt);
@@ -132,7 +134,8 @@ public sealed class ArrExecutionTests
                 (state, p) => { calls++; throw new QueueException("WorkflowAuthorityChanged"); }));
         Assert.Equal(1, calls); Assert.Empty(client.Writes);
         var current = f.Read();
-        Assert.Equal(ProposalStatus.Uncertain, current.Status); Assert.NotNull(current.Claim); Assert.Null(current.ArrExecution);
+        Assert.Equal(ProposalStatus.Cancelled, current.Status); Assert.NotNull(current.Claim); Assert.Null(current.ArrExecution);
+        Assert.Equal("DispatchStopped", current.Reason);
     }
 
     [Fact]
@@ -163,7 +166,7 @@ public sealed class ArrExecutionTests
     {
         using var f = new Fixture(Movie); var client = new Client(f);
         await Assert.ThrowsAsync<IOException>(() => new ArrExecutionCoordinator(new FailingClaimStore(f.Store), client, TimeProvider.System).ExecuteAsync(f.Id, Authorized, default));
-        Assert.Empty(client.Writes); Assert.Null(f.Read().ArrExecution); Assert.Equal(ProposalStatus.Uncertain, f.Read().Status);
+        Assert.Empty(client.Writes); Assert.Null(f.Read().ArrExecution); Assert.Equal(ProposalStatus.Cancelled, f.Read().Status);
     }
 
     [Fact]

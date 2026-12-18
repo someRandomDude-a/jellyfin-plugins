@@ -28,7 +28,7 @@ public sealed class RemovalMaintenanceService(QueueRuntime runtime, SeerrExecuti
                 try { if (ruleStore.Read(s => s.Configuration.Enabled)) await rules.RunAsync(false, ct); }
                 catch (Exception) when (!ct.IsCancellationRequested) { logger?.LogWarning("Rule intake failed safely. Existing requests continue independent verification; no rule match is manufactured."); }
             var coordinator = executeRemovals && QueueRuntime.DirectArrExecutionIntegrated ? new ExecutionCoordinator(runtime, gateway, clock) : null;
-             var initial = runtime.Read();
+             var initial = runtime.ReadForEvaluation();
              var pending = initial.Proposals.Where(p => NeedsReevaluation(p) &&
                  (changes is null || changes.ContainsKey(p.Target.JellyfinItemId)))
                  .Take(changes is null ? int.MaxValue : 32).Select(p => p.Id).ToArray();
@@ -51,7 +51,7 @@ public sealed class RemovalMaintenanceService(QueueRuntime runtime, SeerrExecuti
             progress?.Report(0);
             for (var i = 0; i < pending.Length; i++) {
                 ct.ThrowIfCancellationRequested();
-                 var snapshot = runtime.Read();
+                 var snapshot = runtime.ReadForEvaluation();
                  var proposal = QueueRules.Find(snapshot, pending[i]);
                   if (!NeedsReevaluation(proposal)) continue;
                   var change = changes?.GetValueOrDefault(proposal.Target.JellyfinItemId) ?? MetadataChange.None;
@@ -77,7 +77,7 @@ public sealed class RemovalMaintenanceService(QueueRuntime runtime, SeerrExecuti
                                 RequestContributions.RemoveDisabledRules(state, current, config.ActorId, enabled, clock.GetUtcNow());
                                 return true;
                              });
-                             proposal = QueueRules.Find(runtime.Read(), proposal.Id);
+                             proposal = QueueRules.Find(runtime.ReadForEvaluation(), proposal.Id);
                          }
                         if (ruleChecks is not null && identity is not null && RequestWorkflowService.Mutable(proposal))
                         {
@@ -119,7 +119,7 @@ public sealed class RemovalMaintenanceService(QueueRuntime runtime, SeerrExecuti
                                     return true;
                                       });
                                        presentationTargets?.Add(proposal.Target.JellyfinItemId);
-                                      snapshot = runtime.Read();
+                                      snapshot = runtime.ReadForEvaluation();
                                       proposal = QueueRules.Find(snapshot, proposal.Id);
                                       if (!RequestWorkflowService.Mutable(proposal)) continue;
                                   }
@@ -134,7 +134,7 @@ public sealed class RemovalMaintenanceService(QueueRuntime runtime, SeerrExecuti
                     // live rule check, current consent and administrator/policy evidence.
                     using var verificationBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     verificationBudget.CancelAfter(TimeSpan.FromSeconds(45));
-                     var connection = proposal.Target.ArrTarget is null ? runtime.Read().Seerr : null;
+                     var connection = proposal.Target.ArrTarget is null ? runtime.Requester() : null;
                      if (connection is not null &&
                          await gateway.InspectExternalChangeAsync(proposal, verificationBudget.Token, connection) is { } external)
                      {
@@ -148,7 +148,7 @@ public sealed class RemovalMaintenanceService(QueueRuntime runtime, SeerrExecuti
                          continue;
                     }
                     var preflight = await gateway.PreflightAsync(proposal, verificationBudget.Token);
-                    runtime.Write(Guid.NewGuid(), "scheduled-task", "EligibilityEvaluated", state => {
+                    runtime.Observe("scheduled-task", "EligibilityEvaluated", state => {
                         var current = QueueRules.Find(state, proposal.Id);
                          if (current.Revision != preflight.ProposalRevision || current.Revision != proposal.Revision ||
                              current.Claim is not null || changes is not null &&
@@ -165,7 +165,7 @@ public sealed class RemovalMaintenanceService(QueueRuntime runtime, SeerrExecuti
                      // obtains another preflight before claiming and rechecks before dispatch.
                      if (coordinator is not null)
                      {
-                          var state = runtime.Read();
+                          var state = runtime.ReadForEvaluation();
                           var current = QueueRules.Find(state, proposal.Id);
                           if (current.Status == ProposalStatus.Ready && ArrRemovalRules.ExecutionEnabled(state, current.Target))
                           {
@@ -178,7 +178,7 @@ public sealed class RemovalMaintenanceService(QueueRuntime runtime, SeerrExecuti
                  catch (Exception error) {
                      if (!runtime.Available) throw;
                      var failure = (error as QueueException)?.Code;
-                     var currentSnapshot = runtime.Read();
+                     var currentSnapshot = runtime.ReadForEvaluation();
                      var observed = QueueRules.Find(currentSnapshot, proposal.Id);
                      var now = clock.GetUtcNow();
                      // Still probe live evidence on fallback, but an unchanged block
@@ -204,7 +204,7 @@ public sealed class RemovalMaintenanceService(QueueRuntime runtime, SeerrExecuti
                  }
                  progress?.Report(90d * (i + 1) / pending.Length);
             }
-             var latest = runtime.Read();
+             var latest = runtime.ReadForEvaluation();
               foreach (var p in latest.Proposals.Where(p => changes is null && p.Status == ProposalStatus.FilesDeleted))
                   runtime.Write(Guid.NewGuid(), "recovery", "CompletedAfterFilesDeletedCheckpoint", state => { QueueRules.Complete(state, p.Id, clock.GetUtcNow()); return true; });
                var pendingPresentation = await RecheckPresentationAsync(latest, ct, scopedIntents, changes, presentationTargets);

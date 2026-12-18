@@ -7,6 +7,80 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 
 ## Current suite
 
+### Manager 3.1 storage and performance review (2026-12-18 UTC)
+
+The verified published baseline is v2.0.0 at
+`ded9c80a30f0746c4a7653124de795df5bf0e84e`. See the
+[migration review](migration-consolidation-review.md) for queue SQLite 1 → 2
+and the rules JSON 0–2 → SQLite 1 import. Unpublished databases from
+development builds are outside the upgrade path.
+
+| Area | Work removed or reduced | Checks retained |
+| --- | --- | --- |
+| Accounts and Security | Empty session-revocation queries after an empty batch; repeated account lookups within a directory result | Bounded Account Hub audit, startup discovery, pending claims, native proof and session revocation |
+| Notifications | Redundant event archive, catalog lookups per type, repeated fanout serialization and Discord lookups for inbox-only messages | Original acceptance hash/result, recipient and device checks at delivery, pending and uncertain work |
+| Discord | Settings reads on disconnected paths and write reservations for duplicates | Native authority, current settings after awaited identity checks and delivery claims |
+| Watch parties | Empty outbox transactions, repeated guest counts and empty lease sweeps | Active-party liveness, guest revocation and playback checks |
+| Deletion requests | Accepted delivery copies, full-state journal appends, durable idle heartbeats and progress audit messages | Live coverage and activity, approval, scope, consent, failure evidence and effect claims |
+| Rules and artwork | Rewriting the rule file on scans, proposal scans per rule, repeated library membership checks within a decision and repeated conflict writes | Revision, library, identity and artwork ownership checks |
+| Diagnostics and web | Duplicate insert maintenance, scanning diagnostics for an exact ID, repeated account-menu requests on failure | Retention, account changes and bounded retries |
+
+The queue still authenticates and materializes the full state for mutations.
+An aggregate size check streams the serialized state before committing changes.
+The 30-second collector deadline still checks writer contention, and active
+Watch parties still check membership each second. Neither interval serves as
+permission to execute work. No change to native Security factor verification.
+
+Local package comparison against published Linux x64 v2.0.0, using
+disposable databases and the same synthetic operations on the development
+host. Each timing is for the whole row; allocations are per operation on
+the calling thread. These measurements cover the storage APIs directly.
+
+| Workload | v2 elapsed → candidate | Allocated bytes/op, v2 → candidate |
+| --- | ---: | ---: |
+| 50 notification catalog reads, 5 producers × 20 types | 234 → 67 ms | 469,008 → 154,952 |
+| 100 duplicate lookups | 15 → 15 ms | 15,992 → 14,448 |
+| 12 inbox fanouts to 50 recipients each | 68 → 54 ms | 547,512 → 301,112 |
+| 100 empty Watch party outbox claims | 256 → 217 ms | 13,552 → 7,696 |
+| 12 Watch party enqueues | 105 → 100 ms | 14,480 → 14,464 |
+
+Small timing differences can be noise. These are single local runs, without
+live Discord, SMTP or physical clients. They do not measure total filesystem
+writes, whole-host CPU or resident memory. The active-party and inbox tests
+use synthetic IDs and never send messages.
+
+Queue comparison with 500 notices, median elapsed time across five alternating
+runs of each package. The full read was slightly slower in this sample.
+
+| Workload | v2 | Candidate |
+| --- | ---: | ---: |
+| 100 preference reads | 656 ms | 306 ms |
+| 20 evaluation reads | 120 ms | 73 ms |
+| 20 full reads | 131 ms | 138 ms |
+| 12 idle observations | 373 ms | 171 ms |
+| 12 policy changes | 713 ms | 321 ms |
+
+Idle observations changed 12 records on v2 and zero on the candidate.
+Policy changes wrote about 1.24 MB versus 109 KB of changed encrypted
+payloads. Preference reads allocated about 503 KB versus 23 KB each.
+Measurements predate the final audit and dispatch changes.
+
+The installed Linux x64 storage recovery fixture reproduced a coupling
+between audit dispatch and inbox initialization. After separating dispatch,
+Watch party policy events reached Hub while Notifications was unavailable.
+Missing Hub, Diagnostics replacement, missing rules, restoration and abrupt
+restart checks also passed on that candidate.
+
+Outcome review: failed checks before dispatch consume the removal claim but
+do not produce an unknown outcome. A confirmed partial Arr plan remains
+blocked against overlapping work. Missing replies, interrupted sends and
+unverified provider effects retain their claims. A record lookup on a
+different empty Arr installation cannot prove a lost record deletion.
+Discord checks recipients before claiming a message. A failed webhook
+connection before any stream exists can use bounded retries. Push preparation
+failures are separate from lost replies. Password changes, SMTP submission
+and Seerr imports cannot safely use another write as a completion check.
+
 ### Published Jellyfin Manager v2.0.0 (2026-12-17 UTC)
 
 - [v2.0.0](https://github.com/someRandomDude-a/jellyfin-plugins/releases/tag/v2.0.0)

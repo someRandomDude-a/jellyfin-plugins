@@ -42,7 +42,7 @@ public sealed class BridgeRuntime(IServiceProvider services, ILogger<BridgeRunti
     public async Task TestConnectionAsync(CancellationToken ct)
     {
         var session = gateway;
-        if (!Store.Read().Settings.Enabled || session is not { Connected: true })
+        if (session is not { Connected: true } || !Store.Read().Settings.Enabled)
             throw new InvalidOperationException("Discord unavailable");
         // Authenticated read only: never create DMs, send messages or register commands.
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -140,13 +140,15 @@ public sealed class BridgeRuntime(IServiceProvider services, ILogger<BridgeRunti
 
     public async Task<JsonElement> IdentityAsync(string operation, ulong discordId, CancellationToken ct,string? discordUsername=null, object? options=null)
     {
-        if (!Store.Read().Settings.EnableSelfServiceCommands && operation != "identity") throw new AccountCommandException("Account commands are disabled. Ask your administrator to enable account self-service in Discord settings.","account_commands_disabled");
         if (operation != "identity")
         {
+            var initial = Store.Read().Settings;
+            if (!initial.EnableSelfServiceCommands) throw new AccountCommandException("Account commands are disabled. Ask your administrator to enable account self-service in Discord settings.","account_commands_disabled");
             Guid? user = null;
             if (operation is not ("link.prepare" or "signup.verify")) user = (await InvokeIdentityAsync("identity", discordId, ct)).GetProperty("userId").GetGuid();
             try {
-                var config = Store.Read().Settings;
+                var config = user.HasValue ? Store.Read().Settings : initial;
+                if (!config.EnableSelfServiceCommands) throw new UnauthorizedAccessException();
                 // Unlinked Discord users have no native ID yet. A challenge is not
                 // a grant: confirmation must check the actual signed-in account.
                 if (operation == "link.prepare") {
@@ -175,7 +177,7 @@ public sealed class BridgeRuntime(IServiceProvider services, ILogger<BridgeRunti
 
     internal async Task SendAsync(string destination, bool directMessage, string? text, long revision,
         CancellationToken ct, Embed? mediaCard = null, Func<bool>? disclosureAllowed = null, DateTimeOffset? expiresAt = null,
-        byte[]? artwork = null)
+        byte[]? artwork = null, Func<bool>? beginSend = null)
     {
         if (!BridgeStore.Snowflake(destination) || text is { Length: > 2000 } ||
             (string.IsNullOrEmpty(text) && mediaCard is null)) throw new ArgumentException("Invalid delivery.");
@@ -209,6 +211,8 @@ public sealed class BridgeRuntime(IServiceProvider services, ILogger<BridgeRunti
         }
         if (disclosureAllowed is not null && !disclosureAllowed())
             throw new UnauthorizedAccessException("Library disclosure no longer approved.");
+        VerifySession();
+        if (beginSend is not null && !beginSend()) return;
         VerifySession();
         await SendToChannelAsync(target, text, mediaCard, deadline.Token, artwork).WaitAsync(deadline.Token);
 
@@ -254,7 +258,7 @@ public sealed class BridgeRuntime(IServiceProvider services, ILogger<BridgeRunti
             }
             else if(operation=="identity.profile"){
                 var id=root.GetProperty("payload").GetProperty("discordId").GetString();if(!BridgeStore.Snowflake(id))throw new ArgumentException();
-                var session=gateway;if(!Store.Read().Settings.Enabled||session is not { Connected: true })throw new InvalidOperationException();
+                var session=gateway;if(session is not { Connected: true }||!Store.Read().Settings.Enabled)throw new InvalidOperationException();
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);deadline.CancelAfter(TimeSpan.FromSeconds(5));
                 var user=await session.Socket.Rest.GetUserAsync(ulong.Parse(id!),SingleAttempt(deadline.Token)).WaitAsync(deadline.Token);
                 if (!session.Connected || !ReferenceEquals(gateway,session)) throw new InvalidOperationException();
@@ -275,21 +279,43 @@ public sealed class BridgeRuntime(IServiceProvider services, ILogger<BridgeRunti
                 if(!BridgeStore.Snowflake(destination)||text is not {Length:>0 and <=2000})throw new ArgumentException();
                 var current=Store.Read();if(!direct&&!current.Settings.AllowedChannelIds.Contains(destination))throw new UnauthorizedAccessException();
                 Guid? deliveryId=null;
+                string? fingerprint=null;
+                string? status=null;
                 if(payload.TryGetProperty("deliveryId",out var delivery)){
                     if(!Guid.TryParse(delivery.GetString(),out var parsed)||parsed==Guid.Empty)throw new ArgumentException();deliveryId=parsed;
-                    var fingerprint=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new{operation,destination,direct,text}))));
+                    fingerprint=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new{operation,destination,direct,text}))));
                     // Read an existing receipt even when offline; a delivered message
                     // may be acknowledged, but claimed/uncertain work is never resent.
                     ct.ThrowIfCancellationRequested();deliveryMayHaveStarted=true;
-                    var claimAllowed = current.Settings.Enabled && gateway is { Connected: true } session && session.Revision == current.Revision;
-                    var status=Store.BeginDelivery(parsed,fingerprint,claimAllowed);
-                    if(status=="unavailable")return JsonSerializer.Serialize(new{apiVersion="1",ok=false,error=new{code="unavailable",retryable=true}});
+                    status=Store.BeginDelivery(parsed,fingerprint,claimAllowed:false);
                     if(status=="delivered")return JsonSerializer.Serialize(new{apiVersion="1",ok=true,data=new{delivered=true,deduplicated=true}});
-                    if(status!="new")return JsonSerializer.Serialize(new{apiVersion="1",ok=false,error=new{code="outcome_uncertain",retryable=false}});
+                    if(status!="unavailable")return JsonSerializer.Serialize(new{apiVersion="1",ok=false,error=new{code="outcome_uncertain",retryable=false}});
+                    deliveryMayHaveStarted=false;
                 }
-                deliveryMayHaveStarted=true;
-                try{await SendAsync(destination,direct,text,current.Revision,ct,expiresAt:expiresAt);if(deliveryId is {} sent)Store.CompleteDelivery(sent,true);}
-                catch{if(deliveryId is {} failed){Store.CompleteDelivery(failed,false);ct.ThrowIfCancellationRequested();return JsonSerializer.Serialize(new{apiVersion="1",ok=false,error=new{code="outcome_uncertain",retryable=false}});}throw;}
+                // Recipient and guild lookups cannot deliver a message. Race
+                // competing sends only after those checks, at the send boundary.
+                bool BeginSend()
+                {
+                    deliveryMayHaveStarted=true;
+                    if (deliveryId is not {} id) return true;
+                    status=Store.BeginDelivery(id,fingerprint!);
+                    return status=="new";
+                }
+                try
+                {
+                    await SendAsync(destination,direct,text,current.Revision,ct,expiresAt:expiresAt,beginSend:BeginSend);
+                    if (deliveryId is {} sent)
+                    {
+                        if (status=="new") Store.CompleteDelivery(sent,true);
+                        else if (status!="delivered") return JsonSerializer.Serialize(new{apiVersion="1",ok=false,error=new{code="outcome_uncertain",retryable=false}});
+                    }
+                }
+                catch when (deliveryMayHaveStarted && status=="new")
+                {
+                    Store.CompleteDelivery(deliveryId!.Value,false);
+                    ct.ThrowIfCancellationRequested();
+                    return JsonSerializer.Serialize(new{apiVersion="1",ok=false,error=new{code="outcome_uncertain",retryable=false}});
+                }
                 response = new { apiVersion = "1", ok = true, data = new { delivered = true } };
             }
             else throw new ArgumentException();

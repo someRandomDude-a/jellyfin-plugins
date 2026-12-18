@@ -173,6 +173,11 @@ jobs:
           }
           node scripts/integration.mjs --manager --packages=artifacts/suite-packages --manager-upgrade=artifacts/published-131 --permissions-check --wiring-check
           if ($LASTEXITCODE) { $failures += 'v1.3.1 upgrade' }
+          New-Item -ItemType Directory -Path artifacts/published-200 | Out-Null
+          $file = 'JellyfinManager-2.0.0.0-linux-x64.zip'
+          Invoke-WebRequest "https://github.com/${{ github.repository }}/releases/download/v2.0.0/$file" -OutFile "artifacts/published-200/$file" -TimeoutSec 120
+          node scripts/integration.mjs --manager --packages=artifacts/suite-packages --manager-upgrade=artifacts/published-200 --from-manager-v2 --permissions-check --wiring-check
+          if ($LASTEXITCODE) { $failures += 'v2.0.0 upgrade' }
           foreach ($module in 'AccountHub','DeletionQueue') {
             node scripts/integration.mjs --manager --packages=artifacts/suite-packages --manager-upgrade=artifacts/published-131 "--upgrade-only=$module"
             if ($LASTEXITCODE) { $failures += "$module partial upgrade" }
@@ -275,7 +280,7 @@ jobs:
           git log -1 --format=%B | Set-Content release-notes.txt
           if ($env:RELEASE_TAG -match '^v\d+\.' -and [version]$env:RELEASE_TAG.Substring(1) -ge [version]'2.0.0') {
             $env:PLUGIN = 'Jellyfin Manager'
-            Add-Content release-notes.txt "`nBefore upgrading, stop Jellyfin, back up the complete installation, and move the old plugin binaries outside plugins. Keep the configurations, databases and keys. [Upgrade guide](https://github.com/$env:GH_REPO/blob/$env:RELEASE_SOURCE/docs/main/manager-upgrade.md)."
+            Add-Content release-notes.txt "`nBack up the stopped installation first. Manager users can update through the catalog and restart. For separate legacy plugins, follow the [replacement guide](https://github.com/$env:GH_REPO/blob/$env:RELEASE_SOURCE/docs/main/manager-upgrade.md). Keep configurations, databases and keys. Older versions cannot read the new request and automatic rule databases."
           }
           Add-Content release-notes.txt "`nSelected plugins: $env:PLUGIN. Linux x64, Linux ARM64 and Windows x64."
           gh release create $env:RELEASE_TAG --verify-tag --draft --title "$env:PLUGIN $env:RELEASE_TAG" --notes-file release-notes.txt

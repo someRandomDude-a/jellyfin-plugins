@@ -216,6 +216,7 @@ public sealed class HubIntegrationTests
         HubIntegration.Complete(s, n.EventId, lease, "delivered", QueueRulesTests.Now);
         HubIntegration.Complete(s, a.EventId, lease, "unavailable", QueueRulesTests.Now);
         Assert.Empty(s.Notices); Assert.Equal("delivered", n.Status); Assert.Equal("pending", a.Status);
+        Assert.Empty(n.PayloadJson); Assert.NotEmpty(a.PayloadJson);
         Assert.Equal(QueueRulesTests.Now.AddMinutes(1), a.NextAttemptAt);
         Assert.Equal(2, s.Outbox.Select(e => e.EventId).Distinct().Count());
     }

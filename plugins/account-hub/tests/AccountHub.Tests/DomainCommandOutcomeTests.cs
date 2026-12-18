@@ -17,6 +17,7 @@ public sealed class DomainCommandOutcomeTests
     [InlineData(503, "{\"apiVersion\":\"1\",\"ok\":false,\"error\":{\"code\":\"unavailable\"}}", "failure", "uncertain")]
     [InlineData(408, "{\"apiVersion\":\"1\",\"ok\":false}", "failure", "uncertain")]
     [InlineData(429, "{\"apiVersion\":\"1\",\"ok\":false}", "failure", "uncertain")]
+    [InlineData(429, "{\"apiVersion\":\"1\",\"ok\":false,\"error\":{\"code\":\"rate_limited\"}}", "failure", "failed")]
     [InlineData(409, "{\"apiVersion\":\"1\",\"ok\":false,\"error\":{\"code\":\"remediation_pending\"}}", "failure", "uncertain")]
     [InlineData(200, "{\"apiVersion\":\"1\",\"ok\":true,\"data\":{\"remediationPending\":true}}", "failure", "uncertain")]
     [InlineData(200, "{\"apiVersion\":\"2\",\"ok\":true,\"data\":{}}", "failure", "uncertain")]

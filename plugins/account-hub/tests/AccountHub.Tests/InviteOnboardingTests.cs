@@ -349,19 +349,19 @@ public sealed class InviteOnboardingTests
         var row = await f.Store.ReadAsync((db, ct) => db.OnboardingInvites.AsNoTracking().SingleAsync(ct));
         Assert.Equal(0, row.ReservedUses); Assert.Equal(policyJson, row.PolicyJson); Assert.Equal("active", row.Status);
     }
-    [Theory] [InlineData(true)] [InlineData(false)]
-    public async Task DiscordInvitationDeliveryClaimsBeforeSendingErasesSecretAndNeverReplays(bool delivered)
+    [Theory] [InlineData(true)] [InlineData(false)] [InlineData(null)]
+    public async Task DiscordInvitationDeliveryClaimsBeforeSendingErasesSecretAndNeverReplays(bool? delivered)
     {
         await using var f=new StoreFixture();await f.InitializeAsync();var service=new InviteOnboardingService(f.Store,new CommandGate(f.Store,f.Clock),f.Clock,new Native());
         var invite=await SeedPublishedDiscordCapsule(f,service);var before=await f.Store.ReadAsync((db,ct)=>db.InviteSecretDeliveries.AsNoTracking().SingleAsync(ct));
         Assert.Equal("queued",before.State);Assert.NotNull(before.Ciphertext);Assert.DoesNotContain(invite.Raw,before.Ciphertext);var calls=0;
-        await service.DeliverPendingAsync(async (destination,raw,ct)=>{
+        await service.DeliverWithOutcomeAsync(async (destination,raw,ct)=>{
             calls++;Assert.Equal("123456789012345678",destination);Assert.Equal(invite.Raw,raw);
             var claimed=await f.Store.ReadAsync((db,token)=>db.InviteSecretDeliveries.AsNoTracking().SingleAsync(token));
             Assert.Equal("sending",claimed.State);Assert.NotNull(claimed.Ciphertext);return delivered;
         });
         var after=await f.Store.ReadAsync((db,ct)=>db.InviteSecretDeliveries.AsNoTracking().SingleAsync(ct));
-        Assert.Equal(delivered?"delivered":"uncertain",after.State);Assert.Null(after.Ciphertext);
+        Assert.Equal(delivered switch { true=>"delivered",false=>"failed",null=>"uncertain" },after.State);Assert.Null(after.Ciphertext);
         using var reopened=f.Reopen();await reopened.InitializeAsync();var restarted=new InviteOnboardingService(reopened,new CommandGate(reopened,f.Clock),f.Clock,new Native());
         await restarted.DeliverPendingAsync((_,_,_)=>{calls++;return Task.FromResult(true);});Assert.Equal(1,calls);
     }

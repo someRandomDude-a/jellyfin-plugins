@@ -431,8 +431,12 @@
                     details.closest('dialog')?.close();
                     await Promise.all([refresh(), loadRequests(requestOffset)]);
                 } catch (err) {
-                    if (details.isConnected && err?.name !== 'AbortError')
-                        actionStatus.textContent = 'The result could not be confirmed. Close this review and refresh requests before trying again.';
+                    if (details.isConnected && err?.name !== 'AbortError') {
+                        if (path === 'reconcile') actionStatus.textContent = 'The check could not confirm removal. No removal command was sent.';
+                        else if ([400, 401, 403, 404, 409, 422, 429].includes(err?.status))
+                            actionStatus.textContent = 'The decision was rejected. Refresh requests to review the current state.';
+                        else actionStatus.textContent = 'The result could not be confirmed. Close this review and refresh requests before trying again.';
+                    }
                 }
             };
             actions.append(control);

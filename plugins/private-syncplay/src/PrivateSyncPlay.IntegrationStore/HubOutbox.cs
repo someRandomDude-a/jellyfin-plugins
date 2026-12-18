@@ -66,7 +66,7 @@ public sealed class HubOutbox(string path)
         var bytes=System.Text.Encoding.UTF8.GetByteCount(payload);
         lock (_gate)
         {
-            using var db = Open();using var tx = db.BeginTransaction();using var command = db.CreateCommand();command.Transaction = tx;
+            using var db = Open();using var tx = db.BeginTransaction(deferred: true);using var command = db.CreateCommand();command.Transaction = tx;
             command.CommandText="SELECT payload FROM events WHERE id=$id";command.Parameters.AddWithValue("$id",eventId+":"+kind);
             if(command.ExecuteScalar() is string original)
             {
@@ -116,8 +116,16 @@ public sealed class HubOutbox(string path)
     {
         lock (_gate)
         {
-            using var db = Open();using var tx = db.BeginTransaction();using var command = db.CreateCommand();command.Transaction = tx;
+            using var db = Open();using var command = db.CreateCommand();
             command.Parameters.AddWithValue("$now", now.ToUnixTimeSeconds());command.Parameters.AddWithValue("$prune", now.AddDays(-30).ToUnixTimeSeconds());
+            command.CommandText = """
+                SELECT 1 FROM events WHERE (terminal>0 AND terminal<$prune)
+                    OR (status IN ('pending','delivering') AND expires<=$now)
+                    OR (next_attempt<=$now AND (status='pending' OR (status='delivering' AND lease<=$now)))
+                LIMIT 1
+                """;
+            if (command.ExecuteScalar() is null) return [];
+            using var tx = db.BeginTransaction();command.Transaction = tx;
             command.CommandText = "DELETE FROM events WHERE terminal>0 AND terminal<$prune; UPDATE events SET status=CASE kind WHEN 'notification' THEN 'local_fallback' ELSE 'dead_letter' END,terminal=$now WHERE status IN ('pending','delivering') AND expires<=$now";
             command.ExecuteNonQuery();
             command.CommandText = "SELECT id,kind,payload,attempts,created FROM events WHERE next_attempt<=$now AND (status='pending' OR (status='delivering' AND lease<=$now)) ORDER BY created,id LIMIT 8";

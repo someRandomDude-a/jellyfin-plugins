@@ -504,7 +504,11 @@ public sealed class InviteOnboardingService(HubStore store, CommandGate commands
             await Task.Delay(TimeSpan.FromMilliseconds(remaining), ct);
     }
 
-    public async Task<bool> DeliverPendingAsync(Func<string, string, CancellationToken, Task<bool>> send, CancellationToken ct = default)
+    public Task<bool> DeliverPendingAsync(Func<string, string, CancellationToken, Task<bool>> send, CancellationToken ct = default) =>
+        DeliverWithOutcomeAsync(async (destination, raw, token) => await send(destination, raw, token) ? true : null, ct);
+
+    // True is acknowledged delivery, false is a proven rejection, null is a lost acknowledgment.
+    public async Task<bool> DeliverWithOutcomeAsync(Func<string, string, CancellationToken, Task<bool?>> send, CancellationToken ct = default)
     {
         // Expiry also erases capsules left in sending after a process crash. Never retry uncertain sends.
         var delivery = await store.WriteAsync(async (db, token) =>
@@ -519,12 +523,14 @@ public sealed class InviteOnboardingService(HubStore store, CommandGate commands
             return next;
         }, ct);
         if (delivery is null) return false;
-        var success = false;
+        bool? success = false;
         try
         {
             if (delivery.Ciphertext is not null && await ActiveAsync(delivery.InviteId, ct))
             {
                 var raw = store.Protection.CreateProtector("AccountHub.InviteDelivery.v1").Unprotect(delivery.Ciphertext);
+                ct.ThrowIfCancellationRequested();
+                success = null;
                 success = await send(delivery.Destination, raw, ct);
             }
         }
@@ -533,8 +539,8 @@ public sealed class InviteOnboardingService(HubStore store, CommandGate commands
             await store.WriteAsync(async (db, token) =>
             {
                 var row = await db.InviteSecretDeliveries.SingleAsync(x => x.Id == delivery.Id, token);
-                row.Ciphertext = null; row.State = success ? "delivered" : "uncertain";
-                await AuditLedger.AppendAsync(db, new AuditEvent { EventId = Guid.NewGuid(), Source = "account-hub", EventType = "invite.delivery." + row.State, Outcome = success ? "success" : "failure", SubjectType = "invite", SubjectId = delivery.InviteId.ToString("D"), OccurredAt = clock.GetUtcNow() }, clock, token);
+                row.Ciphertext = null; row.State = success switch { true => "delivered", false => "failed", null => "uncertain" };
+                await AuditLedger.AppendAsync(db, new AuditEvent { EventId = Guid.NewGuid(), Source = "account-hub", EventType = "invite.delivery." + row.State, Outcome = success == true ? "success" : "failure", SubjectType = "invite", SubjectId = delivery.InviteId.ToString("D"), OccurredAt = clock.GetUtcNow() }, clock, token);
                 return true;
             }, CancellationToken.None);
         }

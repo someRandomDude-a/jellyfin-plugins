@@ -3,6 +3,36 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const source = fs.readFileSync('src/Jellyfin.Plugin.UserManager/Web/common.js', 'utf8');
+test('menu retries are bounded across DOM changes and restart on a different session', async () => {
+    const nodes = new Map(), events = {}, timers = new Map(), requests = [];
+    let session = 'first', next = 0, mutation;
+    const node = () => ({
+        appendChild(child) { if (child.id) nodes.set(child.id, child); child.isConnected = true; },
+        remove() { nodes.delete(this.id); this.isConnected = false; },
+        setAttribute() {}, addEventListener() {}
+    });
+    const document = { body: node(), head: node(), createElement: node,
+        getElementById: id => nodes.get(id), addEventListener: (key, fn) => { events[key] = fn; } };
+    vm.runInNewContext(fs.readFileSync('src/Jellyfin.Plugin.UserManager/Web/client.js', 'utf8'), {
+        document, window: { ApiClient: { accessToken: () => session, serverAddress: () => 'https://media.test' }, addEventListener() {} },
+        location: { hash: '', pathname: '/web/' },
+        MutationObserver: class { constructor(fn) { mutation = fn; } observe() {} },
+        setTimeout(fn) { timers.set(++next, fn); return next; }, clearTimeout(id) { timers.delete(id); },
+        fetch: async (url, opts) => { requests.push([url, opts.headers['X-Emby-Token']]); return { ok: false }; }
+    });
+    events.DOMContentLoaded();
+    async function churn() {
+        await new Promise(resolve => setImmediate(resolve));
+        mutation();
+        for (const [id, callback] of [...timers]) if (timers.delete(id)) callback();
+    }
+    for (let i = 0; i < 12; i++) await churn();
+    assert.equal(requests.filter(([, token]) => token === 'first').length, 3);
+    assert.equal(requests.find(([url]) => url.endsWith('/public/config'))[1], undefined);
+    session = 'second';
+    await churn();
+    assert.equal(requests.at(-1)[1], 'second');
+});
 function harness(servers, response) {
     const calls = [];
     const context = { window: {}, location: { origin: 'https://media.test', pathname: '/jellyfin/UserManager/account', href: 'https://media.test/jellyfin/UserManager/account' },

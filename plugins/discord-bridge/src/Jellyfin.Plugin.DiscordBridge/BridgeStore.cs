@@ -117,7 +117,7 @@ public sealed class BridgeStore
         if (!Snowflake(id)) throw new ArgumentException("Invalid interaction ID.");
         lock (gate)
         {
-            using var db = Open(); using var tx = db.BeginTransaction(deferred: false); using var cmd = db.CreateCommand(); cmd.Transaction = tx;
+            using var db = Open(); using var tx = db.BeginTransaction(deferred: true); using var cmd = db.CreateCommand(); cmd.Transaction = tx;
             cmd.CommandText = "SELECT COUNT(*) FROM interactions WHERE id=$id";cmd.Parameters.AddWithValue("$id",id);
             if(Convert.ToInt64(cmd.ExecuteScalar())!=0)return InteractionClaim.Duplicate;
             cmd.CommandText = "DELETE FROM interactions WHERE created<$cutoff; SELECT COUNT(*) FROM interactions";
@@ -136,7 +136,7 @@ public sealed class BridgeStore
     public static bool Snowflake(string? value) => value is { Length: > 0 and <= 20 } && ulong.TryParse(value, out var id) && id != 0;
     // Fingerprints only: never store message text, recovery links or invitation tokens.
     public string BeginDelivery(Guid id,string fingerprint,bool claimAllowed=true){
-        lock(gate){using var db=Open();using var tx=db.BeginTransaction(deferred:!claimAllowed);using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        lock(gate){using var db=Open();using var tx=db.BeginTransaction(deferred:true);using var cmd=db.CreateCommand();cmd.Transaction=tx;
             cmd.CommandText="SELECT fingerprint,status FROM delivery_receipts WHERE id=$id";cmd.Parameters.AddWithValue("$id",id.ToString("D"));
             using(var reader=cmd.ExecuteReader()){if(reader.Read()){if(reader.GetString(0)!=fingerprint)throw new ArgumentException("Delivery ID already belongs to another message");return reader.GetString(1);}}
             if(!claimAllowed)return "unavailable";

@@ -849,7 +849,7 @@ public sealed class ProductionGatewayTests : IDisposable
     {
         var id=await Seed();Due();mediaReadAction=()=>deleted=true;
         var coordinator=new ExecutionCoordinator(runtime,gateway,clock);await coordinator.ExecuteAsync(id,default);
-        Assert.Equal(0,deletes);Assert.Equal(ProposalStatus.Uncertain,QueueRules.Find(runtime.Read(),id).Status);
+        Assert.Equal(0,deletes);Assert.Equal(ProposalStatus.Cancelled,QueueRules.Find(runtime.Read(),id).Status);
         await Assert.ThrowsAsync<QueueException>(()=>coordinator.ExecuteAsync(id,default));Assert.Equal(0,deletes);
     }
     [Theory]
@@ -866,7 +866,7 @@ public sealed class ProductionGatewayTests : IDisposable
         };
         var coordinator=new ExecutionCoordinator(runtime,gateway,clock);
         await coordinator.ExecuteAsync(id,default);
-        Assert.Equal(0,deletes);var p=QueueRules.Find(runtime.Read(),id);Assert.Equal(ProposalStatus.Uncertain,p.Status);Assert.NotNull(p.Claim);Assert.Null(p.FilesDeletedAt);
+        Assert.Equal(0,deletes);var p=QueueRules.Find(runtime.Read(),id);Assert.Equal(ProposalStatus.Cancelled,p.Status);Assert.NotNull(p.Claim);Assert.Null(p.FilesDeletedAt);
         await Assert.ThrowsAsync<QueueException>(()=>coordinator.ExecuteAsync(id,default));Assert.Equal(0,deletes);
     }
 
@@ -874,7 +874,7 @@ public sealed class ProductionGatewayTests : IDisposable
     {
         var id=await Seed();Due();mediaReadAction=()=>owner.SetPermission(Jellyfin.Database.Implementations.Enums.PermissionKind.IsDisabled,true);
         await new ExecutionCoordinator(runtime,gateway,clock).ExecuteAsync(id,default);
-        Assert.Equal(0,deletes);Assert.Equal(ProposalStatus.Uncertain,QueueRules.Find(runtime.Read(),id).Status);
+        Assert.Equal(0,deletes);Assert.Equal(ProposalStatus.Cancelled,QueueRules.Find(runtime.Read(),id).Status);
     }
     [Fact] public async Task RequestDeclinedDirectlyInSeerrClosesItsPendingQueueEntryWithoutASecondDecline()
     {
@@ -931,7 +931,7 @@ public sealed class ProductionGatewayTests : IDisposable
             QueueRules.UpdatePreferences(state,owner.Id,state.Preferences.GetValueOrDefault(owner.Id)?.Revision??0,96,true);return true;
         });
         var coordinator=new ExecutionCoordinator(runtime,gateway,clock);await coordinator.ExecuteAsync(id,default);
-        Assert.Equal(0,deletes);Assert.Equal(ProposalStatus.Uncertain,QueueRules.Find(runtime.Read(),id).Status);
+        Assert.Equal(0,deletes);Assert.Equal(ProposalStatus.Cancelled,QueueRules.Find(runtime.Read(),id).Status);
         await Assert.ThrowsAsync<QueueException>(()=>coordinator.ExecuteAsync(id,default));Assert.Equal(0,deletes);
     }
     [Theory][InlineData("allow")][InlineData("keep")][InlineData("undo")]
@@ -1036,7 +1036,7 @@ public sealed class ProductionGatewayTests : IDisposable
         Due(); await new ExecutionCoordinator(runtime, gateway, clock).ExecuteAsync(id, default);
         Assert.Equal(pending ? 1 : 0, declines); Assert.Equal(0, deletes);
         // Processing-only media has no available files to authorize removing.
-        Assert.Equal(pending ? ProposalStatus.Completed : ProposalStatus.Uncertain, QueueRules.Find(runtime.Read(), id).Status);
+        Assert.Equal(pending ? ProposalStatus.Completed : ProposalStatus.Cancelled, QueueRules.Find(runtime.Read(), id).Status);
     }
     [Fact] public async Task AnotherUsersUnfulfilledRequestIsNeverAuthorizedByTheApiKey()
     {
@@ -1115,7 +1115,7 @@ public sealed class ProductionGatewayTests : IDisposable
         if (denyAt == 1) await Assert.ThrowsAsync<QueueException>(() => coordinator.ExecuteAsync(id, default));
         else await coordinator.ExecuteAsync(id, default);
         Assert.Equal(0, deletes); Assert.Equal(denyAt, ruleChecks);
-        if (denyAt > 1) { Assert.Equal(ProposalStatus.Uncertain, QueueRules.Find(runtime.Read(), id).Status); await Assert.ThrowsAsync<QueueException>(() => coordinator.ExecuteAsync(id, default)); }
+        if (denyAt > 1) { Assert.Equal(ProposalStatus.Cancelled, QueueRules.Find(runtime.Read(), id).Status); await Assert.ThrowsAsync<QueueException>(() => coordinator.ExecuteAsync(id, default)); }
     }
     [Fact] public async Task SavedSeerrConnectionTestVerifiesAuthenticationIdentityAndVersionWithoutWrites() {
         administrator = true;

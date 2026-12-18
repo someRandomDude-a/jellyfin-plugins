@@ -678,7 +678,7 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
             exports.push(item); content.append(item.save, item.reset, note);
         }
         const history = make('details');
-        const auditDays = field('Keep audit history (days)', state.auditRetentionDays, { min: 15, max: 365, help: 'Choose between 15 and 365 days.' });
+        const auditDays = field('Keep audit history (days)', state.auditRetentionDays, { min: 15, max: 90, help: 'Choose 15–90 days. The oldest entries expire sooner if the audit trail reaches its 16 MiB budget.' });
         history.append(make('summary', 'Retention settings'), auditDays.root, button('Save audit retention', async () => { await request('settings/retention', 'POST', { commandId: uuid(), revision: state.revision, auditRetentionDays: auditDays.value(), notificationRetentionDays: state.notificationRetentionDays }, true); await show(); status.textContent = 'Saved.'; }));
         content.append(history);
         load().catch(error => { if (exportCurrent() && error.name !== 'AbortError') status.textContent = error.message; });

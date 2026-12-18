@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -22,10 +23,10 @@ public sealed class IntegrityException(string message) : Exception(message)
 }
 
 /// <summary>
-/// Encrypted journal and authenticated checkpoints are the state, with no mutable SQL projection.
+/// Published journals migrate to authenticated, independently encrypted SQLite records.
 /// The local head seal detects suffix omission, but is deliberately not advertised as independent rollback protection.
 /// </summary>
-public sealed class AuthenticatedStore : IStateStore, IDisposable
+public sealed partial class AuthenticatedStore : IStateStore, IDisposable
 {
     private readonly object sync = new();
     private readonly string directory;
@@ -50,7 +51,7 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
         bool HeartbeatOnly = false, DateTimeOffset? Heartbeat = null);
     private sealed record Checkpoint(QueueState State, JournalEntry[] History, Guid[] Commands);
     private sealed record Loaded(QueueState State, long Sequence, string Digest, IReadOnlyList<JournalEntry> History,
-        HashSet<Guid> Commands, long Bytes, int Records);
+        HashSet<Guid> Commands, long Bytes, int Records, IndexedSnapshot? Snapshot = null);
     private sealed record Head(long Sequence, string Digest, string Mac);
 
     public AuthenticatedStore(string directory) : this(directory, null) { }
@@ -105,6 +106,12 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
                 WriteInitialHead();
                 Write(Guid.NewGuid(), "installation", "Initialized", _ => true);
             }
+            using (var probe = Open(readOnly: true, allowBusy: true))
+            using (var version = probe.CreateCommand())
+            {
+                version.CommandText = "PRAGMA user_version";
+                indexed = (long)version.ExecuteScalar()! == 2;
+            }
             try { _ = ReadAuthenticated(); }
             catch (QueueException error) when (error.Code == "QueueBusy")
             {
@@ -121,45 +128,105 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
     }
 
     private string SealPath => Path.Combine(directory, "head.seal");
+    // Liveness belongs to this collector instance and this authenticated head.
+    // A restart must establish fresh coverage before evaluating removals.
+    private (string Digest, DateTimeOffset At)? liveHeartbeat;
+
+    private QueueState Current(Loaded loaded)
+    {
+        if (liveHeartbeat is { } heartbeat && heartbeat.Digest == loaded.Digest)
+            loaded.State.LastHeartbeat = heartbeat.At;
+        return loaded.State;
+    }
 
     public QueueState Read()
     {
-        lock (sync) { return ReadAuthenticated().State; }
+        lock (sync) { return Current(ReadAuthenticated()); }
     }
 
     public IReadOnlyList<JournalEntry> History()
     {
-        lock (sync) { return ReadAuthenticated().History; }
+        lock (sync) { return indexed ? ReadIndex().History.ToArray() : ReadAuthenticated().History; }
     }
 
-    private Loaded ReadAuthenticated()
+    private Loaded ReadAuthenticated(bool forUpdate = false)
     {
         using var connection = Open(readOnly: true, allowBusy: true);
+        if (indexed) return ReadIndexed(connection, forUpdate: forUpdate);
         return Load(connection, allowBusy: true);
     }
 
     public T Write<T>(Guid commandId, string actor, string kind, Func<QueueState, T> command)
+        => Commit(commandId, actor, kind, command, false);
+
+    // Only internal observations with no caller-supplied command or external
+    // effect may skip a commit. Never discard a user command's replay receipt.
+    public T Observe<T>(string actor, string kind, Func<QueueState, T> command)
+        => Commit(Guid.NewGuid(), actor, kind, command, true);
+
+    private T Commit<T>(Guid commandId, string actor, string kind, Func<QueueState, T> command, bool observation)
     {
         if (commandId == Guid.Empty) throw new QueueException("CommandIdRequired");
         lock (sync)
         {
             // Authenticate with a read-only connection before opening any existing database for writes.
-            _ = ReadAuthenticated();
+            var verified = ReadAuthenticated(forUpdate: true);
+            if (indexed)
+                return CommitIndexed(verified, commandId, actor, kind, command, observation);
+            if (observation)
+            {
+                var state = Current(verified);
+                using var prior = Snapshot(state);
+                var heartbeat = state.LastHeartbeat;
+                var observed = command(state);
+                using var after = Snapshot(state);
+                var changes = Difference(prior, after);
+                if (changes.Count == 0)
+                {
+                    if (heartbeat != state.LastHeartbeat && state.LastHeartbeat is { } at)
+                    {
+                        // Retain the coverage writer-availability check. A blocked
+                        // writer is a collection gap even when no row is appended.
+                        using var probe = Open(allowBusy: true);
+                        using var reservation = BeginWrite(probe, allowBusy: true);
+                        liveHeartbeat = (verified.Digest, at);
+                    }
+                    return observed;
+                }
+                using var writer = Open(allowBusy: true);
+                using var tx = BeginWrite(writer, allowBusy: true);
+                var current = Load(writer, tx, allowBusy: true);
+                if (current.Digest != verified.Digest || current.Commands.Contains(commandId))
+                    throw new QueueException("RevisionChanged");
+                Append(writer, tx, verified, commandId, actor, kind, current.State.Schema, changes);
+                return observed;
+            }
             using var connection = Open(allowBusy: true);
             using var transaction = BeginWrite(connection, allowBusy: true);
             var loaded = Load(connection, transaction, allowBusy: true);
+            Current(loaded);
             if (loaded.Commands.Contains(commandId)) throw new QueueException("CommandReplay");
-            var before = FingerprintWithoutHeartbeat(loaded.State);
+            using var before = Snapshot(loaded.State);
             var previousSchema = loaded.State.Schema;
             var result = command(loaded.State);
+            using var updated = Snapshot(loaded.State);
+            Append(connection, transaction, loaded, commandId, actor, kind, previousSchema, Difference(before, updated));
+            return result;
+        }
+    }
+
+    private void Append(SqliteConnection connection, SqliteTransaction transaction, Loaded loaded,
+        Guid commandId, string actor, string kind, int previousSchema, Dictionary<string, JsonElement> changes)
+    {
             ValidateArrSettings(loaded.State);
             if (loaded.State.Schema is not (1 or 2 or 3 or 4) || loaded.State.Schema < previousSchema || loaded.State.Schema > previousSchema + 1)
                 throw new QueueException("InvalidSchemaTransition");
             var next = loaded.Sequence + 1;
             var nonce = RandomNumberGenerator.GetBytes(12);
-            var heartbeatOnly = before.AsSpan().SequenceEqual(FingerprintWithoutHeartbeat(loaded.State));
-            var plaintext = JsonSerializer.SerializeToUtf8Bytes(new Event(commandId, actor, kind, DateTimeOffset.UtcNow,
-                heartbeatOnly ? null : loaded.State, heartbeatOnly, loaded.State.LastHeartbeat), Json);
+            var heartbeatOnly = changes.Count == 0;
+            var record = new Event(commandId, actor, kind, DateTimeOffset.UtcNow,
+                heartbeatOnly ? null : loaded.State, heartbeatOnly, loaded.State.LastHeartbeat);
+            var plaintext = JsonSerializer.SerializeToUtf8Bytes(record, Json);
             if (plaintext.Length > MaximumPayloadBytes)
             {
                 CryptographicOperations.ZeroMemory(plaintext);
@@ -196,8 +263,7 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
             // the head: both the old journal and the replacement checkpoint authenticate to the SAME head.
             if (loaded.Bytes + ciphertext.Length >= RotationBytes || loaded.Records + 1 >= RotationRecords)
                 Rotate();
-            return result;
-        }
+            liveHeartbeat = null;
     }
 
     private static bool IsBusy(SqliteException error) => error.SqliteErrorCode is 5 or 6; // SQLITE_BUSY or SQLITE_LOCKED
@@ -209,21 +275,22 @@ public sealed class AuthenticatedStore : IStateStore, IDisposable
         catch (SqliteException error) { throw IntegrityException.At(allowBusy ? "BeginAppend" : "BeginCheckpoint", error); }
     }
 
-    private static byte[] FingerprintWithoutHeartbeat(QueueState state)
+    private static JsonDocument Snapshot(QueueState state) => JsonSerializer.SerializeToDocument(state, Json);
+
+    private static Dictionary<string, JsonElement> Difference(JsonDocument before, JsonDocument after)
     {
-        var heartbeat = state.LastHeartbeat;
-        byte[]? clear = null;
-        try
+        var result = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var field in after.RootElement.EnumerateObject())
         {
-            state.LastHeartbeat = null;
-            clear = JsonSerializer.SerializeToUtf8Bytes(state, Json);
-            return SHA256.HashData(clear);
+            if (field.NameEquals(nameof(QueueState.LastHeartbeat))) continue;
+            if (!before.RootElement.TryGetProperty(field.Name, out var prior) ||
+                !JsonMarshal.GetRawUtf8Value(prior).SequenceEqual(JsonMarshal.GetRawUtf8Value(field.Value)))
+                result.Add(field.Name, field.Value);
         }
-        finally
-        {
-            state.LastHeartbeat = heartbeat;
-            if (clear is not null) CryptographicOperations.ZeroMemory(clear);
-        }
+        foreach (var field in before.RootElement.EnumerateObject())
+            if (!after.RootElement.TryGetProperty(field.Name, out _))
+                result.Add(field.Name, JsonSerializer.SerializeToElement<object?>(null));
+        return result;
     }
 
     private Loaded Load(SqliteConnection connection, SqliteTransaction? transaction = null, bool allowBusy = false)

@@ -72,7 +72,7 @@ public sealed class ActivityInventory(ILibraryManager library, IUserManager user
         // The event collector protects active playback; a second independent live-session read blocks missed attribution.
         var live = sessions.Sessions.Take(1025).ToArray(); if (live.Length > 1024) return false;
         if (live.Any(s => s.NowPlayingItem is { } playing && items.ContainsKey(playing.Id))) return false;
-        var before = runtime.Read();
+        var before = runtime.ReadForEvaluation();
         var recorded = observed.Activity.Where(a => a.Key == target.ActivityKey).ToDictionary(a => a.UserId);
         bool IsCurrent(QueueState state)
         {
@@ -99,7 +99,7 @@ public sealed class ActivityInventory(ILibraryManager library, IUserManager user
         if (changes.Length == 0) return true;
         try
         {
-            return runtime.Write(Guid.NewGuid(), "inventory", "HistoricalActivityVerified", state =>
+            return runtime.Observe("inventory", "HistoricalActivityVerified", state =>
             {
                 // The native read ran outside the store lock. Never overwrite an
                 // event or another reconciliation that committed in the meantime.

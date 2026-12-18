@@ -130,7 +130,8 @@ public sealed class PluginServiceRegistrator
         services.AddHttpClient("AccountHub.Local", client => client.Timeout = TimeSpan.FromSeconds(25)).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = false }).RemoveAllLoggers();
         services.AddKeyedSingleton<Func<string, CancellationToken, Task<string>>>(Wire.ServiceKey,
             (sp, _) => (json, ct) => sp.GetRequiredService<HubStore>().Ready
-                ? sp.GetRequiredService<AccountHub.Notifications.NotificationService>().DispatchAsync(json, ct)
+                ? AccountHub.Notifications.NotificationService.DispatchHubAsync(json, ct, sp.GetRequiredService<HubHost>(),
+                    sp.GetRequiredService<AccountHub.Notifications.NotificationService>)
                 : sp.GetRequiredService<ProducerDispatcher>().DispatchAsync(json, ct));
         services.AddKeyedSingleton<Func<Microsoft.AspNetCore.Http.HttpContext, string, CancellationToken, Task<string>>>("AccountHub.ManagementAuthorization.1",
             (sp, _) => async (context, operation, ct) =>

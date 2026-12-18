@@ -374,10 +374,30 @@ public static class QueueRules
             (p.Target.Key != target.Key || p.Target.DestructiveScopeKey != target.DestructiveScopeKey))) throw new QueueException("ArrScopeConflict");
     }
 
+    public static void StopBeforeDispatch(Proposal p, DateTimeOffset now)
+    {
+        if (p.Status != ProposalStatus.Claimed || p.Claim is null || p.ArrExecution is not null || p.FilesDeletedAt is not null)
+            throw new QueueException("InvalidCheckpoint");
+        p.Status = ProposalStatus.Cancelled;
+        p.Reason = "DispatchStopped";
+        p.ClosedAt = now;
+        p.Revision++;
+    }
+
     public static void Uncertain(QueueState state, Guid id)
     {
         var p = Find(state, id);
         if (p.Claim is null || p.Terminal || p.FilesDeletedAt is not null) throw new QueueException("InvalidCheckpoint");
+        if (p.ArrExecution?.Effects.LastOrDefault()?.Status == ArrEffectStatus.Confirmed && !ArrExecutionRules.Complete(p))
+        {
+            // The entire dispatched prefix is proven. Preserve the overlap
+            // block and the consumed claim, but don't report a missing reply.
+            p.Status = ProposalStatus.Blocked;
+            p.Reason = "RemovalIncomplete";
+            p.NotBefore = null;
+            p.Revision++;
+            return;
+        }
         p.Status = ProposalStatus.Uncertain;
         p.Reason = "OutcomeUncertain";
         p.Revision++;

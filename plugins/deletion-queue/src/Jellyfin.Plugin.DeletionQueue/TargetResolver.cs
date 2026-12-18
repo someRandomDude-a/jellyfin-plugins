@@ -107,7 +107,7 @@ public sealed class TargetResolver(ILibraryManager library, IUserManager users, 
         {
             metadata ??= new Dictionary<string, object?>();
             metadata["seerr.requestOnly"] = false;
-            var config = runtime.Read().Seerr;
+            var config = runtime.Requester();
             metadataAttempted = SeerrRequesterConnections.HasLocal(config);
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             budget.CancelAfter(TimeSpan.FromSeconds(15));
@@ -143,7 +143,7 @@ public sealed class TargetResolver(ILibraryManager library, IUserManager users, 
         var metadata = new Dictionary<string, object?>();
         // Read-only optional Seerr proof; no Arr re-resolution after our own file
         // effects, no adoption of new files, and never a fallback removal path.
-        using var seerr = await SeerrRequesterConnections.OpenVerifiedAsync(requesterConnections, seerrClients, runtime.Read().Seerr, host.SystemId, ct);
+        using var seerr = await SeerrRequesterConnections.OpenVerifiedAsync(requesterConnections, seerrClients, runtime.Requester(), host.SystemId, ct);
         if (seerr is null) return false;
         var own = await ReadRequesterMetadataAsync(user, proposal.Target, seerr, metadata, ct);
         return (!requiresOwn || own) && (requester is not { } expected ||

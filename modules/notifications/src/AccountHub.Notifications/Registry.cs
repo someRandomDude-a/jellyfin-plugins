@@ -21,21 +21,41 @@ public sealed partial class NotificationStore
         SignalInboxSettings();
         return 0;
     });
+    private static NotificationTypeDefinition[] ApplyOverrides(SqliteConnection db, NotificationRegistration registration,
+        bool layouts, bool defaults)
+    {
+        if (!layouts && !defaults) return registration.Types;
+        var overrides = new Dictionary<string, (string? Layout, string? Defaults)>(StringComparer.Ordinal);
+        // Join only currently declared types. Retired overrides stay dormant.
+        var sql = "SELECT t.value," + (layouts ? "l.json" : "NULL") + "," + (defaults ? "d.json" : "NULL")
+            + " FROM json_each($0) t"
+            + (layouts ? " LEFT JOIN notification_layouts l ON l.source=$1 AND l.type=t.value" : "")
+            + (defaults ? " LEFT JOIN notification_defaults d ON d.source=$1 AND d.type=t.value" : "");
+        using var command = Command(db, sql, Contract.Serialize(registration.Types.Select(t => t.Type).ToArray()), registration.Source);
+        using var rows = command.ExecuteReader();
+        while (rows.Read())
+            overrides[rows.GetString(0)] = (rows.IsDBNull(1) ? null : rows.GetString(1), rows.IsDBNull(2) ? null : rows.GetString(2));
+        return registration.Types.Select(type => {
+            var saved = overrides[type.Type];
+            return type with {
+                Layout = saved.Layout is null ? type.Layout : JsonSerializer.Deserialize<NotificationLayout>(saved.Layout, Contract.Json)!,
+                Defaults = saved.Defaults is null ? type.Defaults : JsonSerializer.Deserialize<NotificationDefaults>(saved.Defaults, Contract.Json)!
+            };
+        }).ToArray();
+    }
     public NotificationCatalogEntry[] NotificationTypes() => Run(db =>
     {
         if (!RegistryExists(db)) return [];
         var catalogs = new List<NotificationCatalogEntry>();
+        var defaults = Scalar(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='notification_defaults'") == "1";
+        var groups = Scalar(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='notification_grouping'") == "1";
         using var command = Command(db, "SELECT source,revision,json FROM notification_registrations ORDER BY source");
         using var rows = command.ExecuteReader();
         while (rows.Read()) {
             var registration = JsonSerializer.Deserialize<NotificationRegistration>(rows.GetString(2), Contract.Json)!;
-            var types = registration.Types.Select(type => {
-                var layout = Scalar(db, "SELECT json FROM notification_layouts WHERE source=$0 AND type=$1", registration.Source, type.Type);
-                var defaults = Convert.ToInt32(Scalar(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='notification_defaults'")) == 0 ? null : Scalar(db,"SELECT json FROM notification_defaults WHERE source=$0 AND type=$1",registration.Source,type.Type);
-                return type with { Layout = layout is null ? type.Layout : JsonSerializer.Deserialize<NotificationLayout>(layout, Contract.Json)!, Defaults = defaults is null ? type.Defaults : JsonSerializer.Deserialize<NotificationDefaults>(defaults, Contract.Json)! };
-            }).ToArray();
+            var types = ApplyOverrides(db, registration, true, defaults);
             var grouping = registration.Grouping;
-            if (grouping is not null && Convert.ToInt32(Scalar(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='notification_grouping'")) != 0 && Scalar(db,"SELECT enabled FROM notification_grouping WHERE source=$0",registration.Source) is { } enabled)
+            if (grouping is not null && groups && Scalar(db,"SELECT enabled FROM notification_grouping WHERE source=$0",registration.Source) is { } enabled)
                 grouping = grouping with { DefaultEnabled = enabled == "1" };
             catalogs.Add(new(registration.Source, rows.GetInt64(1), registration.Version, types) { RequireAccess = registration.RequireAccess, Grouping = grouping, PreferenceCategories = registration.PreferenceCategories });
         }
@@ -46,11 +66,7 @@ public sealed partial class NotificationStore
     public NotificationCatalogEntry ProjectRegistration(NotificationRegistration registration,NotificationCatalogEntry? previous) => Run(db => {
         bool Has(string table)=>Scalar(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name=$0",table)=="1";
         var layouts=Has("notification_layouts");var defaults=Has("notification_defaults");var groups=Has("notification_grouping");
-        var types=registration.Types.Select(type=>{
-            var layout=layouts?Scalar(db,"SELECT json FROM notification_layouts WHERE source=$0 AND type=$1",registration.Source,type.Type):null;
-            var saved=defaults?Scalar(db,"SELECT json FROM notification_defaults WHERE source=$0 AND type=$1",registration.Source,type.Type):null;
-            return type with{Layout=layout is null?type.Layout:JsonSerializer.Deserialize<NotificationLayout>(layout,Contract.Json)!,Defaults=saved is null?type.Defaults:JsonSerializer.Deserialize<NotificationDefaults>(saved,Contract.Json)!};
-        }).ToArray();
+        var types=ApplyOverrides(db,registration,layouts,defaults);
         var grouping=registration.Grouping;
         if(grouping is not null&&groups&&Scalar(db,"SELECT enabled FROM notification_grouping WHERE source=$0",registration.Source) is {} enabled)grouping=grouping with{DefaultEnabled=enabled=="1"};
         return new NotificationCatalogEntry(registration.Source,previous?.Revision??1,registration.Version,types){Grouping=grouping,RequireAccess=registration.RequireAccess||previous?.RequireAccess==true,PreferenceCategories=registration.PreferenceCategories};

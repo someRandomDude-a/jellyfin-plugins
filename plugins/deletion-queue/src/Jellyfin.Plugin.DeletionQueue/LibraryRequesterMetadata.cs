@@ -19,7 +19,7 @@ public sealed class LibraryRequesterMetadata(QueueRuntime runtime,ILibraryManage
         try{
             var item=library.GetItemById(itemId);if(item is not (Movie or Series))return null;
             if(!item.ProviderIds.TryGetValue("Tmdb",out var raw)||!int.TryParse(raw,out var tmdb)||tmdb<=0)return null;
-            using var seerr=await SeerrRequesterConnections.OpenVerifiedAsync(requesterConnections,clients,runtime.Read().Seerr,host.SystemId,budget.Token);
+            using var seerr=await SeerrRequesterConnections.OpenVerifiedAsync(requesterConnections,clients,runtime.Requester(),host.SystemId,budget.Token);
             if(seerr is null)return null;
             var media=await seerr.MediaAsync(item is Series,tmdb,budget.Token);
             if(!media.TryGetProperty("id",out var id)||id.GetInt32()!=tmdb||!media.TryGetProperty("mediaInfo",out var info)||!info.TryGetProperty("tmdbId",out var mapped)||mapped.GetInt32()!=tmdb||!info.TryGetProperty("mediaType",out var kind)||kind.GetString()!=(item is Series?"tv":"movie"))return null;

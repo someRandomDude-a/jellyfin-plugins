@@ -6,6 +6,7 @@ internal sealed record UserProgress(string Label, string Help, DateTimeOffset? S
 {
     public static string Checkpoint(Proposal p) => p.Status is ProposalStatus.Waiting or ProposalStatus.Ready ? "delay" : p.Reason == "AdministratorApprovalRequired" ? "approval" : "checks";
     public static string PublicReason(string reason) => reason switch {
+        "DispatchStopped" or "RemovalIncomplete" => reason,
         "ActivityCoverageIncomplete" or "ConsentRequired" or "AdministratorApprovalRequired" or "PlaybackActive" or "Suspended" or "PolicyChanged" or
         "ClockUnverified" or "OwnerNotAuthorized" or "TargetVerificationRequired" or "AutomaticRuleVerificationRequired" or "VerificationRequired" or "LocalCheckpointRequired" or "SeerrDelegationRequired" or
           "AdministratorApprovalExpired" or "ActivityWaitExpired" or "AutomaticRuleNoMatchExpired" or "VerificationUnavailable" or "DelayRequired" or "Ready" or "Claimed" or "OutcomeUncertain" or "FilesDeleted" or "Completed" or "Cancelled" or "HandlerCancelled" or "AdministratorDenied" or "RequestExpired" or "RemovedOutsideQueue" or "RequestClosedOutsideQueue" or "UpstreamTargetMissing" => reason,
@@ -13,6 +14,12 @@ internal sealed record UserProgress(string Label, string Help, DateTimeOffset? S
     };
     public static UserProgress For(QueueState state, Proposal p, bool handlerAuthorityIntegrated = false)
     {
+        if (p.Status == ProposalStatus.Blocked && p.Reason == "RemovalIncomplete")
+            return new("Removal incomplete", "The provider confirmed earlier changes. Remaining steps were stopped. Ask an administrator to review monitoring and files in the provider.", null,
+                [new("requested", "Requested", "complete", p.CreatedAt), new("removing", "Removal incomplete", "stopped")]);
+        if (p.Status == ProposalStatus.Cancelled && p.Reason == "DispatchStopped")
+            return new("Removal stopped", "Final checks did not complete. No removal command was sent. Review the request before submitting a new one.", null,
+                [new("requested", "Requested", "complete", p.CreatedAt), new("closed", "Stopped before removal", "complete", p.ClosedAt)]);
         if (QueueRules.HistoricalMediaNeedsReview(p))
             return new("New request needed",
                 "The old request did not verify the exact files. The owner can use Undo, then request removal again from the media page. Earlier approvals won’t carry over.",

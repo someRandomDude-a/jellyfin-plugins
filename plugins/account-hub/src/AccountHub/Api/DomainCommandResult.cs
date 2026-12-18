@@ -15,6 +15,10 @@ public static class DomainCommandResult
             !body.TryGetProperty("ok", out var ok) || ok.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
             return ExternalCommandOutcome.Uncertain;
         if (http is 401 or 403 && ok.ValueKind == JsonValueKind.False) return ExternalCommandOutcome.Denied;
+        if (http == 429 && ok.ValueKind == JsonValueKind.False &&
+            body.TryGetProperty("error", out var rejection) && rejection.ValueKind == JsonValueKind.Object &&
+            rejection.TryGetProperty("code", out var reason) && reason.ValueKind == JsonValueKind.String &&
+            reason.GetString() == "rate_limited") return ExternalCommandOutcome.Failed;
         if (http >= 500 || http is 408 or 429) return ExternalCommandOutcome.Uncertain;
         if (body.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object &&
             error.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String &&

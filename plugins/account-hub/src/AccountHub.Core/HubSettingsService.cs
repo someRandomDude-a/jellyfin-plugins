@@ -12,7 +12,7 @@ public sealed class HubSettingsService(CommandGate commands)
     public Task<JsonElement> UpdateRetentionAsync(Guid actor, Guid commandId, long revision, RetentionIntent intent,
         Func<CancellationToken, Task> authorize, CancellationToken ct = default)
     {
-        if (intent.AuditRetentionDays is < 15 or > 365 || intent.NotificationRetentionDays is < 7 or > 365)
+        if (intent.AuditRetentionDays is < 15 or > AuditLedger.MaximumDays || intent.NotificationRetentionDays is < 7 or > 365)
             throw new HubException("invalid_request", "Retention is outside the supported range");
         return commands.ExecuteAsync(actor, "settings.retention.changed", commandId, revision, intent, authorize,
             async (db, token) =>

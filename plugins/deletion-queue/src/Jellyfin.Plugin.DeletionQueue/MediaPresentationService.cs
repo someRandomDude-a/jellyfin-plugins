@@ -215,7 +215,7 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
     public bool QueueRulePresentation(string ruleId, Guid item, Guid actor, Guid libraryId, long revision, long presetRevision, RulePresentationAction[] actions)
     {
         var key = $"{ruleId}:{item:N}";
-        var observed = runtime.Read();
+        var observed = runtime.ReadForEvaluation();
         var prior = observed.Presentation.RulePresentation?.GetValueOrDefault(key);
         if (actions.Length == 0 && prior is null) return false;
         var intent = new RulePresentationIntent(ruleId, item, actor, libraryId, revision, presetRevision, actions);
@@ -249,8 +249,8 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
     {
         var key = $"{observed.RuleId}:{observed.ItemId:N}";
         var updated = observed with { Actions = actions };
-        if (actions.Length != 0 && SameRuleIntent(runtime.Read(), updated)) return false;
-        return runtime.Write(Guid.NewGuid(), "media-presentation", "RulePresentationRechecked", state =>
+        if (actions.Length != 0 && SameRuleIntent(runtime.ReadForEvaluation(), updated)) return false;
+        return runtime.Observe("media-presentation", "RulePresentationRechecked", state =>
         {
             if (!SameRuleIntent(state, observed) || state.Policy.Suspended ||
                 state.Presentation.Settings.Revision != observed.PresetRevision ||
@@ -338,7 +338,7 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
         try {
             authorize?.Invoke();
             Status = "syncing";
-            var state = runtime.Read(); state.Presentation.Settings.Validate();
+            var state = runtime.ReadForEvaluation(); state.Presentation.Settings.Validate();
             var settings = state.Presentation.Settings;
             if (!settings.OverlaysEnabled && !settings.CollectionEnabled && settings.HandlerArtwork is null &&
                 settings.ArtworkPresets is not { Length: > 0 } && state.Presentation.RulePresentation is not { Count: > 0 } &&
@@ -433,7 +433,8 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
                 // A shared item never advertises a firm date while any edition is blocked.
                 var date = SharedDeadline(proposals);
                 var handlerNames = proposals.Select(p => presentation[p.Id].Handler?.Name ?? "Default").Distinct().ToArray();
-                var status = proposals.Any(p => p.Status == ProposalStatus.Uncertain) ? "Outcome uncertain" : date is null ? "Pending" : "Scheduled";
+                var status = proposals.Any(p => p.Status == ProposalStatus.Uncertain) ? "Outcome uncertain" :
+                    proposals.Any(p => p.Reason == "RemovalIncomplete") ? "Removal incomplete" : date is null ? "Pending" : "Scheduled";
                 var plan = new ArtworkPlan(style.Portrait, style.Landscape, date, proposals.All(p => p.Target.Is4K),
                     handlerNames.Length == 1 ? handlerNames[0] : "Multiple rules", status, id, proposals) { RuleIntents = rulePlans };
                 wanted[id] = plan;
@@ -444,7 +445,7 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
                 }
             }
             var changed = 0;
-            foreach (var (key, receipt) in runtime.Read().Presentation.Artwork) {
+            foreach (var (key, receipt) in runtime.ReadForEvaluation().Presentation.Artwork) {
                 ct.ThrowIfCancellationRequested();
                 if (wanted.ContainsKey(receipt.ItemId) || receipt.Status is "restored" or "conflict" or "missing") continue;
                 if (targets is not null)
@@ -474,7 +475,7 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
                     catch (QueueException ex) when (ex.Code == "PresentationChanged") { Status = "Presentation changed; sync again"; }
                     catch (Exception) {
                         var key = $"{item.Id:N}:{(int)type}:{index}";
-                        var receipt = runtime.Read().Presentation.Artwork.GetValueOrDefault(key);
+                        var receipt = runtime.ReadForEvaluation().Presentation.Artwork.GetValueOrDefault(key);
                         if (receipt is not null && receipt.Status is not ("conflict" or "restored")) await RestoreSafelyAsync(key, receipt, ct);
                         Status = "Artwork unavailable; originals retained"; changed++;
                     }
@@ -497,9 +498,10 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
         var settings = state.Presentation.Settings;
         Guid? selected = null;
         if (settings.CollectionEnabled && !state.Policy.Suspended) {
-            selected = settings.CollectionId ?? runtime.Read().Presentation.CreatedCollectionId;
+            var presentation = runtime.ReadForEvaluation().Presentation;
+            selected = settings.CollectionId ?? presentation.CreatedCollectionId;
             if (selected is null && targets is null) {
-                var token = runtime.Read().Presentation.CreationToken;
+                var token = presentation.CreationToken;
                 if (token == Guid.Empty) { token = Guid.NewGuid(); Change("CollectionCreationPrepared", s => s.CreationToken = token); }
                 var candidates = library.GetItemList(new InternalItemsQuery { IncludeItemTypes = [BaseItemKind.BoxSet], Recursive = true, Limit = 1001 });
                 if (candidates.Count > 1000) throw new QueueException("CollectionInventoryIncomplete");
@@ -549,7 +551,7 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
             // Durable intent precedes the native write; recovery only owns these additions.
             var pending = ruleIntents.GetValueOrDefault(id) ?? [];
             ChangeCollectionMembership(state, selected, collection, id, pending);
-            if (!SameRuleIntents(runtime.Read(), id, pending)) throw new QueueException("PresentationChanged");
+            if (!SameRuleIntents(runtime.ReadForEvaluation(), id, pending)) throw new QueueException("PresentationChanged");
             await collections.AddToCollectionAsync(collection, [id]);
         }
     }
@@ -595,7 +597,7 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
             MatchesReceipt(info.Path, known) && OwnedPath(known.BackupPath) && Hash(ReadImage(known.BackupPath)) == known.OriginalHash)
             return false;
 
-        var current = runtime.Read();
+        var current = runtime.ReadForEvaluation();
         CheckArtworkScope(current, observed, plan);
         var receipt = current.Presentation.Artwork.GetValueOrDefault(key);
         if (receipt is not null && receipt.Status is "conflict" or "missing") return false;
@@ -613,7 +615,7 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
         } else {
             if (!OwnedPath(receipt.BackupPath)) throw new QueueException("ArtworkConflict");
             original = ReadImage(receipt.BackupPath); if (Hash(original) != receipt.OriginalHash) throw new QueueException("ArtworkConflict");
-            if (!MatchesReceipt(info.Path, receipt)) { Change("ArtworkConflict", s => s.Artwork[key].Status = "conflict"); return false; }
+            if (!MatchesReceipt(info.Path, receipt)) { RecordProblem(key, receipt, "conflict"); return false; }
         }
         using var input = new SkiaSharp.SKMemoryStream(original);
         using var bitmap = SkiaSharp.SKCodec.Create(input) ?? throw new QueueException("UnsupportedArtwork");
@@ -637,7 +639,7 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
         receipt.PreviousOverlayHash = receipt.PreviousOverlayPath is null ? null : Hash(ReadImage(info.Path));
         receipt.OverlayPath = output; receipt.OverlayHash = renderedHash; receipt.Status = "prepared";
         Change("ArtworkPrepared", s => s.Artwork[key] = receipt, state => CheckArtworkScope(state, observed, plan));
-        CheckArtworkScope(runtime.Read(), observed, plan);
+        CheckArtworkScope(runtime.ReadForEvaluation(), observed, plan);
         info.Path = output; info.DateModified = File.GetLastWriteTimeUtc(output); info.BlurHash = null!;
         await persistence.SaveImagesAsync(item, ct);
         Change("ArtworkApplied", s => s.Artwork[key].Status = "applied");
@@ -652,15 +654,21 @@ public sealed class MediaPresentationService(QueueRuntime runtime, ILibraryManag
             OwnedPath(current) && Same(current, receipt.BackupPath) && hash == receipt.OriginalHash ||
             OwnedPath(current) && (Same(current, receipt.OverlayPath) && hash == receipt.OverlayHash || Same(current, receipt.PreviousOverlayPath ?? "") && hash == receipt.PreviousOverlayHash);
     }
+    private void RecordProblem(string key, ArtworkReceipt receipt, string status)
+    {
+        if (receipt.Status == status) return;
+        Change(status == "missing" ? "ArtworkItemMissing" : "ArtworkConflict", s => s.Artwork[key].Status = status);
+    }
     private async Task RestoreAsync(string key, ArtworkReceipt receipt, CancellationToken ct)
     {
         var item = library.GetItemById(receipt.ItemId);
-        if (item is null) { Change("ArtworkItemMissing", s => s.Artwork[key].Status = "missing"); return; }
+        if (item is null) { RecordProblem(key, receipt, "missing"); return; }
         var info = item.GetImageInfo((ImageType)receipt.ImageType, receipt.Index);
-        if (info is null || !MatchesReceipt(info.Path, receipt)) { Change("ArtworkConflict", s => s.Artwork[key].Status = "conflict"); return; }
+        if (info is null || !MatchesReceipt(info.Path, receipt)) { RecordProblem(key, receipt, "conflict"); return; }
         if (!OwnedPath(receipt.BackupPath) || !File.Exists(receipt.BackupPath) || Hash(ReadImage(receipt.BackupPath)) != receipt.OriginalHash) throw new QueueException("ArtworkConflict");
-        if (File.Exists(receipt.OriginalPath) && Hash(ReadImage(receipt.OriginalPath)) != receipt.OriginalHash) { Change("ArtworkConflict", s => s.Artwork[key].Status = "conflict"); return; }
-        var original = File.Exists(receipt.OriginalPath) && Hash(ReadImage(receipt.OriginalPath)) == receipt.OriginalHash ? receipt.OriginalPath : receipt.BackupPath;
+        var exists = File.Exists(receipt.OriginalPath);
+        if (exists && Hash(ReadImage(receipt.OriginalPath)) != receipt.OriginalHash) { RecordProblem(key, receipt, "conflict"); return; }
+        var original = exists ? receipt.OriginalPath : receipt.BackupPath;
         Change("ArtworkRestorePrepared", s => s.Artwork[key].Status = "restoring");
         info.Path = original; info.DateModified = File.GetLastWriteTimeUtc(original); info.BlurHash = null!;
         await persistence.SaveImagesAsync(item, ct);

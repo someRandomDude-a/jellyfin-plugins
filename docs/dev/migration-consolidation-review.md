@@ -1,5 +1,39 @@
 # Published upgrade path
 
+## Manager 3.1 indexed storage
+
+Rechecked the published release inventory and v2.0.0 tag at
+`ded9c80a30f0746c4a7653124de795df5bf0e84e`. The published journal uses
+full-state and heartbeat events (SQLite revision 1). After authenticating
+the journal, startup releases redundant delivery copies and finishes the
+published queue state upgrades through revision 4. SQLite revision 2 replaces
+the journal and checkpoint with indexed, encrypted records in one transaction.
+Both sides of that commit authenticate against the same head. Subsequent
+changes advance the head after the database commit. An interrupted head
+replacement still freezes the store. Never roll a seal back.
+
+The encrypted index preserves list order, the last 200 history entries and
+the hashes of the record groups and command receipt buckets. All published
+command IDs migrate; internal observations without a caller-supplied command
+do not accumulate new replay receipts. Durable external claims stay with their
+requests. Point reads authenticate the selected group and record. Startup and
+full reads verify the queue; command buckets are checked at startup and the
+applicable bucket is checked again before accepting a caller command.
+Proposals, user preferences and connection settings have individual keys.
+Activity, notices and delivery metadata use ordered pages of at most 32, 64
+and 64 entries respectively. JSON is still used inside encrypted records.
+The database transaction rolls back if the aggregate queue exceeds 4 MiB.
+
+Published rules JSON revisions 0 and 1 follow the existing ordered upgrade to
+2. A validated revision 2 catalog is imported into `rules.sqlite3` revision 1
+with separate settings, ordered rules, filters and submission receipts. A
+committed temporary database is moved into place before marking installation.
+A missing established database cannot fall back to an old JSON catalog.
+
+Queue state 4, rule-owned workflows 1, automatic rules 2, Diagnostics 1,
+module selection 1 and security mail 1 remain unchanged. Each database has
+one new revision. Unpublished development formats are not upgrade inputs.
+
 ## Jellyfin Manager v2.0.0
 
 The current published anchor is **v2.0.0**,

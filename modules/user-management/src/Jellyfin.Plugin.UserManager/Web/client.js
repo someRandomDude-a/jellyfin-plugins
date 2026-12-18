@@ -24,16 +24,7 @@
     function token() {
         try {
             if (window.ApiClient && typeof window.ApiClient.accessToken === 'function') {
-                var direct = window.ApiClient.accessToken();
-                if (direct) { return direct; }
-            }
-        } catch (e) { /* ignore */ }
-
-        try {
-            if (window.parent && window.parent !== window && window.parent.ApiClient
-                && typeof window.parent.ApiClient.accessToken === 'function') {
-                var parentToken = window.parent.ApiClient.accessToken();
-                if (parentToken) { return parentToken; }
+                return window.ApiClient.accessToken() || null;
             }
         } catch (e) { /* ignore */ }
 
@@ -45,7 +36,11 @@
             for (var i = 0; i < servers.length; i++) {
                 var s = servers[i];
                 var t = s.AccessToken || s.accessToken;
-                if (t) { return t; }
+                if (t && [s.ManualAddress, s.LocalAddress, s.RemoteAddress, s.manualAddress, s.localAddress, s.remoteAddress]
+                    .some(function (address) {
+                        try { return new URL(address).href.replace(/\/+$/, '') === serverRoot(); }
+                        catch (e) { return false; }
+                    })) { return t; }
             }
         } catch (e) { /* ignore */ }
 
@@ -54,7 +49,7 @@
 
     async function api(path, options) {
         var headers = Object.assign({ 'Accept': 'application/json' }, (options && options.headers) || {});
-        var t = token();
+        var t = path === '/me' ? token() : null;
         if (t) {
             headers['X-Emby-Token'] = t;
             headers['Authorization'] = 'MediaBrowser Token="' + t + '"';
@@ -64,7 +59,8 @@
         }
         var response = await fetch(serverRoot() + '/UserManager/api' + path, Object.assign({}, options, {
             headers: headers,
-            credentials: 'same-origin'
+            credentials: t ? 'same-origin' : 'omit',
+            cache: 'no-store'
         }));
         if (!response.ok) {
             var message = 'Request failed (' + response.status + ')';
@@ -100,12 +96,29 @@
         document.head.appendChild(style);
     }
 
-    var me = null;
+    var session = null;
     var publicConfig = null;
 
     function buildPill() {
-        if (document.getElementById('jfm-pill') || isLoginRoute()) { return; }
-        if (!token()) { return; }
+        var current = isLoginRoute() ? null : token();
+        var root = serverRoot();
+        if (session && (session.token !== current || session.root !== root)) {
+            clearTimeout(session.retry);
+            session = null;
+            document.getElementById('jfm-pill')?.remove();
+            document.getElementById('jfm-panel')?.remove();
+        }
+        if (!current || document.hidden) { return; }
+        if (!session) session = { token: current, root: root, failures: 0 };
+        var active = session;
+        if (active.pending || active.retry || active.failures >= 3) return;
+        if (document.getElementById('jfm-pill') && document.getElementById('jfm-panel')) return;
+        if (active.menu) {
+            active.menu.forEach(function (node) { if (!node.isConnected) document.body.appendChild(node); });
+            return;
+        }
+        document.getElementById('jfm-pill')?.remove();
+        document.getElementById('jfm-panel')?.remove();
 
         var pill = document.createElement('button');
         pill.id = 'jfm-pill';
@@ -131,15 +144,14 @@
             panel.classList.toggle('open');
         });
 
-        document.addEventListener('click', function () {
-            panel.classList.remove('open');
-        });
-
         document.body.appendChild(panel);
         document.body.appendChild(pill);
 
+        active.pending = true;
         api('/me').then(function (result) {
-            me = result;
+            if (session !== active || token() !== current || root !== serverRoot() || isLoginRoute()) return;
+            active.failures = 0;
+            active.menu = [panel, pill];
             if (result && result.isAdministrator) {
                 var admin = document.createElement('a');
                 admin.href = serverRoot() + '/web/ConfigurationPage?name=usermanager';
@@ -149,6 +161,14 @@
         }).catch(function () {
             pill.remove();
             panel.remove();
+            if (session !== active || ++active.failures >= 3) return;
+            active.retry = setTimeout(function () {
+                active.retry = null;
+                buildPill();
+            }, 1000 * Math.pow(2, active.failures - 1) + Math.random() * 300);
+        }).finally(function () {
+            active.pending = false;
+            if (session === active && (!pill.isConnected || token() !== current || root !== serverRoot())) buildPill();
         });
     }
 
@@ -205,10 +225,14 @@
         observer.observe(document.body, { childList: true, subtree: true });
         window.addEventListener('hashchange', debounce(refresh, 60));
 
-        setInterval(function () {
-            if (!document.getElementById('jfm-pill') && !isLoginRoute()) {
-                buildPill();
-            }
-        }, 4000);
+        document.addEventListener('click', function () {
+            document.getElementById('jfm-panel')?.classList.remove('open');
+        });
+        document.addEventListener('visibilitychange', refresh);
+        window.addEventListener('storage', refresh);
+        window.addEventListener('online', function () {
+            if (session) session.failures = 0;
+            refresh();
+        });
     });
 })();

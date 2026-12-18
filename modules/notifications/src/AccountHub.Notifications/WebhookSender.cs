@@ -40,6 +40,7 @@ public sealed class WebhookSender(TimeProvider time)
     }
     public async Task<SendResult> SendAsync(Delivery delivery, CancellationToken ct)
     {
+        var connected = false;
         try
         {
             var route = delivery.Route;
@@ -56,7 +57,9 @@ public sealed class WebhookSender(TimeProvider time)
                 ConnectCallback = async (context, token) =>
                 {
                     var addresses = await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, token);
-                    return await ConnectPinnedAsync(addresses, context.DnsEndPoint.Port, route.AllowPrivate, token);
+                    var stream = await ConnectPinnedAsync(addresses, context.DnsEndPoint.Port, route.AllowPrivate, token);
+                    Volatile.Write(ref connected, true);
+                    return stream;
                 }
             };
             using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
@@ -77,7 +80,11 @@ public sealed class WebhookSender(TimeProvider time)
         catch (NotificationException) { return new(false, false, "destination_blocked"); }
         catch (HttpRequestException ex) when (HasPolicyFailure(ex)) { return new(false, false, "destination_blocked"); }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or SocketException)
-        { return new(false, false, "delivery_uncertain"); }
+        {
+            // This handler owns a fresh connection pool. Before it has a
+            // stream, no HTTP request could have reached the destination.
+            return Volatile.Read(ref connected) ? new(false, false, "delivery_uncertain") : new(false, true, "connection_failed");
+        }
     }
 
     internal static async Task<Stream> ConnectPinnedAsync(IPAddress[] addresses, int port, bool allowPrivate, CancellationToken ct)
