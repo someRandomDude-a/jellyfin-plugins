@@ -1,14 +1,16 @@
 # Automatic rules
 
 Automatic rules are included in [Jellyfin Manager](../../README.md#installation-and-upgrades)
-under [Deletion requests](../deletion-queue/README.md) → **Automatic rules**.
+under [Deletion requests](../deletion-queue/README.md) → **Rules**.
 
 ## Author rules
 
-1. In **Deletion Requests → Automatic rules**, connect library inputs to a rule
-   and set its target and match conditions.
-2. For a rule that creates requests, open **Edit request workflow** to set the
-   delay, checks and actions. **Review matches before creating requests** is
+1. In **Rules**, choose **Add automatic rule**. Select the Jellyfin libraries,
+   target and match conditions. Existing saved filters keep their conditions.
+2. For a rule that creates requests, use **Removal request settings** to set the
+   delay, checks and actions. If needed, choose **Use standard workflow** and
+   **Save rule workflows** before enabling the rule. Artwork and collection
+   changes alone do not require a workflow. **Review matches before creating requests** is
    separate from consent and administrator approval for removal.
 3. Use **Test** to preview a match without making changes. Use **Save automation**
    or **Ctrl/Cmd+S** to save the rule. **Run now** evaluates the saved rule against
@@ -18,14 +20,14 @@ under [Deletion requests](../deletion-queue/README.md) → **Automatic rules**.
 
 | Exchange | Includes | Restore it here |
 |---|---|---|
-| **Rules and library inputs** | Target, conditions, matching circuits and library connections | **Automatic rules → Import / export rules** |
-| **Request workflow blocks** | Delay, checks, actions and graph connections | **Edit request workflow → Workflow blocks → Import / export workflow blocks** |
+| **Rules and libraries** | Target, conditions, matching circuits and library connections | **Rules → Import / export rules** |
+| **Request workflow blocks** | Delay, checks, actions and graph connections | **Removal request settings → Workflow blocks → Import / export workflow blocks** |
 | **Custom circuit** | A reusable matching circuit | **Import / export blocks** below the matching circuit |
 
 **Add disabled drafts** leaves existing rules in place and assigns new IDs to the
 imported rules. **Replace draft** keeps the IDs from the file and switches off
 scheduled rules in the draft. Neither action saves or enables the imported rules.
-Review library inputs and reselect IDs and presets that differ on the destination.
+Review library selections and reselect IDs and presets that differ on the destination.
 Set up the rule's request workflow before enabling it. The workflow import adds
 blocks to the disabled draft; connect them before using the rule.
 

@@ -520,7 +520,8 @@ public sealed class RuleController(RuleStore store, RuleRunner runner, IUserMana
              collectionPresets = state?.Presentation.Settings.CollectionPresets,
              artworkFields = MetadataCatalog.Fields.Where(CircuitRules.ArtworkField).Select(field => field.Id),
             metadataUsers=users.GetUsers().Where(u=>!u.HasPermission(Jellyfin.Database.Implementations.Enums.PermissionKind.IsDisabled)).Take(500).Select(u=>new{u.Id,name=u.Username}),
-            libraries = library.GetVirtualFolders().Where(f => Guid.TryParse(f.ItemId, out _)).Take(500).Select(f => new { id = Guid.Parse(f.ItemId), f.Name }),
+            libraries = library.GetVirtualFolders().Where(f => Guid.TryParse(f.ItemId, out _)).Take(500)
+                .Select(f => new { id = Guid.Parse(f.ItemId), f.Name, type = f.CollectionType.ToString() }),
              collections = library.GetItemList(new InternalItemsQuery { IncludeItemTypes=[BaseItemKind.BoxSet],Recursive=true,Limit=501 }).Take(500).Select(i=>new{i.Id,i.Name}),
              legacyRuntimeLoaded = AutomationOwnership.LegacyRuntimeLoaded });
     }

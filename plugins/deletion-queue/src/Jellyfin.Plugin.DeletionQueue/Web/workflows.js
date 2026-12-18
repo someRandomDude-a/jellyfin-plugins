@@ -8,7 +8,7 @@
     const newId = window.RemovalCanvas.id;
     let boxed=new Set(),canvasNotice=()=>{};
     const ui = () => window.DeletionRequestsUI;
-    const visible = () => root.isConnected && root.closest('[data-workspace-panel]')?.hidden === false;
+    const visible = () => root.isConnected && !root.closest('[hidden]') && root.closest('[data-workspace-panel]')?.hidden === false;
     const make = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
     const normalize = v => Array.isArray(v) ? v.map(normalize) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k[0].toLowerCase() + k.slice(1), normalize(x)])) : v;
     const status = make('p', 'Loading rule workflows…'), controls = make('fieldset', undefined, 'dq-editor-controls'), body = make('div');
@@ -67,35 +67,40 @@
         const same = selectedEntry === id;
         selectedEntry = id;
         if (!config) requestedEditor = { kind: 'entry', id };
-        page.querySelector('[data-workspace-tab="manual"]')?.click();
+        page.querySelector('[data-workspace-tab="rules"]')?.click();
+        page.dispatchEvent(new CustomEvent('dq-select-editor', { detail: 'manual' }));
         if (!config) return;
         if (!same && body.querySelector('[data-entry-id]')?.dataset.entryId !== id) render();
         ui()?.reveal?.(body.querySelector('[data-entry-id] legend'));
     }
     page.addEventListener('dq-edit-entry', event => editEntry(event.detail));
-    page.addEventListener('dq-edit-automatic-workflow', async event => {
-        const { id, host } = event.detail;
-        if (!current(epoch) || !host?.isConnected || busy) return;
-        const stamp = epoch;
+    let pendingHost;
+    function attachWorkflow({ id, host }) {
+        if (!current(epoch) || !host?.isConnected) return;
+        if (busy) { pendingHost = { id, host }; return; }
+        live.clear();
         host.dataset.requestWorkflow = id;
         host.append(root);
+        selected = automaticGraphId(id);
+        selectedNode = ''; boxed.clear(); sourcePort = null;
         if (!config) {
-            selected = '';
             status.textContent = 'Loading rule workflow…';
             render();
-        }
-        if (!config) await load();
-        if (!current(stamp) || !host.isConnected || !config || root.parentElement !== host) return;
-        selected = automaticGraphId(id);
-        if (!handler()) {
+            load();
+        } else render();
+    }
+    page.addEventListener('dq-edit-automatic-workflow', event => attachWorkflow(event.detail));
+    function offerStandardWorkflow() {
+        const id = root.parentElement.dataset.requestWorkflow;
+        body.append(make('p', 'To create requests, add a workflow and save it before enabling this rule.'));
+        button(body, 'Use standard workflow', () => {
+            if (selected !== automaticGraphId(id) || handler()) return;
             config.handlers.push({ id: selected, ruleId: id, enabled: true,
                 automaticPriority: nextPriority(config.handlers.map(workflow => workflow.automaticPriority ?? workflow.manualPriority)),
                 graph: structuredClone(catalog.standardGraph) });
-            changed();
-        }
-        selectedNode = ''; boxed.clear(); sourcePort = null; live.clear(); render();
-        ui()?.reveal?.(body.querySelector('[data-handler-title]'));
-    });
+            changed(); render();
+        });
+    }
     const publishRules = () => page.dispatchEvent(new CustomEvent('dq-workflows-saved', {
         detail: {
             ruleWorkflows: catalog.ruleWorkflows.automatic.map(({ ruleId, enabled }) => ({ ruleId, enabled })),
@@ -160,7 +165,15 @@
         if (busy || !current(epoch)) return; const stamp = epoch; live.clear();busy = true; controls.disabled = true;
         try { await action(stamp); }
         catch (error) { if (current(stamp) && error?.name !== 'AbortError') status.textContent = ui()?.failure?.(error) || 'Could not complete the action. Your draft is still here.'; }
-        finally { busy = false; if (current(stamp)) {controls.disabled = false;schedulePreview();} else if (active && stamp !== epoch && ApiClient.accessToken() === token) load(); }
+        finally {
+            busy = false;
+            if (current(stamp)) {
+                controls.disabled = false;
+                const next = pendingHost; pendingHost = null;
+                if (next?.host.isConnected) attachWorkflow(next);
+                else schedulePreview();
+            } else if (active && stamp !== epoch && ApiClient.accessToken() === token) load();
+        }
     }
     function changed() { dirty = snapshot()!==savedSnapshot; status.textContent = 'Draft changes · Save to apply';for(const card of body.querySelectorAll('[data-node-id]')){const n=graph()?.nodes.find(n=>n.id===card.dataset.nodeId),summary=card.querySelector('.dq-block-summary');if(n&&summary)summary.textContent=blockSummary(n);}edits.record();schedulePreview(); }
     function button(parent, label, action, primary = false) { const stamp=epoch,b = make('button', label, primary ? 'emby-button raised button-submit' : 'emby-button raised'); b.type = 'button'; b.addEventListener('click', () => {if(!busy&&current(stamp)&&b.isConnected)edits.transaction(action);}); parent.append(b); return b; }
@@ -298,7 +311,8 @@
         const openWorkflow = body.querySelector('[data-workflow-blocks][open]')?.dataset.workflowBlocks;
         body.replaceChildren();
         if (!config) { renderSavebar(); return; }
-        renderSavebar();
+        if (manual()) renderSavebar();
+        else selected = automaticGraphId(root.parentElement.dataset.requestWorkflow);
         if (manual()) {
             renderEntries();
             const next = selectedEntry ? manualGraphId(selectedEntry) : '';
@@ -308,13 +322,17 @@
         }
         paintOverview();
         if (handler()) renderOwnedWorkflow(handler(), openWorkflow === selected);
+        else if (!manual()) offerStandardWorkflow();
+        if (!manual() && (handler() || dirty)) renderSavebar();
         for (const [cls, left, top] of scroll) { const element = body.getElementsByClassName(cls)[0]; if (element) { element.scrollLeft = left; element.scrollTop = top; } }
         if(restoreFocus&&selectedNode)body.querySelector('[data-node-id="'+selectedNode+'"]')?.focus({preventScroll:true});
         paintSignals();schedulePreview();
     }
     const booleanValues = [{ value: 'false', label: 'False' }, { value: 'true', label: 'True' }];
     function renderOwnedWorkflow(workflow, open) {
-        const title = make('h3', 'Request workflow'); title.dataset.handlerTitle = ''; title.tabIndex = -1; body.append(title);
+        const title = make('h3', 'Request workflow'); title.dataset.handlerTitle = ''; title.tabIndex = -1;
+        if (!workflow.ruleId) body.append(title);
+        else body.append(make('p', 'Requests still require consent, administrator approval and safety checks.', 'dq-muted'));
         if (workflow.ruleId) toggle(body, 'Allow this rule to create requests', workflow.enabled, value => { workflow.enabled = value; });
         const delays = workflow.graph.nodes.filter(node => node.kind === 'Delay');
         if (delays.length === 1 && delays[0].delaySeconds % 3600 === 0) {
@@ -395,11 +413,11 @@
         });
     }
     function renderSavebar() {
-        const savebar = make('div', undefined, 'dq-savebar dq-sticky-save'); body.append(savebar);
+        const savebar = make('div', undefined, manual() ? 'dq-savebar dq-sticky-save' : 'dq-savebar'); body.append(savebar);
         const save = button(savebar, 'Save rule workflows', saveWorkflows, true);
         save.classList.add('dq-primary-save');save.setAttribute('aria-keyshortcuts','Control+S Meta+S');
         save.disabled = !config;
-        button(savebar, config ? 'Reload saved' : 'Retry loading workflows', async () => {
+        button(savebar, config ? 'Discard changes' : 'Retry loading workflows', async () => {
             if (!dirty || await ui()?.confirm('Discard unsaved rule changes?', { confirmLabel: 'Discard changes', destructive: true })) load();
         });
     }
@@ -975,7 +993,7 @@
     function workflowGuide() { return `# Deletion Requests — workflow blocks
 
 ## Add blocks to a rule
-- Open the manual rule or use \`Automatic rules → Edit request workflow\`. Open \`Workflow blocks → Import / export workflow blocks\`.
+- Open a rule in \`Rules\`. For automatic rules, find \`Removal request settings\`. Open \`Workflow blocks → Import / export workflow blocks\`.
 - In the draft, turn off \`Enabled\` on a manual rule or \`Allow this rule to create requests\` on an automatic rule. Paste the JSON or choose a file, then select \`Add workflow blocks\`. Imported blocks get fresh IDs and are not connected to existing blocks. Include both ends of every wire and the Consent block referenced by any consent notification.
 - Connect and test the draft before enabling. The graph keeps references by ID; it does not carry preset definitions, account settings, rule selection, permissions or priority. Verify references in Jellyfin; use redacted or synthetic examples with an AI.
 
@@ -1062,6 +1080,7 @@ ${catalog.comparisons.map(c=>`- ${c.type}: ${c.operators.join(', ')}`).join('\n'
     }
     function hide() {
         if (!active) return;
+        pendingHost = null;
         if (token !== ApiClient.accessToken()) keepDraft(null);
         else if (config) keepDraft(dirty ? { config, baseline: savedSnapshot, selected } : null);
         active = false; epoch++;live.clear();redrawSignals=()=>{};reportView=undefined;canvasNotice=()=>{};boxed.clear();extraInputs.clear();previewTarget='';edits.clear();initialLayouts.clear();canvasViews.clear();savedSnapshot='';config = catalog = null; dirty = false; trace = []; previewYaml = ''; sourcePort = null;
@@ -1081,6 +1100,7 @@ ${catalog.comparisons.map(c=>`- ${c.type}: ${c.operators.join(', ')}`).join('\n'
     page.addEventListener('dq-section', event => {
         const host = event.detail.section === 'manual' ? manualHost : null;
         if (!host) { requestedEditor = undefined; live.clear(); return; }
+        pendingHost = null;
         if (root.parentElement !== host) { live.clear(); host.prepend(root); render(); }
         if (!config) load(); else { paintOverview(); schedulePreview(); }
     });

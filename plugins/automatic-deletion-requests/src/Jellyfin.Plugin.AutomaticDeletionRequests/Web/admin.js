@@ -39,7 +39,8 @@
         const same = selected?.kind === kind && selected.id === id;
         selected = { kind, id };
         workspace.querySelector('[data-workspace-tab="rules"]')?.click();
-        if (!same) render();
+        workspace.dispatchEvent(new CustomEvent('dq-select-editor', { detail: 'rules' }));
+        if (!same) render(); else workflowUpdate?.(true);
         const heading = page.querySelector('.ar-rule legend');
         if (window.DeletionRequestsUI?.reveal) window.DeletionRequestsUI.reveal(heading);
         else heading?.focus({ preventScroll: true });
@@ -73,7 +74,7 @@
     const historyRule=rule=>({...rule,circuit:window.RemovalCanvas.historyGraph(rule.circuit)});
     const draftSnapshot=()=>JSON.stringify({...JSON.parse(draftState()),rules:rules.map(historyRule),filters:filters?.map(f=>({...f,predicate:historyRule(f.predicate)}))??filters});
     const edits=window.RemovalCanvas.history(draftSnapshot,value=>{if(!active||mutationBusy||(ApiClient.accessToken?.()??null)!==session)return;const focusCanvas=!!document.activeElement?.closest('.ar-circuit'),state=JSON.parse(value);for(const rule of state.rules)window.RemovalCanvas.restoreGraphView(rule.circuit,rules.find(old=>old.id===rule.id)?.circuit);for(const filter of state.filters||[])window.RemovalCanvas.restoreGraphView(filter.predicate.circuit,filters?.find(old=>old.id===filter.id)?.predicate.circuit);rules=state.rules;filters=state.filters;el('arEnabled').checked=state.enabled;el('arHours').value=state.intervalHours;if(selected&&!((selected.kind==='filter'?filters:rules)||[]).some(x=>x.id===selected.id))selected=null;render();if(focusCanvas)page.querySelector('.ar-viewport')?.focus({preventScroll:true});el('arStatus').textContent='Draft restored · nothing submitted';});
-    page.addEventListener('keydown',event=>{if(event.defaultPrevented||event.target.closest('input,select,textarea,[contenteditable=true]')||!(event.ctrlKey||event.metaKey)||!['z','y'].includes(event.key.toLowerCase()))return;event.preventDefault();event.stopPropagation();if(!active||mutationBusy)return;if((ApiClient.accessToken?.()??null)!==session){hide();return;}edits[event.shiftKey||event.key.toLowerCase()==='y'?'redo':'undo']();},true);
+    page.addEventListener('keydown',event=>{if(event.target.closest('[data-workflow-settings]')||event.defaultPrevented||event.target.closest('input,select,textarea,[contenteditable=true]')||!(event.ctrlKey||event.metaKey)||!['z','y'].includes(event.key.toLowerCase()))return;event.preventDefault();event.stopPropagation();if(!active||mutationBusy)return;if((ApiClient.accessToken?.()??null)!==session){hide();return;}edits[event.shiftKey||event.key.toLowerCase()==='y'?'redo':'undo']();},true);
     for(const name of ['click','pointerdown','pointerup','keydown'])page.addEventListener(name,event=>{if(active&&(ApiClient.accessToken?.()??null)!==session){hide();event.preventDefault();event.stopImmediatePropagation();}},true);
     page.addEventListener('keydown',event=>{if(!window.RemovalCanvas.saveShortcut(event)||!event.target.closest('.ar-circuit'))return;event.preventDefault();event.stopPropagation();if(!event.repeat&&active&&!mutationBusy&&revision!==null&&!page.closest('[hidden]')){if(event.target.matches('input,select,textarea,[contenteditable=true]'))event.target.blur();el('arForm').requestSubmit();}},true);
     el('arEnabled').addEventListener('change',()=>sync());el('arHours').addEventListener('input',()=>sync());
@@ -97,8 +98,13 @@
             }
             return byId.get(id);
         }
-        if (legacy) for (const rule of rules) ensure(rule.libraryId||legacyLibrary||firstLibrary()).outputs.push(rule.id);
-        for (const library of nativeLibraries) ensure(library.id);
+        if (legacy) for (const rule of rules) {
+            const id = rule.libraryId || legacyLibrary;
+            if (id) ensure(id).outputs.push(rule.id);
+            else rule.enabled = false;
+        }
+        const plain = new Set(filters.filter(item => !item.predicate.enabled).map(item => item.libraryId));
+        for (const library of nativeLibraries) if (!plain.has(library.id)) ensure(library.id);
     }
     const node = (tag, text) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; return e; };
     const normalize = value => Array.isArray(value) ? value.map(normalize) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key[0].toLowerCase() + key.slice(1), key.toLowerCase()==='trace' ? item : key.toLowerCase()==='sources'&&item ? Object.fromEntries(Object.entries(item).map(([id,position])=>[id,normalize(position)])) : normalize(item)])) : value;
@@ -126,13 +132,12 @@
         try { renderEditor(); }
         finally { restoreScroll?.(); }
     }
+    let workflowUpdate;
     function renderEditor() {
+        workflowUpdate = null;
         live.clear();previewContext=null;
         editors.forEach(e=>e.dispose());editors=[];
         const cards = el('arRuleCards');
-        const oldCard = cards.firstElementChild;
-        const sameCard = oldCard && oldCard.dataset.editorId === selected?.id && oldCard.dataset.editorKind === selected?.kind;
-        const expanded = new Set(sameCard ? [...oldCard.querySelectorAll(':scope > details[open][data-rule-options]')].map(e => e.dataset.ruleOptions) : []);
         cards.replaceChildren();
         migrateFilters();
         const filter=selected?.kind==='filter'?filters.find(f=>f.id===selected.id):null;
@@ -143,14 +148,15 @@
             card.dataset.editorId = metadata.id;
             card.dataset.editorKind = selected.kind;
             const title = node('span', metadata.name);
-            const type = node('span', filter ? 'Library input' : 'Rule'); type.className = 'dq-preview-badge';
+            const type = node('span', filter ? 'Saved filter' : 'Rule'); type.className = 'dq-preview-badge';
             legend.append(title, type);
             const header = node('div'); header.className = 'ar-grid'; card.append(header);
             const name = field(header, 'Title', 'text', metadata.name); name.maxLength = 100; name.required = true; name.oninput = () => { metadata.name = name.value; title.textContent = name.value; sync(true); };
             const description=field(header,'Description (optional)','text',metadata.description||'');description.maxLength=1000;description.oninput=()=>{metadata.description=description.value;sync();};
             const connected=filter?[]:filters.filter(f=>f.outputs.includes(rule.id));
-            const incoming=filter?[]:connected.length?connected:filters.filter(f=>f.id.startsWith('library-'));
-            const libraryChoices=filter?nativeLibraries.map(l=>[l.id,l.name]):[...new Map(incoming.map(f=>[f.libraryId,[f.libraryId,f.name]])).values()];
+            const incoming=filter?[]:connected;
+            const names = new Map(nativeLibraries.map(item => [item.id, item.name]));
+            const libraryChoices=filter?nativeLibraries.map(l=>[l.id,l.name]):[...new Map(incoming.map(f=>[f.libraryId,[f.libraryId,names.get(f.libraryId) || 'Unavailable library']])).values()];
             if (filter?.libraryId && !libraryChoices.some(([id]) => id === filter.libraryId)) libraryChoices.unshift([filter.libraryId, 'Saved library unavailable']);
             const testingFields = node('div'); testingFields.className = 'dq-test-fields';
             const library = field(filter ? header : testingFields,filter?'Jellyfin library':'Test library','',filter?.libraryId||incoming[0]?.libraryId||firstLibrary(),libraryChoices);
@@ -168,45 +174,84 @@
                   });
                   target.dataset.ruleTarget = '';
                   const enabled = field(card, 'Enable rule', 'switch', rule.enabled);enabled.disabled=!connected.length; enabled.onchange = () => { rule.enabled = enabled.checked; sync(true); };
-                 if (!connected.length) card.append(node('p','Connect a library input to enable this rule.'));
-                  const settings = node('details'); settings.className = 'dq-rule-options'; settings.append(node('summary','Removal request settings')); card.append(settings);
-                  settings.dataset.ruleOptions = 'settings'; settings.open = expanded.has('settings');
+                  const settings = node('section'); settings.className = 'dq-rule-options';
+                  settings.append(node('h3','Removal request settings')); card.append(settings);
                   const workflow = node('div');
-                  const configure = node('button', 'Edit request workflow');
-                  configure.type = 'button';
-                  configure.addEventListener('click', () => workspace.dispatchEvent(new CustomEvent('dq-edit-automatic-workflow', {
-                      detail: { id: rule.id, host: workflow }
-                  })));
-                  settings.append(configure, workflow);
+                  workflow.dataset.requestWorkflow = rule.id;
                   const review=field(settings,'Review matches before creating requests','switch',rule.reviewBeforeSubmission);review.onchange=()=>{rule.reviewBeforeSubmission=review.checked;sync();};
                   const expiry=field(settings,'Expire request after days without a match','number',rule.noMatchDays??30);
                   expiry.min='1';expiry.max='365';expiry.step='1';expiry.required=true;expiry.onchange=()=>{if(expiry.reportValidity()){rule.noMatchDays=expiry.valueAsNumber;sync();}};
+                  settings.append(workflow);
                   const help = window.SuiteAdminUI?.help?.('Reviewing a match creates a request. Removal still requires the configured checks.', 'About submission review');
-                 if (help) settings.querySelector('summary').append(help);
+                 if (help) settings.querySelector('h3').append(help);
             }
             cards.append(card);
             let testLibraryId=library.value,testSource=filter?null:incoming.find(f=>f.libraryId===testLibraryId)||null;
             function routeSource(source, attached) {
-                source.outputs = attached ? [...new Set([...source.outputs,rule.id])] : source.outputs.filter(id=>id!==rule.id);
+                for (const item of filters) {
+                    if (item !== source && (source.predicate.enabled || item.predicate.enabled || item.libraryId !== source.libraryId)) continue;
+                    if (!attached) item.outputs = item.outputs.filter(id=>id!==rule.id);
+                    else if (item === source) item.outputs = [...new Set([...item.outputs,rule.id])];
+                }
+                if (!filters.some(item => item.outputs.includes(rule.id))) rule.enabled = false;
                 render();
             }
-            const connections = node('details');
-            connections.className = 'dq-rule-options'; connections.append(node('summary', filter ? 'Connected rules' : 'Library inputs'));
-            connections.dataset.ruleOptions = 'connections'; connections.open = expanded.has('connections');
-            const routeChoices = filter ? rules : filters;
-            if (!routeChoices.length) connections.append(node('p',filter?'Add a rule to connect this input.':'Add a library input to run this rule.'));
+            const connections = node('section');
+            connections.className = 'dq-rule-options';
+            connections.append(node('h3', filter ? 'Applies to' : 'Jellyfin libraries'));
+            const choices = node('div'); choices.className = 'dq-library-choices'; connections.append(choices);
+            const compatible = new Set(nativeLibraries.filter(library => {
+                const type = library.type?.toLowerCase();
+                return !type || type === 'mixed' || type === 'tvshows' && rule.targetScope !== 'movie' ||
+                    type === 'movies' && (!rule.targetScope || rule.targetScope === 'movie');
+            }).map(library => library.id));
+            const plainLibraries = new Map();
+            if (!filter) for (const item of filters) {
+                if (!item.predicate.enabled && (!plainLibraries.has(item.libraryId) || item.outputs.includes(rule.id)))
+                    plainLibraries.set(item.libraryId, item);
+            }
+            const routeChoices = filter ? rules : filters.filter(item => item.predicate.enabled ||
+                plainLibraries.get(item.libraryId) === item && (compatible.has(item.libraryId) || item.outputs.includes(rule.id)));
+            if (!routeChoices.length) connections.append(node('p','No matching Jellyfin libraries. Check the target or add a library in Jellyfin.'));
             for (const item of routeChoices) {
-                const toggle = field(connections,item.name,'checkbox',filter ? filter.outputs.includes(item.id) : item.outputs.includes(rule.id));
+                const native = names.get(item.libraryId);
+                const savedFilter = !filter && item.predicate.enabled;
+                const label = filter ? item.name : (native || 'Unavailable library') + (savedFilter ? ' · ' + item.name : '');
+                const toggle = field(choices,label,'checkbox',filter ? filter.outputs.includes(item.id) : item.outputs.includes(rule.id));
+                toggle.disabled = !filter && !native && !toggle.checked;
                 toggle.dataset.routeChoice = item.id;
                 toggle.onchange = () => edits.transaction(() => {
-                    if (filter) { filter.outputs = toggle.checked ? [...new Set([...filter.outputs,item.id])] : filter.outputs.filter(id=>id!==item.id); render(); }
-                    else routeSource(item,toggle.checked);
-                    const next = el('arRuleCards').querySelector(`[data-route-choice="${CSS.escape(item.id)}"]`);
-                     if (next) { next.closest('details').open = true; next.focus({ preventScroll: true }); }
+                    if (filter) {
+                        filter.outputs = toggle.checked ? [...new Set([...filter.outputs,item.id])] : filter.outputs.filter(id=>id!==item.id);
+                        if (!filters.some(source => source.outputs.includes(item.id))) item.enabled = false;
+                        render();
+                    } else routeSource(item,toggle.checked);
+                    el('arRuleCards').querySelector(`[data-route-choice="${CSS.escape(item.id)}"]`)?.focus({ preventScroll: true });
                 });
+                if (savedFilter) choices.append(button('Edit saved filter: ' + item.name, () => edit('filter', item.id)));
             }
-            card.append(connections);
-             const editor=window.RemovalCircuit.mount(card,rule,()=>sync(true),{artworkPresets,collectionPresets,collections:nativeCollections,artworkFields,draftHistory:edits,autoArrange:!layoutInitialized.has(metadata.id),sources:incoming,allSources:filters,filterMode:!!filter,targets:rules,route:filter,validateImport: document => call('POST','/import-circuit',{document}),onEditSource:source=>edit('filter',source.id),onRoute:routeSource,onRouteChange:()=>sync(true),onSource:source=>{testSource=source;testLibraryId=source.libraryId;library.value=source.libraryId;scope.value='';media.replaceChildren();findMedia();}});editors.push(editor);layoutInitialized.add(metadata.id);
+            if (!filter && !connected.length && routeChoices.length) connections.append(node('p','Select a library to enable this rule.'));
+            card.insertBefore(connections,card.querySelector('.dq-rule-options'));
+             const editor=window.RemovalCircuit.mount(card,rule,()=>sync(true),{
+                 artworkPresets,collectionPresets,collections:nativeCollections,artworkFields,draftHistory:edits,
+                 autoArrange:!layoutInitialized.has(metadata.id),filterMode:!!filter,targets:rules,route:filter,
+                 validateImport: document => call('POST','/import-circuit',{document}),onRouteChange:()=>sync(true)
+             });
+             editors.push(editor);layoutInitialized.add(metadata.id);
+             const workflow = card.querySelector('[data-request-workflow]');
+             if (workflow) {
+                 const settings = workflow.parentElement;
+                 let mounted = false;
+                 const update = (restore = false) => {
+                     const result = rule.circuit?.nodes.find(block => block.kind === 'delete');
+                     settings.hidden = !!result && !result.inputs[0];
+                     if (settings.hidden || mounted && (!restore || workflow.firstElementChild)) return;
+                     mounted = true;
+                     workspace.dispatchEvent(new CustomEvent('dq-edit-automatic-workflow', { detail: { id: rule.id, host: workflow } }));
+                 };
+                 update();
+                 workflowUpdate = update;
+             }
              const report = window.RemovalCanvas.previewDetails();
              function showReport(result) {
                  if (!result) { report.set(null); return; }
@@ -214,7 +259,7 @@
                  const state = value => value === true ? 'True' : value === false ? 'False' : 'Unavailable';
                  report.set(result, yaml, [
                      ['summary', 'Result', summary],
-                     ['trace', 'Blocks and library inputs', trace, values => Object.entries(values).map(([id, value]) => {
+                     ['trace', 'Blocks and library filters', trace, values => Object.entries(values).map(([id, value]) => {
                          const block = rule.circuit.nodes.find(n => n.id === id);
                          const source = id.startsWith('filter:') && filters.find(f => 'filter:' + f.id === id);
                          return [id, block ? window.RemovalCanvas.nodeLabel(block) : source?.name || id, { id, value }, state(value)];
@@ -226,7 +271,7 @@
              }
              const tests = node('section'); tests.className = 'dq-preview-panel';
              const badge = node('span', 'Read-only'); badge.className = 'dq-preview-badge';
-             tests.append(node('h3', filter ? 'Test library input' : 'Test rule'), badge);
+             tests.append(node('h3', filter ? 'Test library filter' : 'Test rule'), badge);
              const testHelp = window.SuiteAdminUI?.help?.('Choose sample media to see which blocks match. The test only reads evidence. Run now is separate and can apply saved actions.', 'How rule testing works');
              if (testHelp) tests.append(testHelp);
              tests.append(testingFields);
@@ -251,7 +296,7 @@
                     for(const item of found){const option=node('option',item.title+(item.year?' ('+item.year+')':''));option.value=item.id;media.append(option);}
                     if(found.some(item=>item.id===testState.itemId))media.value=testState.itemId;
                     testState.itemId=media.value;media.disabled=!found.length;testButton.disabled=!found.length||(!filter&&!testSource);
-                    note.textContent=!found.length?'No media found. Change the search or library input.':testButton.disabled?'Connect a library input to test this rule.':'';
+                    note.textContent=!found.length?'No media found. Change the search or library.':testButton.disabled?'Select a library to test this rule.':'';
                     if (!testButton.disabled) schedule();
                 } catch (error) {
                     if(current===searchEpoch&&media.isConnected&&error?.name!=='AbortError')note.textContent='Could not load test media. Choose another library or change the search.';
@@ -289,20 +334,20 @@
               }
             search.addEventListener('input',()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{if(search.isConnected)void findMedia();},250);});
             let searchTimer;editors.push({dispose(){clearTimeout(searchTimer);searchEpoch++;}});void findMedia();
-             const manage = node('details'); manage.append(node('summary','Manage '+(filter?'library input':'rule')));
+             const manage = node('details'); manage.append(node('summary','Manage '+(filter?'library filter':'rule')));
              window.RemovalCanvas.jsonExchange(manage, {
-                  title: filter ? 'Export this library input' : 'Export this rule',
-                  description: 'Includes matching rules and library inputs. Export request workflow blocks from their rule editors.',
-                 exports: [[filter ? 'Export library input and connected rules' : 'Export rule', 'deletion-requests-rule.json', () =>
+                  title: filter ? 'Export this library filter' : 'Export this rule',
+                  description: 'Includes matching rules and library filters. Export request workflow blocks from their rule editors.',
+                 exports: [[filter ? 'Export library filter and connected rules' : 'Export rule', 'deletion-requests-rule.json', () =>
                      ruleDocument(filter ? rules.filter(r => filter.outputs.includes(r.id)) : [rule],
                          filter ? [filter] : connected.map(input => ({ ...input, outputs: [rule.id] })))]],
-                 guide: [filter ? 'Library input guide' : 'Automatic rule guide', () => window.RemovalCanvas.ruleGuide(filter ? 'Library input' : 'Automatic rule')]
+                 guide: [filter ? 'Saved filter guide' : 'Automatic rule guide', () => window.RemovalCanvas.ruleGuide(filter ? 'Saved filter' : 'Automatic rule')]
              });
-             const removeLabel = filter ? 'Remove library input' : 'Remove rule';
+             const removeLabel = filter ? 'Remove library filter' : 'Remove rule';
              const remove = button(removeLabel, async () => {
                  const current = epoch;
                  const message = filter
-                     ? 'Remove this library input and its connections when you save?'
+                     ? 'Remove this library filter and its connections when you save?'
                      : 'Remove this rule and its connections when you save?';
                  if (!await window.DeletionRequestsUI?.confirm(message, { confirmLabel: removeLabel, destructive: true })
                      || !active || current !== epoch || !remove.isConnected) return;
@@ -322,6 +367,7 @@
     }
     function showDraft() { const status = page.querySelector('[data-rule-draft]'); if (status) status.textContent = savedDraft && draftState() !== savedDraft ? 'Unsaved changes' : ''; }
     function sync(updateOverview = false) {
+        workflowUpdate?.();
         if (updateOverview) paintOverview();
         const editor = el('arRules'), next = JSON.stringify(ruleDocument(rules, filters), null, 2);
         if (editor.value === generatedJson) {
@@ -373,7 +419,7 @@
         if (revision === saved.revision) return true;
         const serverDraft = { enabled: saved.enabled, intervalHours: saved.intervalHours, rules: saved.rules, filters: saved.filters ?? null };
         const { result, conflicts } = window.DeletionRequestsUI.mergeDraft(JSON.parse(savedDraft), JSON.parse(draftState()),
-            serverDraft, { rules: 'Rules', filters: 'Library inputs', enabled: 'Enable scheduling', intervalHours: 'Check interval' });
+            serverDraft, { rules: 'Rules', filters: 'Library filters', enabled: 'Enable scheduling', intervalHours: 'Check interval' });
         if (conflicts.length) {
             newerRules = saved;
             el('arStatus').textContent = `Saved changes also affect: ${conflicts.join(', ')}. Your draft is still open. Export it before reloading saved rules to reconcile the changes.`;
@@ -391,7 +437,7 @@
         if (!active || loadPromise) return loadPromise;
         const generation = epoch, form = el('arForm'), retry = el('arRetry');
         form.inert = true; form.setAttribute('aria-busy', 'true');
-        if (revision === null) routingStatus.textContent = 'Loading routing…';
+        if (revision === null) routingStatus.textContent = 'Loading rules…';
         if (retry) retry.hidden = true;
         loadPromise = (async () => {
             try {
@@ -417,7 +463,7 @@
             } catch (error) {
                 if (active && generation === epoch && retry) {
                     retry.hidden = false;
-                    if (revision === null) routingStatus.textContent = 'Routing unavailable. Retry in Automatic rules.';
+                    if (revision === null) routingStatus.textContent = 'Could not load rules. Try again in Automation settings.';
                 }
                 throw error;
             } finally {
@@ -448,7 +494,7 @@
     const dialog = el('arNewCard'), addCard = el('arAddRule');
     const starterRuleName = 'Review older media';
     addCard.onclick = () => {
-        el('arNewType').value = 'rule';
+
         el('arNewTitle').value = starterRuleName;
         el('arNewDescription').value = '';
         dialog.showModal();
@@ -470,16 +516,11 @@
         pressedOutside = false;
         if (active && addCard.isConnected && !dialog.open) addCard.focus({ preventScroll: true });
     });
-    el('arNewType').onchange=() => {
-        const name = el('arNewTitle');
-        if (!name.value || name.value === starterRuleName) name.value = el('arNewType').value === 'rule' ? starterRuleName : '';
-    };
     el('arNewCancel').onclick=()=>dialog.close();
     el('arNewCreate').onclick=()=>{
         const title=el('arNewTitle');if(!title.reportValidity())return;
-        const type=el('arNewType').value;const card={id:newId(),name:title.value.trim(),description:el('arNewDescription').value};if(!card.name)return;
-        if(type==='filter')filters.push({...card,libraryId:firstLibrary(),predicate:defaultPredicate(),outputs:[],...cardPosition(filters.length)});
-        else rules.push({...card,targetScope:'season',enabled:false,reviewBeforeSubmission:true,match:'all',conditions:[{field:'added',operator:'older-days',value:90}],...cardPosition(rules.length,true)});
+        const type='rule';const card={id:newId(),name:title.value.trim(),description:el('arNewDescription').value};if(!card.name)return;
+        rules.push({...card,targetScope:'season',enabled:false,reviewBeforeSubmission:true,match:'all',conditions:[{field:'added',operator:'older-days',value:90}],...cardPosition(rules.length,true)});
         selected={kind:type,id:card.id};dialog.close();title.value='';el('arNewDescription').value='';render();
     };
     function ruleDocument(rules, filters) {
@@ -507,7 +548,7 @@
             // a library on another server for a rule without that reference.
             for (const rule of incoming.filter(rule => rule.libraryId)) {
                 let input = inputs.find(input => input.libraryId === rule.libraryId);
-                if (!input) { input = { id: newId(), name: 'Imported library input', libraryId: rule.libraryId, predicate: defaultPredicate(), outputs: [] }; inputs.push(input); }
+                if (!input) { input = { id: newId(), name: 'Imported library filter', libraryId: rule.libraryId, predicate: defaultPredicate(), outputs: [] }; inputs.push(input); }
                 input.outputs.push(rule.id);
             }
         }
@@ -518,17 +559,17 @@
         }
         rules = replace ? incoming : [...rules, ...incoming];
         filters = replace ? inputs : [...filters, ...inputs];
-        selected = incoming.length ? {kind:'rule',id:incoming[0].id} : inputs.length ? {kind:'filter',id:inputs[0].id} : null;
+        selected = incoming.length ? {kind:'rule',id:incoming[0].id} : null;
         generatedJson = el('arRules').value;
         render();
-        return 'Added disabled drafts. Check the library inputs and set up a request workflow for each rule that creates requests.';
+        return 'Added disabled drafts. Check the library filters and set up a request workflow for each rule that creates requests.';
     }
     const resetExchange = window.RemovalCanvas.jsonExchange(page.querySelector('[data-rule-exchange]'), {
-        title:'Import / export rules', label:'Rules and library inputs (JSON)', inputId:'arRules',
-        description:'Move matching rules and library inputs. Request workflows are exchanged separately in each rule’s editor.',
+        title:'Import / export rules', label:'Rules and library filters (JSON)', inputId:'arRules',
+        description:'Move matching rules and library filters. Request workflows are exchanged separately in each rule’s editor.',
         valid:()=>active && revision !== null && !mutationBusy && (ApiClient.accessToken?.() ?? null) === session,
         guide:['Automatic rules guide',()=>window.RemovalCanvas.ruleGuide('Automatic rules')],
-        exports:[['Export all rules and library inputs','deletion-requests-rules.json',()=>ruleDocument(rules,filters)]],
+        exports:[['Export all rules and libraries','deletion-requests-rules.json',()=>ruleDocument(rules,filters)]],
         imports:[['Add disabled drafts',importRules],['Replace draft', (document,current)=>importRules(document,current,true)]]
     });
     function showRuleProblem(kind, item, text, blockId) {
@@ -543,7 +584,7 @@
         return false;
     }
     function checkDraft() {
-        const invalidField = [...el('arRuleCards').querySelectorAll('input,select,textarea')].find(control => !control.validity.valid);
+        const invalidField = [...el('arRuleCards').querySelectorAll('input,select,textarea')].find(control => !control.closest('[data-workflow-settings]') && !control.validity.valid);
         if (invalidField) {
             const details = invalidField.closest('details');
             if (details) details.open = true;
@@ -612,12 +653,13 @@
         active=false;epoch++;live.clear();previewContext=null;testSessions.clear();edits.clear();layoutInitialized.clear();revision=null;dialog.close();el('arNewTitle').value='';el('arNewDescription').value='';editors.forEach(e=>e.dispose());editors=[];rules=[];filters=null;selected=null;savedNames.clear();savedDraft='';
         workspace.dispatchEvent(new CustomEvent('dq-rule-routing', { detail: null })); routingStatus.textContent = '';
         reviewHost.open = false; reviewHost.querySelector('[data-reviews]')?.remove();
-        generatedJson='';resetExchange();el('arRuleCards').replaceChildren();
+        workflowUpdate=undefined;generatedJson='';resetExchange();el('arRuleCards').replaceChildren();
     }
     page.addEventListener('viewhide',hide);
     page.addEventListener('dq-rules-hide',hide);
     workspace.addEventListener('dq-section', event => {
         if (event.detail.section === 'rules') {
+            workflowUpdate?.(true);
             previewContext?.schedule();
         } else live.clear();
     });

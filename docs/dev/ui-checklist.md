@@ -23,8 +23,8 @@ Backend changes also need this handoff when they alter frontend behaviour.
   As a member, try creating a private party with GlassFin and Purple Stained
   Glass. Confirm the selected visibility before inviting another tester.
 - **Deletion requests:** Switch Active / Closed / All and refresh. Check the
-  routing overview in both rule editors and the permission choices under
-  Manual rules. Verify the approval summary still shows the exact scope.
+  Rules overview and the permission choices under Manual rules & permissions.
+  Verify the approval summary still shows the exact scope.
 - **Delivery:** Check Discord's bot status beside Test connection. In
   Notifications, switch between Discord and signed webhook drafts and verify
   unavailable destinations stay disabled. Check inbox controls at phone width.
@@ -69,10 +69,10 @@ Backend changes also need this handoff when they alter frontend behaviour.
   selection must clear the typed confirmation. Check an empty search and a
   failed search. Check that switching accounts clears the previous search ID.
 - **Deletion Requests:** use the active count to return to
-  active requests, then use the Automatic rules and Manual rules tabs.
+  active requests, then open automatic and manual rules under Rules.
 
 - **Administrators:** In Jellyfin Light and Dark, try the switches in Account
-  Hub → Invitation settings, Deletion Requests → Automatic rules, Manual rules
+  Hub → Invitation settings, Deletion Requests → Rules
   and Connections, Discord Bridge, Notifications, and Private SyncPlay settings
   and Player Designer. Check narrow layouts, label clicks, Tab and Space, saved
   values after reopening, and the disabled states for missing integrations.
@@ -99,14 +99,14 @@ Backend changes also need this handoff when they alter frontend behaviour.
 
 ## 1.1 review
 
-- **Administrators, Deletion Requests:** Select a rule, library input, handler
-  and manual entry point from the routing overview. Check that the overview
-  stays above the tabs, retains its scroll position and highlights the selection
+- **Administrators, Deletion Requests:** Select automatic and manual rules
+  from the Rules overview. Check that the overview
+  stays below the tabs, retains its scroll position and highlights the selection
   while the page scrolls gently to the editor. Switch tabs and return to your
   draft. Open the JSON tools in both editors and check that the toolbar stays
   the same size. Repeat with a narrow window, keyboard navigation, Light and
   Dark, and the system reduced-motion setting.
-- **Administrators, Deletion Requests → Automatic rules:** Create a rule and check
+- **Administrators, Deletion Requests → Rules:** Create an automatic rule and check
   that **Target** starts at **Individual seasons**. Connect a TV library and use
   **Test rule** on two seasons of the same series with different viewing history.
   Verify the displayed series and season, the separate values, and the empty
@@ -164,9 +164,9 @@ The [numbered inventory](1.1-tasklist.md) records automated evidence and gaps.
    entry-point and artwork saves are reachable. Open **Delete
   handler** on a draft: **Cancel** should take focus, and Cancel, Escape or a
   backdrop click should return focus to the opener and preserve the draft.
-   The confirmation button names the action. In **Add rule or library input**,
+   The confirmation button names the action. In **Add automatic rule**,
    check Cancel, Escape and backdrop dismissal and confirm focus returns to
-   **Add rule or library input**. In **Manage rule**, check that **Remove rule**
+   **Add automatic rule**. In **Manage rule**, check that **Remove rule**
    asks before removing the rule and its connections from the draft. Check the
    `remaining_days` example in **Add variable**. Verify
    that collection entries and artwork update for a viewer with access,
@@ -415,13 +415,14 @@ For the suite wiring and state presentation:
   is not a verified connection. Deletion Requests task links should open Jellyfin's
   task details. Search a retained error by ID in its own plugin; a different
   plugin's tab should not find it. Regular users must not see administrator diagnostics.
-- In **Deletion Requests**, check that **Routing overview** expands with the
-  dashboard in Light and Dark, using only the page scrollbar. On a narrow
-  screen, check that cards stack and library inputs name their destination rules.
+- In **Deletion Requests**, compare the Manager navigation with Accounts and
+  Notifications in Light and Dark. Check **Automatic removal** against the
+  saved pause state. Cancel resume and verify the switch stays off.
+  In **Rules**, check both groups at desktop and phone widths.
   Open a card with mouse or keyboard; its editor opens and the card is
   highlighted. In **Manual rules**, search for synthetic accounts,
-  change a rule's **Match**, and check its permission and delay. In **Automatic
-  rules**, test a selected item and open **Edit request workflow**. Check that
+  change a rule's **Match**, and check its permission and delay. In an automatic
+  rule, test a selected item and review **Removal request settings**. Check that
   changing its delay or advanced blocks does not change a different rule.
   Check that **New card** is centred, **Arrange blocks** keeps the wires, and the
   block inspector closes when focus leaves. Open the inspector from a block
@@ -429,7 +430,8 @@ For the suite wiring and state presentation:
   Click or tap a block input and choose a compatible output without dragging.
   Check Escape closes the picker and returns focus. Drop an existing wire in
   empty space and verify it stays connected. Try editing library connections
-  from the rule's **Library inputs** section.
+  from the rule's **Jellyfin libraries** section. Check **Discard changes**
+  independently for workflow and automation drafts.
   Check **Save automation** and Ctrl/Cmd+S: renaming a draft saves directly;
   changing enabled automation or a live route prompts before applying. In the
   rule and handler test panels, check that active blocks and wires glow, inactive

@@ -13,9 +13,9 @@ for published upgrades.
 1. Open **Connections** and save only the providers you use. Test each saved
    connection before configuring removal. Add path mappings if Jellyfin and the
    provider use different folders for the same files.
-2. Open **Manual rules** to choose who can make a request and what happens next.
-3. Use **Automatic rules → Test** to preview matches. Open **Edit request
-   workflow** on a rule that creates requests to configure its delay and checks.
+2. Open **Rules → Manual rules & permissions** to choose who can make a request and what happens next.
+3. Select an automatic rule in **Rules** to choose Jellyfin libraries and test
+   matches. Configure delays and checks under **Removal request settings**.
 4. Use **Requests** to review requests and their status, and **Diagnostics** to
    troubleshoot failures.
 
@@ -23,8 +23,7 @@ for published upgrades.
 |---|---|
 | **Overview** | Request summary and setup |
 | **Requests** | Active requests, consent, required administrator approval and history |
-| **Automatic rules** | Connect library filters to rules, test matches, and configure what each rule does |
-| **Manual rules** | Set account permissions, delays and request workflows |
+| **Rules** | Choose libraries, test automatic matches, set manual permissions and configure request workflows |
 | **Connections** | Configure Radarr, Sonarr and optional Seerr |
 | **Artwork** | Edit artwork presets and sync or restore presentation |
 | **Diagnostics** | Review coverage, task status and failures |
@@ -40,7 +39,7 @@ synthetic example.
 
 | Exchange | What it moves |
 |---|---|
-| **Automatic rules → Import / export rules** | Matching rules and library inputs. [Restore the request workflow separately](../automatic-deletion-requests/README.md#move-rules-between-installations). |
+| **Rules → Import / export rules** | Matching rules and library selections. [Restore the request workflow separately](../automatic-deletion-requests/README.md#move-rules-between-installations). |
 | **Workflow blocks → Import / export workflow blocks** | The current rule's graph or selected blocks. Import adds blocks to a disabled draft; it does not copy rule permissions or save the draft. |
 | **Artwork → Import / export presets** | Preset designs for review. Check references on the destination before using them. |
 
