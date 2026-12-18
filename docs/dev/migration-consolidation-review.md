@@ -1,6 +1,11 @@
 # Published upgrade path
 
-## Jellyfin Manager v2
+## Jellyfin Manager v2.0.0
+
+The current published anchor is **v2.0.0**,
+`ded9c80a30f0746c4a7653124de795df5bf0e84e`. Queue state remains at `4`,
+rule-owned workflows at `1`, automatic rules at `2` and Diagnostics at `1`.
+Module selection and protected account security mail both ship at `1`.
 
 The replacement changes the Jellyfin plugin identity, not the store formats.
 The five modules open their original stores and retain the published revisions
@@ -21,7 +26,7 @@ access. A future version is rejected rather than overwritten.
 
 ## v1.3.1 settings, notifications and diagnostic retention
 
-The current published anchor is **v1.3.1**,
+The preceding published anchor was **v1.3.1**,
 `0134eb606936a83cb8ad34063eac41b069f43384`. Compared with v1.2.2, it changes web
 assets, validation, diagnostic cleanup and test infrastructure. Diagnostics
 continues to use schema `1`. No database, record or configuration version

@@ -7,7 +7,15 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 
 ## Current suite
 
-### Jellyfin Manager v2 candidate (2026-12-17 UTC)
+### Published Jellyfin Manager v2.0.0 (2026-12-17 UTC)
+
+- [v2.0.0](https://github.com/someRandomDude-a/jellyfin-plugins/releases/tag/v2.0.0)
+  points to `ded9c80a30f0746c4a7653124de795df5bf0e84e`. The protected
+  [release workflow](https://github.com/someRandomDude-a/jellyfin-plugins/actions/runs/50100178040)
+  passed and published 15 assets. All three public catalogs list Manager
+  `2.0.0.0` for Jellyfin ABI `12.4.0.0`. Downloaded Linux x64, Linux ARM64
+  and Windows x64 ZIPs matched their catalog checksums and GitHub SHA-256 digests.
+  See the [published format revisions](migration-consolidation-review.md).
 
 - Compact controls: the local suite passed 2,202 .NET checks with one
   live Arr fixture skipped. After correcting the unread announcement and
@@ -31,7 +39,7 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
   opened with installed defaults and a mocked enabled profile at 390px with
   captured skin styles. No live SMTP delivery or provider acceptance.
 
-- Published baseline rechecked: v1.3.1 at `0134eb606936a83cb8ad34063eac41b069f43384`.
+- Upgrade input rechecked: v1.3.1 at `0134eb606936a83cb8ad34063eac41b069f43384`.
   The Linux x64 fixture verifies all five published ZIP digests before loading
   them, seeds party settings and inbox data, replaces only binaries while
   stopped, and checks the result on startup and again after restart. It checks
@@ -46,8 +54,7 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
   unavailable on a future selection version without rewriting it. This is not
   an exhaustive subset or historical-data matrix. Previously disabled modules
   with retained stores require an explicit stopped-server selection.
-- Stable publication requires protected exact-source validation and approval.
-  No live Discord, production, hardware or universal skin acceptance.
+- No live Discord, production, hardware or universal skin acceptance.
 - Chromium opened all five dashboard sections and switched Diagnostics from
   deletion tasks to notifications. The inbox and party popouts opened and
   closed at 390 and 1280 CSS pixels with captured GlassFin 01.14.3 and Purple
