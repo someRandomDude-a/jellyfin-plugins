@@ -101,11 +101,11 @@ const { openBrowserRelay } = require('./browser-relay.cjs');
             };
             const openRules = async () => {
                 const tabs = page.locator('[data-suite-plugin="deletion-queue"]');
-                await tabs.getByRole('tab', { name: 'Automatic rules', exact: true }).click();
+                await tabs.getByRole('tab', { name: 'Rules', exact: true }).click();
                 await page.locator('#arAddRule').waitFor();
             };
             page.on('request', request => {
-                if (/\/DeletionQueue\/admin\/rules(?:[/?]|$)/.test(request.url()) && request.method() === 'PUT')
+                if (/\/DeletionQueue\/admin\/(?:rules|workflows\/rules)(?:[/?]|$)/.test(request.url()) && request.method() === 'PUT')
                     writes.push(request.method());
             });
             try {
