@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "timestamp": "2026-12-18T18:30:15.6864894Z",
+        "changelog": "See the GitHub release notes for changes and compatibility.",
+        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v3.1.0/JellyfinManager-3.1.0.0-win-x64.zip",
+        "checksum": "cfbd891b6ea00681fbc99947175d76ea",
+        "targetAbi": "12.4.0.0",
+        "version": "3.1.0.0"
+      },
+      {
         "changelog": "See the GitHub release notes for changes and compatibility.",
         "timestamp": "2026-12-17T16:41:50.4262324Z",
         "checksum": "a8496c1d79834647ce59921a15ab3625",
