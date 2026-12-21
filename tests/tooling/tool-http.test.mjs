@@ -41,7 +41,7 @@ test('bounded tool transfer succeeds and reports the stage and byte count', asyn
     assert.match(result.stdout, /Fetching fixture/); assert.match(result.stdout, /Received fixture/);
 });
 test('tool requests identify the bootstrap client to official download services',async()=>{
-    let agent;const result=await fixture((request,response)=>{agent=request.headers['user-agent'];response.end('verified later');});
+    let agent;const result=await fixture((request,response)=>{agent=request.headers['user-agent'];response.end('verified later');},{timeoutSeconds:3});
     assert.equal(result.code,0,result.stderr);assert.equal(agent,'JellyfinSuite-ToolBootstrap');
 });
 test('metadata mode emits only JSON text, never internal Task return values', async () => {
