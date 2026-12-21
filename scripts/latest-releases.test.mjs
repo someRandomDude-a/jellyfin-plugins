@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { describeRelease, discoverTargets, requireJellyfinSdk, downloadSecurity, jellyfinTarget, validateSnapshot, saveTargets, loadTargets, assertRuntimeVersion, freshDockerArguments } from './latest-releases.mjs';
 import { contractFingerprint } from './reviewed-contracts.mjs';
+import { buildRadarrFixture } from './radarr-fixture.mjs';
 import { mkdir, mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,6 +20,21 @@ test('test software follows current stable metadata rather than hard-coded versi
 test('disposable tools cannot run a stale locally cached mutable image', () => {
     assert.deepEqual(freshDockerArguments(['run', '--rm', 'python:alpine']), ['run', '--pull=always', '--rm', 'python:alpine']);
     assert.deepEqual(freshDockerArguments(['logs', 'owned-container']), ['logs', 'owned-container']);
+});
+test('Radarr requires one exact stable application archive and verifies its bytes before building', async () => {
+    const name = 'Radarr.master.9.1.2.3.linux-musl-core-x64.tar.gz';
+    const url = `https://github.com/Radarr/Radarr/releases/download/v9.1.2.3/${name}`;
+    const asset = { name, browser_download_url: url, digest: 'sha256:' + 'b'.repeat(64) };
+    const describe = assets => describeRelease('radarr', { tag_name: 'v9.1.2.3', assets });
+    for (const assets of [[], [asset,asset], [{...asset,digest:null}], [{...asset,browser_download_url:'https://example.invalid/archive'}]])
+        assert.throws(() => describe(assets), /authenticated Radarr/);
+    const target = { ...describe([asset]), platform:'linux/amd64', imageDigest:'lscr.io/linuxserver/radarr@sha256:'+'c'.repeat(64) };
+    assert.equal(target.sha256,'b'.repeat(64));
+    await assert.rejects(buildRadarrFixture({...target, imageDigest:'untrusted:latest'}, 'fixture', assert.fail), /Unexpected Radarr/);
+    await assert.rejects(buildRadarrFixture(target,'fixture', async address => {
+        assert.equal(address,url);
+        return { ok:true, url, body:new Response('incorrect archive').body };
+    }), /digest mismatch/);
 });
 test('draft, prerelease, ambiguous and unchecked Security assets are rejected', () => {
     for (const release of [{ tag_name: 'v1.2', prerelease: true }, { tag_name: 'v1.2', draft: true }, { tag_name: 'main' }]) assert.throws(() => describeRelease('jellyfin', release));

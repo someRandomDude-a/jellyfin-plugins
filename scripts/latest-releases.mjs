@@ -25,6 +25,14 @@ export function describeRelease(name, release, { jellyfinMajor = 12 } = {}) {
     const version = releaseVersion(release.tag_name);
     const result = { repository: project.repository, version, tag: release.tag_name, releaseId: release.id, publishedAt: release.published_at };
     if (project.image) result.image = project.image.endsWith(':latest') ? project.image : project.image + ':' + (name === 'seerr' ? 'v' : '') + version;
+    if (name === 'radarr') {
+        const asset = `Radarr.master.${version}.linux-musl-core-x64.tar.gz`;
+        const url = `https://github.com/Radarr/Radarr/releases/download/${result.tag}/${asset}`;
+        const matches = (release.assets || []).filter(item => item.name === asset);
+        if (matches.length !== 1 || matches[0].browser_download_url !== url || !/^sha256:[a-f0-9]{64}$/.test(matches[0].digest))
+            throw Error('Expected one authenticated Radarr stable Linux musl x64 archive');
+        Object.assign(result, { asset, downloadUrl: url, sha256: matches[0].digest.slice(7) });
+    }
     if (name === 'security') {
         const assets = (release.assets || []).filter(asset => new RegExp('^Jellyfin\\.Plugin\\.TwoFactorAuth.*-jf' + jellyfinMajor + '\\.zip$').test(asset.name));
         if (assets.length !== 1 || !/^sha256:[a-f0-9]{64}$/.test(assets[0].digest || '')) throw Error('Latest Security must publish one SHA-256-authenticated jf' + jellyfinMajor + ' asset');

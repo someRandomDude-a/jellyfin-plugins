@@ -6,12 +6,14 @@ import { setTimeout } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { ensureTargets, assertRuntimeVersion, freshDockerArguments } from './latest-releases.mjs';
+import { buildRadarrFixture } from './radarr-fixture.mjs';
 const docker=(...args)=>execFileSync('docker',freshDockerArguments(args),{encoding:'utf8',stdio:['ignore','pipe','pipe'],maxBuffer:2*1024*1024}).trim();
 const targets=[['sonarr','8989'],['radarr','7878']];
 const env={...process.env};
 const suffix = randomUUID().slice(0, 8), owned = [];
 const network = 'suite-metadata-' + suffix;
 let networkCreated = false;
+let radarrImage;
 // undici can wait on unreferenced handles during early API startup on Windows.
 const keepAlive = setInterval(() => {}, 1000);
 try {
@@ -21,11 +23,14 @@ try {
  env.SUITE_TEST_TARGETS = process.env.SUITE_TEST_TARGETS;
  env.SUITE_TEST_RUN_ID = process.env.SUITE_TEST_RUN_ID;
  env.SUITE_JELLYFIN_PROPS = join(dirname(process.env.SUITE_TEST_TARGETS), 'Jellyfin.Latest.props');
+ const fixtureTag = 'suite-radarr:' + randomUUID();
+ await buildRadarrFixture(releases.radarr, fixtureTag);
+ radarrImage = fixtureTag;
  docker('network', 'create', '--label', 'jellyfin.suite.metadata-test=' + suffix, network);
  networkCreated = true;
  for(const [source,port]of targets){
     const name='suite-metadata-'+source+'-'+suffix;
-     docker('create', '--name', name, '--network', network, '--label', 'jellyfin.suite.metadata-test=' + suffix, '-p', '127.0.0.1::' + port, '-v', '/config', '--tmpfs', '/test-media', releases[source].imageDigest);
+      docker('create', '--name', name, '--network', network, '--label', 'jellyfin.suite.metadata-test=' + suffix, '-p', '127.0.0.1::' + port, '-v', '/config', '--tmpfs', '/test-media', source === 'radarr' ? radarrImage : releases[source].imageDigest);
     owned.push(name); docker('start', name);
     let config;
     for (let attempt=0; attempt<90; attempt++) {
@@ -66,6 +71,9 @@ console.log('PASS synthetic Sonarr/Radarr real API metadata provider reads; no d
     const cleanup = [];
     for (const name of owned.reverse()) {
         try { docker('rm', '-f', '-v', name); } catch { cleanup.push(name); }
+    }
+    if (radarrImage) {
+        try { docker('image', 'rm', radarrImage); } catch { cleanup.push(radarrImage); }
     }
     if (networkCreated) {
         try { docker('network', 'rm', network); } catch { cleanup.push(network); }

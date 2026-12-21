@@ -163,7 +163,12 @@ node scripts/test-combinations.mjs --packages=artifacts/current-candidate --secu
 - `node scripts/seerr-api-integration.mjs --packages=<linux-x64-package-directory>`
   checks current Seerr/Jellyfin APIs and the installed Account Hub lifecycle.
   `node scripts/metadata-arr-acceptance.mjs` exercises GET-only provider reads
-  on isolated latest Sonarr/Radarr with synthetic data.
+  on isolated latest Sonarr/Radarr with synthetic data. The Radarr test image
+  uses the LinuxServer base pinned by digest and the official GitHub stable
+  Linux musl x64 application archive. The run verifies the archive SHA-256
+  before building, checks the running API version, and removes the temporary
+  image after the test. Publication rechecks both upstream digests. This fixture
+  does not approve a Radarr version for removal.
 - Queue artwork tests retain original bytes/pointers, restoration, administrator
   conflicts, hostile-template bounds and disk exhaustion. Renderer safety is not
   visual acceptance. SyncPlay retains actual guest/session/media/SDK boundaries.
