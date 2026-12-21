@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "changelog": "See the GitHub release notes for changes and compatibility.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v3.2.1/JellyfinManager-3.2.1.0-linux-arm64.zip",
+        "checksum": "ba9f0be7db93444a2fc0da1d519c8c47",
+        "timestamp": "2026-12-21T11:30:03.6479361Z",
+        "version": "3.2.1.0"
+      },
+      {
         "targetAbi": "12.4.0.0",
         "timestamp": "2026-12-21T10:17:55.7665943Z",
         "sourceUrl": "https://github.com/someRandomDude-a/jellyfin-plugins/releases/download/v3.2.0/JellyfinManager-3.2.0.0-linux-arm64.zip",
