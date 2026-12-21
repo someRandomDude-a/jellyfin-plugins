@@ -14,6 +14,7 @@ const turn = () => new Promise(resolve => setImmediate(resolve));
 async function fixture(presets = {}, http = false) {
     const dom = new JSDOM('<div id="deletionQueueAdmin"><section id="dqPresentation"><div data-presentation-editor></div><p data-presentation-status></p></section></div>', { url: http ? 'http://fixture.invalid/' : 'https://fixture.invalid/', runScripts: 'outside-only' });
     const w = dom.window, calls = []; let confirmed = true;
+    w.HTMLElement.prototype.scrollIntoView ??= () => {};
     let settings = { revision: 7, collectionName: 'Pending removal', collectionEnabled: false, overlaysEnabled: false, portrait: template, landscape: template, ...presets };
     const create = w.document.createElement.bind(w.document);
     w.document.createElement = (tag, type) => { if (type !== undefined) type.toLowerCase(); return create(tag); };
@@ -199,7 +200,9 @@ test('invalid layer text focuses its layout without saving the artwork draft', a
     layer.dispatchEvent(new f.w.Event('change', { bubbles: true }));
     await f.click('Save preset');
     assert.equal(doc.activeElement, layer);
-    assert.equal(doc.querySelector('[role="tab"][aria-selected="true"]').textContent, 'Landscape');
+    const editor = layer.closest('[data-artwork-layout="landscape"]');
+    assert.ok(editor && !editor.hidden);
+    assert.ok([...editor.querySelectorAll('button')].some(button => button.textContent === 'Add variable'));
     assert.match(doc.querySelector('section[aria-labelledby="dqPresetTitle"]').textContent, /unmatched braces/);
     assert.equal(f.calls.filter(call => call.method === 'PUT').length, 0);
     assert.equal(layer.value, '{remaining days}');

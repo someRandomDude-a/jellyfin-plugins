@@ -47,14 +47,35 @@ public sealed class PrivateSyncPlayManager : ISyncPlayManager, IDisposable
                 throw new PartyException(400, $"A group name of 1–{Party.MaxNameLength} characters is required.");
             var max = capacity ?? config.MaxViewers;
             if (max < 1 || max > config.MaxViewers) throw new PartyException(400, "Invalid viewer limit.");
-            // Native NewGroup already joins THIS session and seeds its current
-            // playback/queue, emitting GroupJoined and state-specific updates.
-            // A second JoinGroup here would duplicate/reset the native handoff.
+            // NewGroup joins the creator. Never join a second time.
             token.ThrowIfCancellationRequested();
             var group = _inner.NewGroup(session, request, CancellationToken.None);
             _store.RemoveSession(session.Id);
             var party = _store.Create(group.GroupId, session.UserId, session.Id, effective, max, group.GroupName);
             party.PlaybackAnchor = _groups?.Anchor(party.Id);
+            // Jellyfin Web can report progress without a queue. If native creation
+            // left it empty, use SyncPlay's SetNewQueue path for the current item.
+            if (_groups is not null && party.PlaybackAnchor is { ItemId: var queued } && queued == Guid.Empty
+                && session.FullNowPlayingItem is { } item && item.Id != Guid.Empty
+                && session.NowPlayingItem?.Id == item.Id && _groups.ContainsSession(party.Id, session.Id))
+            {
+                var position = Math.Max(0, session.PlayState.PositionTicks ?? 0);
+                var paused = session.PlayState.IsPaused;
+                try
+                {
+                    _inner.HandleRequest(session, new PlayGroupRequest([item.Id], 0, position), CancellationToken.None);
+                    // SyncPlay checks live media access and may reject the queue without throwing.
+                    if (_groups.Anchor(party.Id)?.ItemId != item.Id)
+                        throw new PartyException(409, "Could not share this video. Check access and try again.");
+                    if (paused) _inner.HandleRequest(session, new PauseGroupRequest(), CancellationToken.None);
+                    party.PlaybackAnchor = _groups.Anchor(party.Id);
+                }
+                catch
+                {
+                    EndParty(party.Id);
+                    throw;
+                }
+            }
             return group;
         }
     }
@@ -166,8 +187,17 @@ public sealed class PrivateSyncPlayManager : ISyncPlayManager, IDisposable
     {
         lock (_store.Gate)
         {
-            try { _inner.LeaveGroup(session, request, cancellationToken); }
-            finally { _store.RemoveSession(session.Id); }
+            cancellationToken.ThrowIfCancellationRequested();
+            // Navigation can cancel the HTTP request while Jellyfin sends GroupLeft.
+            // Finish that handoff, and retain membership if the native leave failed.
+            try { _inner.LeaveGroup(session, request, CancellationToken.None); }
+            catch
+            {
+                if (_groups is not null && _groups.SessionGroup(session.Id) is null)
+                    _store.RemoveSession(session.Id);
+                throw;
+            }
+            _store.RemoveSession(session.Id);
         }
     }
     public List<GroupInfoDto> ListGroups(SessionInfo session, ListGroupsRequest request)

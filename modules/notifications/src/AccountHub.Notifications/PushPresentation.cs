@@ -29,7 +29,7 @@ public sealed class PushPresentation(NotificationStore store, INotificationHost 
             var entry=Current(target.User,request.NotificationId,await host.IsAdministratorAsync(target.User,ct));
             if(entry is null || !await host.CanAccessNotificationAsync(target.User,entry,ct)) throw Missing();
             var catalogs=service.CatalogForOpen();var preferences=store.Preferences(target.User);
-            if(entry.Severity!="critical" && (!NotificationService.Enabled(preferences,entry,"in-app",NotificationService.DefaultsFor(entry,catalogs)?.InApp??true) || !NotificationService.CategoryEnabled(preferences,entry,"in-app"))) throw Missing();
+            if(!NotificationService.InboxEnabled(preferences,entry,NotificationService.DefaultsFor(entry,catalogs))) throw Missing();
             if (NotificationDeliveryModes.PushUrgency(NotificationService.Importance(preferences, entry, NotificationService.DefaultsFor(entry, catalogs)?.Importance)) is null) throw Missing();
             var presented=NotificationService.Present(entry,catalogs);
             string? image=null;
@@ -39,7 +39,7 @@ public sealed class PushPresentation(NotificationStore store, INotificationHost 
             // revoking media/admin access must not publish a stale projection.
             if(!store.PushSettings().Enabled || store.PushTarget(target.Id)!=target || !await host.UserExistsAsync(target.User,ct) || Current(target.User,request.NotificationId,await host.IsAdministratorAsync(target.User,ct))?.EventId!=entry.EventId || !await host.CanAccessNotificationAsync(target.User,entry,ct)) throw Missing();
             preferences=store.Preferences(target.User);
-            if(entry.Severity!="critical"&&(!NotificationService.Enabled(preferences,entry,"in-app",NotificationService.DefaultsFor(entry,catalogs)?.InApp??true)||!NotificationService.CategoryEnabled(preferences,entry,"in-app"))||NotificationDeliveryModes.PushUrgency(NotificationService.Importance(preferences,entry,NotificationService.DefaultsFor(entry,catalogs)?.Importance)) is null)throw Missing();
+            if(!NotificationService.InboxEnabled(preferences,entry,NotificationService.DefaultsFor(entry,catalogs))||NotificationDeliveryModes.PushUrgency(NotificationService.Importance(preferences,entry,NotificationService.DefaultsFor(entry,catalogs)?.Importance)) is null)throw Missing();
             var source=entry.Source switch {"account-hub"=>"Account Hub","deletion-queue"=>"Deletion Requests","private-syncplay"=>"Private SyncPlay","jellyfin-security"=>"Security","discord-bridge"=>"Discord Bridge","notifications"=>"Jellyfin",_=>"Jellyfin"};
             var fallback = "Open Jellyfin to review this update.";
             if (entry.Source is "notifications" or "account-hub")

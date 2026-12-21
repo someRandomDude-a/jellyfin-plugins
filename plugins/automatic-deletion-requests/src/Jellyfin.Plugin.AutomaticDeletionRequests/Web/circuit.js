@@ -646,7 +646,7 @@
 Use native JSON. Share a synthetic or redacted example. Do not share passwords, API keys, session tokens, personal history or production paths. Do not invent library or Jellyfin user IDs. Ask for JSON plus a short explanation of what will and will not match.
 
 ## Documents
- - Rule set: { "version":2, "format":"deletion-requests-rules", "rules":[rule], "filters":[filter] }. Set targetScope to "season", "series" or "movie" on each rule. Version 1 rules keep their original movies-and-whole-series scope. Include every rule referenced by a library filter's outputs array, or use [] to import it disconnected. A filter has id, name, libraryId (a local Jellyfin library GUID), predicate (a rule without targetScope) and outputs (rule IDs). A disabled predicate means no extra filter: items still have to be in that library. Any independently matching connected library filter may qualify.
+ - Rule set: { "version":2, "format":"deletion-requests-rules", "rules":[rule], "filters":[filter] }. Set targetScope to "season", "series", "movie", "movie-season" or null (movies and entire series). Version 1 rules keep their original movies-and-whole-series scope. Include every rule referenced by a library filter's outputs array, or use [] to import it disconnected. A filter has id, name, libraryId (a local Jellyfin library GUID), predicate (a rule without targetScope) and outputs (rule IDs). A disabled predicate means no extra filter: items still have to be in that library. Any independently matching connected library filter may qualify.
 - Rule: { "id":"rule-id", "name":"Rule name", "enabled":false, "match":"all", "conditions":[condition] }. At least one declared condition is required, even with a circuit. A circuit, when present, controls evaluation. A flat rule uses "all" (AND) or "any" (OR). Select a library before enabling. reviewBeforeSubmission:true stages candidates for review. noMatchDays (1–365, default 30) sets the expiry window after a confirmed miss.
 - A saved enabled rule can submit a request or change presentation when run. Submission review is separate from consent and administrator approval, and only Deletion Requests dispatches removal. Radarr handles movies and Sonarr handles whole series or seasons after opt-in and exact verification. Seerr supplies optional requester metadata.
 - Import custom block takes a complete reusable circuit: { "version":3, "nodes":[node], "zoom":1, "panX":0, "panY":0 }. After import, place it from the palette and connect its Boolean output. Each node has id, kind, x, y and inputs (source node IDs). Use "metadata" with source and no inputs, "condition" with condition and matching metadata input, and one "delete" result with one Boolean input. No "start" node in formats 2 or 3. Nested "custom" nodes have a circuit and no inputs. A custom block cannot run arbitrary code or access the parent graph.
@@ -900,7 +900,15 @@ ${catalog().map(f=>`- ${f.id}: ${f.label} (${f.source}, ${f.type}${f.unit?', '+f
             stage.querySelector(`[data-route-target="${CSS.escape(id)}"] button`)?.focus({ preventScroll: true });
         }
         const sync=()=>{rule.conditions=conditions(g);changed();edits.record();};
-        const transform=()=>{viewport.scrollTop=viewport.scrollLeft=0;stage.style.transform=`translate(${g.panX}px,${g.panY}px) scale(${g.zoom})`;};
+        const transform=()=>{
+            viewport.scrollTop=viewport.scrollLeft=0;
+            stage.style.transform=`translate(${g.panX}px,${g.panY}px) scale(${g.zoom})`;
+            viewport.workflowView?.(g);
+        };
+        viewport.moveToWorkflow=({panX,panY,zoom})=>{
+            Object.assign(g,{panX,panY,zoom});
+            transform();
+        };
         const save=()=>{
             for (const literal of g.nodes.filter(n => n.kind === 'value')) {
                 const [first, ...rest] = valueTargets(literal).map(n => valueContract(n.condition));
@@ -1237,6 +1245,20 @@ ${catalog().map(f=>`- ${f.id}: ${f.label} (${f.source}, ${f.type}${f.unit?', '+f
                     block.append(el('p',connected?f.label:'Connect a metadata output'));
                     control(block,c.field,catalog().map(field=>[field.id,field.source+' · '+field.label]),field=>{if(!bindField(n,0,field))return;n.condition={field,operator:ops(field)[0],value:defaultValue(field,ops(field)[0])};n.valueInput=false;n.inputs=n.inputs.slice(0,1);save();render();},'Metadata field');
                     if(connected){
+                        const provider=raw.source==='radarr'?'sonarr':raw.source==='sonarr'?'radarr':null;
+                        const equivalent=provider && definition(provider+'.'+c.field.split('.')[1]);
+                        if(equivalent && equivalent.source===provider && equivalent.type===raw.type && equivalent.unit===raw.unit &&
+                            !c.referenceField && !c.usersField && !n.valueInput && !['id','qualityProfileId'].includes(c.field.split('.')[1])){
+                            btn(block,'Copy for '+(provider==='radarr'?'movies':'series'),()=>{
+                                const needsSource=!g.nodes.some(m=>m.kind==='metadata'&&m.source===provider);
+                                if(g.nodes.length+(needsSource?2:1)>128){notice('Circuit limit: 128 blocks.');return;}
+                                const clone={id:id(),kind:'condition',condition:{...copy(c),field:equivalent.id},inputs:[''],
+                                    x:n.x,y:n.y+block.offsetHeight+48};
+                                if(!bindField(clone,0,equivalent.id))return;
+                                g.nodes.push(clone);selected=clone.id;save();render();
+                                notice('Comparison copied. Connect its output to use it.');
+                            });
+                        }
                         const conversions=raw.conversions||(raw.type==='date'?['age-days','age-hours','difference-days','difference-hours']:raw.type==='list'?['count']:[]);
                          if(c.field==='jellyfin.lastPlayedAt')control(block,c.usersField||'',[['','All media activity'],...catalog().filter(userField).map(f=>[f.id,f.label])],v=>{if(v&&!bindField(n,1,v))return;delete c.referenceField;delete c.conversion;n.valueInput=false;if(v)c.usersField=v;else delete c.usersField;n.inputs=n.inputs.slice(0,v?2:1);c.operator='older-days';c.value=30;save();render();},'Last played user source');
                          if(!c.usersField&&conversions.length)control(block,c.conversion||'none',[['none','Use original value'],...conversions.map(v=>[v,({'age-days':'Age → days (now − date)','age-hours':'Age → hours (now − date)','difference-days':'Subtract another date → days','difference-hours':'Subtract another date → hours',count:'List → item count','text-number':'Text → number (strict)','boolean-number':'Boolean → number (true = 1)','unix-seconds':'Date → Unix seconds'})[v]||v])],v=>{delete c.referenceField;n.valueInput=false;n.inputs=n.inputs.slice(0,1);if(v==='none'){delete c.conversion;c.operator=ops(c.field)[0];c.value=defaultValue(c.field,c.operator);}else{c.conversion=v;c.operator='greater';c.value=30;if(v.startsWith('difference-')){c.referenceField=c.field;n.inputs.push('');}}save();render();},'Metadata conversion');

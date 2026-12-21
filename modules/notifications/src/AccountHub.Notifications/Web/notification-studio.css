@@ -8,8 +8,31 @@
 .notificationSimulatedImage .material-icons { font-size: 2rem; opacity: .6; }
 .notificationSimulatedImage small { padding-inline: .3rem; font-size: .75rem; }
 .notificationTypeCatalog { min-width: 0; margin-block: 1rem; }
+.suiteAdmin .notificationLibraryFields { border:0; margin:0; padding:0; min-width:0; }
+.notificationLibraryFields [role=status] { font-size:.9em; margin:.5rem .25rem; }
 .notificationTypeCatalog > summary { padding-block: .75rem; font-weight: 600; cursor: pointer; }
-.notificationPluginCatalog, .notificationRegisteredType { min-width: 0; margin-block: .5rem; border: 1px solid color-mix(in srgb, currentColor 20%, transparent); border-radius: .6rem; }
+.notificationPluginCatalog { min-width: 0; border-block-start: 1px solid var(--suite-line); }
+.notificationTypeCatalog [hidden] { display:none!important; }
+[data-notification-editor] > .suiteCard > :is(summary,h3) > .material-icons { color:var(--suite-accent); vertical-align:middle; margin-inline-end:.55rem; font-size:1.25em; }
+.notificationTypeCatalog .notificationSearch { margin-block:.6rem; }
+.notificationTypeCatalog .notificationSearch label { font-size:.9em; }
+.notificationTypeCatalog .notificationSearch input { width:100%; box-sizing:border-box; }
+.suiteAdmin .notificationPluginCatalog > summary { display:flex; align-items:center; gap:.45rem; border-radius:.6rem; }
+.suiteAdmin .notificationPluginCatalog > summary::before { content:''; width:.42rem; height:.42rem; flex:none; border:solid currentColor; border-width:0 2px 2px 0; transform:rotate(-45deg); margin-inline-end:.35rem; }
+.suiteAdmin .notificationPluginCatalog[open] > summary::before { transform:rotate(45deg); }
+.suiteAdmin .notificationPluginCatalog > summary .notificationCount { margin-inline-start:auto; margin-inline-end:0; }
+.suiteAdmin .notificationPluginCatalog[open] > summary { background:var(--suite-surface); }
+.suiteAdmin .notificationTypeDefaults { align-items:center; }
+.suiteAdmin .notificationTypeDefaults > button { align-self:center; }
+.suiteAdmin [data-notification-editor] > .suiteCard > h3 { display:flex;align-items:center; }
+.suiteAdmin [data-notification-editor] > .suiteCard > .fieldDescription { line-height:1.45; font-size:.92em; }
+.notificationPluginCatalog > summary:hover { background:var(--suite-surface); }
+.notificationPluginCatalog > summary .notificationCount, .notificationSetting header small { display:inline-block; border-radius:2rem; padding:.2em .7em; background:color-mix(in srgb,var(--suite-accent) 16%,transparent); font-weight:600; }
+.notificationSetting header small[data-off=true] { background:var(--suite-surface); }
+.notificationSetting header { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; }
+.notificationSetting header h4 { margin:0; overflow-wrap:anywhere; font-size:1rem; }
+.notificationSetting .notificationRegisteredType > summary { padding:.25rem 0; font-size:.9em; font-weight:600; }
+.notificationSetting .notificationRegisteredType > fieldset { margin:.5rem 0; padding:0; }
 .notificationPluginCatalog > summary, .notificationRegisteredType > summary { padding: .75rem; cursor: pointer; overflow-wrap: anywhere; }
 .notificationPluginCatalog > summary > span:first-of-type, .notificationRegisteredType > summary > span { font-weight: 600; }
 .notificationPluginCatalog > summary > *, .notificationRegisteredType > summary > * { margin-inline-end: .75rem; }
@@ -23,6 +46,30 @@
 .notificationTypeDefaults > *, .notificationTypePresentation > * { min-width: 0; margin-block: 0; }
 .notificationTypeSection .notificationTypeDefaults .inputContainer, .notificationTypeSection .notificationTypeDefaults .selectContainer, .notificationTypeSection .notificationTypeDefaults .checkboxContainer, .notificationTypeSection .notificationTypePresentation .inputContainer, .notificationTypeSection .notificationTypePresentation .selectContainer, .notificationTypeSection .notificationTypePresentation .checkboxContainer { margin-block: 0; }
 .notificationTypeDefaults > button { align-self: end; justify-self: start; }
+.notificationPluginCatalog { container-type:inline-size; }
+.suiteAdmin .notificationDefaultsTable { margin-bottom:.75rem; table-layout:fixed; }
+.suiteAdmin .notificationDefaultsTable thead th { text-align:center; padding:.5rem .25rem; }
+.suiteAdmin .notificationDefaultsTable thead th:first-child { width:28%; text-align:start; }
+.suiteAdmin .notificationDefaultsTable thead th:nth-last-child(2) { width:21%; }
+.suiteAdmin .notificationDeliveryRow > :is(th,td) { padding:.55rem .3rem; vertical-align:middle; border:0; }
+.suiteAdmin .notificationDeliveryRow > td { text-align:center; }
+.suiteAdmin .notificationDefaultsTable .notificationSetting > tr:has(input:checked) { background:transparent; }
+.suiteAdmin .notificationSetting > tr + tr > td { padding:.15rem .4rem .6rem; }
+.suiteAdmin .notificationDeliveryRow :is(.checkboxContainer,.selectContainer) { margin:0; }
+.suiteAdmin .notificationDeliveryRow .selectArrowContainer { display:none; }
+.suiteAdmin .notificationDeliveryRow select.emby-select { appearance:auto; padding-inline-end:.4rem; width:100%; min-width:0; }
+.suiteAdmin .notificationDeliveryRow button.raised { margin:0; padding:.55rem; white-space:normal; }
+@container (min-width: 53rem) {
+    .notificationDeliveryRow .checkboxContainer label span, .notificationDeliveryRow .selectLabel { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden; }
+}
+@container (max-width: 52.999rem) {
+    .suiteAdmin .notificationDefaultsTable, .notificationDefaultsTable :is(tbody,tr,td,th) { display:block; }
+    .notificationDefaultsTable thead { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden; }
+    .suiteAdmin .notificationSetting { margin-bottom:.6rem; padding:.5rem; border-radius:.7rem; background:var(--suite-surface); }
+    .suiteAdmin .notificationDeliveryRow > td { padding:.12rem .3rem; text-align:start; }
+    .suiteAdmin .notificationDeliveryRow .checkboxContainer label { display:flex; width:100%; flex-direction:row-reverse; justify-content:space-between; }
+    .suiteAdmin .notificationDeliveryRow .selectContainer { margin-block:.4rem; }
+}
 .notificationTypeBehavior > summary { cursor: pointer; padding-block: .75rem; font-weight: 600; }
 .notificationStudio { container-type: inline-size; min-width: 0; margin-block: 1rem; border: 1px solid color-mix(in srgb, currentColor 20%, transparent); border-radius: .7rem; overflow: hidden; background: var(--theme-background-color, var(--jf-palette-background-paper, transparent)); }
 .notificationStudioHeader { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; padding: 1rem; border-block-end: 1px solid color-mix(in srgb, currentColor 15%, transparent); }

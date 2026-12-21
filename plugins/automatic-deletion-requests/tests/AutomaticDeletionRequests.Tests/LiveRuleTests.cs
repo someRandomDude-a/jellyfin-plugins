@@ -19,6 +19,13 @@ namespace AutomaticDeletionRequests.Tests;
 
 public sealed class LiveRuleTests
 {
+    [Fact]
+    public void MixedMovieAndSeasonTargetsNeverSelectWholeSeries()
+    {
+        Assert.Equal(new[] { BaseItemKind.Movie, BaseItemKind.Season }, RuleTargets.Kinds("movie-season"));
+        Assert.Equal(new[] { BaseItemKind.Movie, BaseItemKind.Series }, RuleTargets.Kinds(null));
+        Assert.Throws<InvalidOperationException>(() => RuleTargets.Kinds("mixed"));
+    }
     public class Proxy : DispatchProxy {
         public Func<MethodInfo, object?[], object?> Call = null!;
         protected override object? Invoke(MethodInfo? method, object?[]? args) => Call(method!, args ?? []);

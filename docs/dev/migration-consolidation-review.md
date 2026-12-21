@@ -2,6 +2,10 @@
 
 ## Manager 3.1 indexed storage
 
+The current published anchor is **v3.1.0**,
+`a85301829f045142a08a5e901d6615baa525ed2a`. It ships queue SQLite revision 2
+and automatic rules SQLite revision 1. Both transitions below are published.
+
 Rechecked the published release inventory and v2.0.0 tag at
 `ded9c80a30f0746c4a7653124de795df5bf0e84e`. The published journal uses
 full-state and heartbeat events (SQLite revision 1). After authenticating
@@ -36,7 +40,7 @@ one new revision. Unpublished development formats are not upgrade inputs.
 
 ## Jellyfin Manager v2.0.0
 
-The current published anchor is **v2.0.0**,
+The previous published anchor was **v2.0.0**,
 `ded9c80a30f0746c4a7653124de795df5bf0e84e`. Queue state remains at `4`,
 rule-owned workflows at `1`, automatic rules at `2` and Diagnostics at `1`.
 Module selection and protected account security mail both ship at `1`.

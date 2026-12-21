@@ -354,7 +354,7 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
                   PreferencesRevision = state.Preferences.GetValueOrDefault(u.Id)?.Revision ?? 0 }).ToArray(),
               Proposals = proposals, ActivityEvidence = includeDiagnostics ? state.Activity.TakeLast(500).ToArray() : null,
                ProposalProgress = proposals.ToDictionary(p => p.Id, p => QueueRules.Project(state, p, caller.Id, now, QueueRuntime.DirectArrExecutionIntegrated)
-                   with { CanApprove = QueueRules.AdministratorApprovalConfigured(state, p) }),
+                   with { CanApprove = QueueRules.AdministratorApprovalConfigured(state, p), CanRemoveNow = CanRemoveNow(state,p) }),
              AdministratorApprovalSnapshots = proposals.Where(p => includeDiagnostics || !p.Terminal && p.Claim is null)
                  .ToDictionary(p => p.Id, p => QueueRules.AdministratorSnapshot(state, p)),
             MonitoringLimits = new { Accounts = 500, Proposals = 200, Activity = 500 },
@@ -364,15 +364,21 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
     }
 
     [HttpGet("admin/requests")]
-    public IActionResult AdminRequests([FromQuery] string view = "active", [FromQuery] int skip = 0, [FromQuery] int take = 25)
+    public IActionResult AdminRequests([FromQuery] string view = "active", [FromQuery] int skip = 0, [FromQuery] int take = 25,
+        [FromQuery] string source = "all")
     {
         var caller = identity.Caller(User, administrator: true);
-        if (view is not ("active" or "closed" or "all") || skip < 0 || take is < 1 or > 50)
+        if (view is not ("active" or "closed" or "all") || source is not ("all" or "manual" or "automatic") ||
+            skip < 0 || take is < 1 or > 50)
             throw new QueueException("InvalidPagination");
         var state = runtime.ReadForEvaluation();
         var now = clock.GetUtcNow();
         foreach (var proposal in state.Proposals) QueueRules.Expire(state, proposal, now);
         var matches = state.Proposals.Where(p => view == "all" || p.Terminal == (view == "closed"))
+            .Where(p => source == "all" || (p.Contributions.Count == 0
+                ? p.RequiresAutomaticRuleValidation == (source == "automatic")
+                : p.Contributions.Any(c => (p.Terminal || c.Active) &&
+                    (c.Kind == RequestContributionKind.Automatic) == (source == "automatic"))))
             .OrderByDescending(p => view == "closed" ? p.ClosedAt ?? p.CreatedAt : p.CreatedAt).ThenBy(p => p.Id)
             .Skip(skip).Take(take + 1).ToArray();
         var proposals = matches.Take(take).ToArray();
@@ -381,7 +387,8 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
             Proposals = proposals,
             More = matches.Length > take,
             ProposalProgress = proposals.ToDictionary(p => p.Id, p => QueueRules.Project(state, p, caller.Id, now, QueueRuntime.DirectArrExecutionIntegrated)
-                with { CanApprove = QueueRules.AdministratorApprovalConfigured(state, p) }),
+                with { CanApprove = QueueRules.AdministratorApprovalConfigured(state, p), CanRemoveNow = CanRemoveNow(state,p),
+                    NextDelay = RequestWorkflowRules.NextDelay(state, p, now) }),
             AdministratorApprovalSnapshots = proposals.Where(p => !p.Terminal && p.Claim is null && targets.Accessible(caller.Id, p))
                 .ToDictionary(p => p.Id, p => QueueRules.AdministratorSnapshot(state, p))
         });
@@ -560,6 +567,61 @@ public sealed class QueueController(QueueRuntime runtime, LiveIdentity identity,
             return QueueRules.ResetAllUserPermissions(state, body.Revision);
         });
         return Ok(new { ResetCount = count });
+    }
+
+    public sealed record RemoveNowBody(Guid CommandId, long Revision, string Snapshot, bool ConfirmRemoval);
+
+    private static bool CanRemoveNow(QueueState state, Proposal p) =>
+        QueueRuntime.DirectArrExecutionIntegrated && p.Status == ProposalStatus.Ready && p.Claim is null &&
+        p.Target.ArrTarget is not null && ArrRemovalRules.ExecutionEnabled(state, p.Target);
+
+    public sealed record AdvanceBody(Guid CommandId, long Revision, string Snapshot, bool ConfirmAdvance);
+
+    [HttpPost("admin/proposals/{id:guid}/advance")]
+    public async Task<IActionResult> Advance(Guid id, AdvanceBody body, [FromServices] SeerrExecutionGateway gateway,
+        [FromServices] RequestWorkflowService workflows, CancellationToken ct)
+    {
+        var caller = identity.Caller(User, administrator: true);
+        if (!body.ConfirmAdvance || body.CommandId == Guid.Empty) throw new QueueException("ConfirmationRequired");
+        Proposal Reviewed(QueueState state)
+        {
+            var p = QueueRules.Find(state, id);
+            if (identity.Caller(User, administrator: true).Id != caller.Id || !targets.Accessible(caller.Id, p))
+                throw new QueueException("NotFound");
+            if (p.Terminal || p.Claim is not null || p.Status is ProposalStatus.Ready or ProposalStatus.Uncertain ||
+                p.Revision != body.Revision || QueueRules.AdministratorSnapshot(state, p) != body.Snapshot ||
+                QueueRules.HistoricalMediaNeedsReview(p)) throw new QueueException("RevisionChanged");
+            return p;
+        }
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(45));
+        var preflight = await gateway.PreflightAsync(Reviewed(runtime.ReadForEvaluation()), budget.Token);
+        if (preflight.ProposalRevision != body.Revision) throw new QueueException("RevisionChanged");
+        runtime.Write(body.CommandId, caller.Id.ToString(), "AdministratorEvaluation", state =>
+        {
+            budget.Token.ThrowIfCancellationRequested();
+            var current = Reviewed(state);
+            QueueRules.Evaluate(state, current, preflight.Evidence, clock.GetUtcNow());
+            workflows.Evaluate(state, current);
+            current.Revision++;
+            return true;
+        });
+        return NoContent();
+    }
+
+    [HttpPost("admin/proposals/{id:guid}/remove-now")]
+    public async Task<IActionResult> RemoveNow(Guid id, RemoveNowBody body, [FromServices] SeerrExecutionGateway gateway, CancellationToken ct)
+    {
+        var caller = identity.Caller(User, administrator: true);
+        if (!body.ConfirmRemoval || !QueueRuntime.DirectArrExecutionIntegrated) throw new QueueException("ConfirmationRequired");
+        void RequireAccess(Proposal p)
+        {
+            if (identity.Caller(User, administrator: true).Id != caller.Id || !targets.Accessible(caller.Id, p))
+                throw new QueueException("NotFound");
+        }
+        await new ExecutionCoordinator(runtime, gateway, clock).ExecuteReviewedAsync(id,
+            new(body.CommandId, caller.Id, body.Revision, body.Snapshot, RequireAccess), ct);
+        return NoContent();
     }
 
     [HttpPost("admin/proposals/{id:guid}/reconcile")]

@@ -30,7 +30,7 @@ const { openBrowserRelay } = require('./browser-relay.cjs');
             page.on('pageerror', () => errors.push('Native page error'));
             const id = '22222222-2222-2222-2222-222222222222';
             const item = '11111111111111111111111111111111';
-            let pending = true;
+            let pending = true, removalReads = 0;
             try {
                 await page.route('**/DeletionQueue/**', async route => {
                     const request = route.request(), path = new URL(request.url()).pathname;
@@ -52,6 +52,7 @@ const { openBrowserRelay } = require('./browser-relay.cjs');
                     }
                     if (path.endsWith('/me/notices')) return route.fulfill({ json: [] });
                     if (path.endsWith('/me/integration')) return route.fulfill({ json: { isAdministrator: true, deviceBell: false } });
+                    if (path.endsWith('/removal')) removalReads++;
                     if (path.endsWith('/removal')) return route.fulfill({ json: { canPropose: true, proposals: [{ id, status: 'Blocked', revision: 7,
                         ownSnapshot: 'reviewed-snapshot', ownAnswer: 1, canConsent: true, canUndo: false }] } });
                     if (path.endsWith('/admin/approvals')) return route.fulfill({ json: pending ? [{ id, title: 'Synthetic approval', status: 'Blocked',
@@ -65,6 +66,20 @@ const { openBrowserRelay } = require('./browser-relay.cjs');
                 // The injection flag is set before native session restoration.
                 // Wait for the authenticated integration, not merely script load.
                 await page.locator('.dq-local-shortcut').waitFor();
+                if (name === 'queue-consent') {
+                    await page.evaluate(item => {
+                        const player = document.createElement('div');
+                        player.id = 'videoOsdPage';
+                        player.innerHTML = '<button class="btnMore itemAction"></button><div class="actionSheet"><div class="actionSheetScroller"></div></div>';
+                        player.firstChild.dataset.id = item;
+                        document.body.append(player);
+                        player.firstChild.click();
+                    }, item);
+                    await page.locator('.dq-local-shortcut').waitFor({ state: 'detached' });
+                    await page.locator('#videoOsdPage').evaluate(player => player.remove());
+                    await page.locator('.dq-local-shortcut').waitFor();
+                    assert.equal(removalReads, 0, 'Player menu commands must not query removal eligibility');
+                }
                 const sent = page.waitForResponse(response => response.request().method() === 'POST' &&
                     response.url().includes('/' + id + '/')).then(response => ({ response }), error => ({ error }));
                 if (name === 'queue-consent') {

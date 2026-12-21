@@ -61,6 +61,14 @@ public sealed class HubHost(IServiceProvider services, HubStore store, ExternalC
         if (string.IsNullOrEmpty(info.Token)) throw new SecurityFailure("unauthorized", 401);
         return new(info.UserId, info.Token, trusted);
     }
+    internal async Task RequireEmailRecoveryAsync(Guid target, CancellationToken ct)
+    {
+        if (!await UserExistsAsync(target, ct) || await IsAdministratorAsync(target, ct)
+            || !await LocalPasswordFlowsAllowedAsync(ct)
+            || await services.GetRequiredService<ISecuritySessionVerification>().IsLockedOutAsync(target, ct) is not false)
+            throw new SecurityFailure("reset_verification_unavailable", 403);
+    }
+
     public async Task RequireResetSessionAsync(HttpContext context, Guid target, CancellationToken ct)
     {
         var caller = await RequireCallerAsync(context, false, ct);

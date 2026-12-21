@@ -12,11 +12,12 @@ require a verified account link in **Accounts**.
 
 1. Select **Send test notification** and open the Jellyfin notification bell.
 2. Open the bell's **Settings** to choose which notices you receive.
-3. To notify members of new movies or episodes, enable **Library events** and
-   select the libraries to include. Members receive notices only for titles they
+3. In **Library events**, switch on future additions, choose movies or episodes
+   and switch on the libraries to include. **All libraries** includes future
+   libraries. Select **Save library events**. Members receive notices only for titles they
    can access and library categories they enabled.
 4. To customize a card, open **Notification types**, choose a plugin and
-   notification type, then open **Notification Studio**. Examples are never sent.
+   notification type, then open **Preview & layout → Notification Studio**. Examples are never sent.
 5. To set up Discord or webhook delivery, use **Delivery routes**. Check
    **Diagnostics → Delivery history** if a notification does not arrive.
 

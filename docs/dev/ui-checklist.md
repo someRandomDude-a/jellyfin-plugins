@@ -13,19 +13,46 @@ Backend changes also need this handoff when they alter frontend behaviour.
 
 ## Suite settings and notices
 
-- **Manager:** In light and dark themes, follow Account settings and the
-  guest player shortcut. Try Tab and arrow keys, a touch screen and reduced
+- **Manager:** In light and dark themes, check that Manager opens Accounts,
+  all six navigation links work and Diagnostics lists each module.
+  Try Tab and arrow keys, a touch screen and reduced
   motion. Short choices should show their selected value without opening a
   menu. Check narrow screens with larger text and a long account name.
+  In People, expand **Manage** with Enter and confirm the secondary actions
+  belong to the selected row. Switch Diagnostics sources by keyboard and touch.
+- **Discord:** Review the account, signup and watch party permission groups.
+  Check defaults, inherited values, explicit overrides and discarded drafts.
+  In an authorized test guild only, check private `/help` topics, `/link`
+  account review, signup buttons, party join limits and relative expiration.
+  Verify playback remains absent unless explicitly shared.
 - **Watch parties:** Change Public / Private, save, then reopen. Check
   disallowed combinations, bulk overrides and guest limits. In the guest
   designer, switch Fit / Wide / Narrow without changing the saved layout.
   As a member, try creating a private party with GlassFin and Purple Stained
   Glass. Confirm the selected visibility before inviting another tester.
-- **Deletion requests:** Switch Active / Closed / All and refresh. Check the
-  Rules overview and the permission choices under Manual rules & permissions.
-  Verify the approval summary still shows the exact scope.
+- **Deletion requests:** Switch Active / Closed / All and filter by source.
+  Check the empty result, a long title and a populated queue at phone width.
+  Verify that Refresh status and Refresh requests each update their own section.
+  Check Manual & permissions, then Automatic. Review mixed targets, matches,
+  exclusions, the shared canvas and the stacked artwork editors. Verify the
+  exact scope and delay on a synthetic request. Check and advance must retain
+  unmet safety checks. Never point a test at a real removal provider.
+- **Playback:** As a member, check for a single Watch parties launcher, no
+  removal actions during playback and consistent pause, seek, join and leave.
+  As an administrator, check All requesters in the request menu title bar.
+- **Discord:** Check command defaults and individual overrides. Discard a
+  draft and verify channel and announcement switches. Keep the bot offline.
+- **Sign-in:** With email recovery enabled on a synthetic mail fixture,
+  try Reset password by email. Confirm the same response for unknown and
+  verified addresses, rate limiting, expiry and single use.
 - **Delivery:** Check Discord's bot status beside Test connection. In
+  Discord and Notifications, check that toggles stay inside their tracks.
+  Search notification types by plugin and name, clear the search and verify
+  an unsaved layout remains intact. Check the delivery defaults beside each
+  type and expand Preview & layout to edit its appearance. In Library events,
+  switch movies, episodes and individual libraries, then save and reopen.
+  Clearing every library must block saving until a library or All libraries
+  is selected. Check that Discord announcements still require explicit libraries. In
   Notifications, switch between Discord and signed webhook drafts and verify
   unavailable destinations stay disabled. Check inbox controls at phone width.
 

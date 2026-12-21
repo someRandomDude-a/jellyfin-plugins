@@ -10,6 +10,21 @@ namespace DiscordBridge.Tests;
 public sealed class PermissionTests : IDisposable
 {
     private readonly string directory = Path.Combine(Path.GetTempPath(), "DiscordBridge.Permission.Tests", Guid.NewGuid().ToString("N"));
+    [Fact] public void GuildCommandsReflectGlobalRestrictionsAndNativeOverrides()
+    {
+        var config = new Configuration();
+        Assert.False(BridgePermissions.Advertise(config,"invite"));
+        Assert.False(BridgePermissions.Advertise(config,"obsolete"));
+        config.Permissions.Users[Guid.NewGuid()] = new() { ["invite.create"]=true, ["signup.verify"]=true };
+        config.Permissions.Defaults["signup.verify"]=false;
+        Assert.True(BridgePermissions.Advertise(config,"invite"));
+        Assert.False(BridgePermissions.Advertise(config,"verify-signup"));
+        config.EnableSelfServiceCommands=false;
+        Assert.False(BridgePermissions.Advertise(config,"invite"));
+        Assert.True(BridgePermissions.Advertise(config,"watchparty"));
+        config.EnableWatchPartyCommands=false;
+        Assert.False(BridgePermissions.Advertise(config,"watchparty"));
+    }
     [Fact] public void SensitiveDelegationIsDeniedByDefaultAndUnknownActionsNeverGrant()
     {
         var config = new Configuration();

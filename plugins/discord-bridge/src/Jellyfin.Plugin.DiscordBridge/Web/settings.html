@@ -18,15 +18,15 @@
         <div class="bridgeActions"><button type="button" is="emby-button" class="emby-button button-flat bridgeTestConnection"><span class="emby-button-foreground">Test connection</span></button><p data-help-for=".bridgeTestConnection">Checks saved bot settings without sending messages.</p></div>
         </div>
          <p class="bridgeConnectionResult" role="status"></p>
-         <p class="bridgeDeliveryLink" hidden><a href="#/configurationpage?name=Notifications">Manage Discord routes and signed webhooks in Notifications</a></p>
+         <p class="bridgeDeliveryLink" hidden><a href="#/configurationpage?name=Notifications">Notification routes &amp; webhooks ↗</a></p>
         <div class="checkboxContainer" data-help="Let people link or unlink their accounts, check the link, request recovery and create signup invitations if allowed. Requires Account Hub. Discord roles don't grant Jellyfin access."><label><input type="checkbox" role="switch" class="bridgeSelfService" aria-describedby="bridgeIdentityReason" disabled/><span>Enable account commands</span></label><p id="bridgeIdentityReason" class="fieldDescription bridgeIdentityReason">Checking Account Hub…</p></div>
         <div class="checkboxContainer" data-help="Let people send watch-party invitations from Discord. Requires Account Hub and Private SyncPlay. Jellyfin still checks access to the video."><label><input type="checkbox" role="switch" class="bridgeWatchParty" aria-describedby="bridgePartyReason" disabled/><span>Enable watch-party commands</span></label><p id="bridgePartyReason" class="fieldDescription bridgePartyReason">Checking Private SyncPlay…</p></div>
       </fieldset>
-       <details class="suiteCard"><summary>Discord permissions</summary><fieldset class="bridgeSection" aria-label="Discord permissions">
+       <details class="suiteCard"><summary>Command permissions</summary><fieldset class="bridgeSection" aria-label="Discord permissions">
         <p class="fieldDescription" data-help-for="#bridgePermissionUser">Choose what everyone can do, or set a different rule for one user. Jellyfin access rules still apply.</p>
-        <div class="inputContainer"><label class="inputLabel" for="bridgePermissionSearch">Find a Jellyfin user</label><input is="emby-input" id="bridgePermissionSearch" class="bridgePermissionSearch" type="search" autocomplete="off"/></div>
+        <div class="bridgeFieldGrid"><div class="inputContainer"><label class="inputLabel" for="bridgePermissionSearch">Find a Jellyfin user</label><input is="emby-input" id="bridgePermissionSearch" class="bridgePermissionSearch" type="search" autocomplete="off"/></div>
         <div class="selectContainer"><label class="selectLabel" for="bridgePermissionUser">Edit permissions for</label><select is="emby-select" id="bridgePermissionUser" class="bridgePermissionUser"><option value="">Defaults for all users</option></select></div>
-        <p class="bridgePermissionStatus fieldDescription" role="status"></p>
+        </div><p class="bridgePermissionStatus fieldDescription" role="status"></p>
         <div class="bridgePermissionRows"></div>
         <div class="bridgeActions"><button is="emby-button" class="emby-button raised bridgePermissionReset" type="button" hidden><span class="emby-button-foreground">Use defaults</span></button><button is="emby-button" class="emby-button button-flat bridgePermissionDiscard" type="button"><span class="emby-button-foreground">Discard permission edits</span></button></div>
        </fieldset></details>
@@ -41,14 +41,16 @@
       <div class="inputContainer"><label class="inputLabel" for="bridgeInviteMaxExpiry">Maximum expiry (minutes)</label><input is="emby-input" id="bridgeInviteMaxExpiry" class="bridgeInviteMaxExpiry" type="number" min="15" max="43200" required/></div></div></fieldset>
        <fieldset class="bridgeSection" data-bridge-feature="watchparty"><legend>Watch-party invitations · /watchparty</legend><p data-help-details="How invitations are shared">Uses an active or recent playback device. Posts in the current approved channel, or sends a DM if you select a user.</p>
        <div class="checkboxContainer" data-help="Let people invite guests without Jellyfin accounts. The person inviting must also have permission in Private SyncPlay."><label><input role="switch" class="bridgePartyGuests" type="checkbox"/><span>Allow guest invitations</span></label></div><div class="bridgeFieldGrid">
-      <div class="inputContainer"><label class="inputLabel" for="bridgePartyUses">Party invitation uses</label><input is="emby-input" id="bridgePartyUses" class="bridgePartyUses" type="number" min="1" max="100" required/></div>
-       <div class="inputContainer"><label class="inputLabel" for="bridgePartyExpiry">Party expiry (minutes)</label><input is="emby-input" id="bridgePartyExpiry" class="bridgePartyExpiry" type="number" min="1" max="1440" required/></div></div></fieldset></details>
+      <div class="inputContainer"><label class="inputLabel" for="bridgePartyUses">Default and maximum joins</label><input is="emby-input" id="bridgePartyUses" class="bridgePartyUses" type="number" min="1" max="100" required/></div>
+       <div class="inputContainer"><label class="inputLabel" for="bridgePartyExpiry">Default and maximum minutes</label><input is="emby-input" id="bridgePartyExpiry" class="bridgePartyExpiry" type="number" min="1" max="1440" required/></div></div></fieldset></details>
        <details class="suiteCard"><summary>Library announcements</summary><fieldset class="bridgeSection" aria-label="Library announcements">
        <p class="bridgeLibraryStatus fieldDescription" role="status"></p>
        <div class="checkboxContainer"><label><input type="checkbox" role="switch" class="bridgeLibraryEnabled"/><span>Announce new library additions</span></label></div>
-      <div class="checkboxContainer"><label><input type="checkbox" role="switch" class="bridgeLibraryEpisodes"/><span>Announce new episodes</span></label></div>
-      <div class="checkboxContainer"><label><input type="checkbox" role="switch" class="bridgeLibraryMovies"/><span>Announce new movies</span></label></div>
-        <div class="selectContainer" data-help="Choose the libraries whose new movies or episodes may be posted."><label class="selectLabel" for="bridgeLibraryFolders">Libraries to announce</label><select is="emby-select" id="bridgeLibraryFolders" class="bridgeLibraryFolders" multiple size="5"></select></div>
+     <div class="bridgeNoticeChoices">
+       <label><input type="checkbox" role="switch" class="bridgeLibraryEpisodes"/><span>Episodes</span></label>
+       <label><input type="checkbox" role="switch" class="bridgeLibraryMovies"/><span>Movies</span></label>
+     </div>
+        <table class="suiteSwitchTable" aria-label="Libraries to announce"><thead><tr><th scope="col">Libraries to announce</th><th scope="col">Enabled</th></tr></thead><tbody class="bridgeLibraryFolders"></tbody></table>
          <fieldset class="bridgeChannelSelection"><legend>Announcement channels</legend><div class="bridgeLibraryChannels"></div><p class="bridgeLibraryChannelStatus" role="status"></p></fieldset>
         <div class="checkboxContainer"><label><input type="checkbox" role="switch" class="bridgeLibraryDisclosure"/><span>Share titles and episode details with all channel members</span></label></div>
         <div class="checkboxContainer" data-help="Uploads the movie poster or episode image to Discord. Give the bot Attach Files permission. If Jellyfin has no usable artwork, the announcement still posts."><label><input type="checkbox" role="switch" class="bridgeLibraryArtwork"/><span>Share artwork with all channel members</span></label></div>
@@ -104,6 +106,24 @@
       }
      .discordBridgePage .bridgeSection + .bridgeSection { margin-block-start: .75rem; }
      .discordBridgePage .bridgeBotControls { display:flex; flex-wrap:wrap; align-items:center; gap:.25rem 1rem; }
+     .discordBridgePage .bridgeNoticeChoices {display:flex;flex-wrap:wrap;gap:.5rem 1.25rem;margin-block:.65rem;}
+     .discordBridgePage :is(.bridgeNoticeChoices,.bridgeLibraryChannels) label {display:inline-flex;align-items:center;gap:.5rem;cursor:pointer;}
+     .discordBridgePage .bridgePermissionRows {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr));gap:1rem;align-items:start;}
+     .discordBridgePage .bridgePermissionRows section {min-width:0;}
+     .discordBridgePage .bridgePermissionRows h3 {margin:.4rem 0;padding:.55rem .7rem;border-radius:.55rem;background:var(--suite-surface);}
+     .discordBridgePage .bridgePermissionRows .selectLabel {cursor:pointer;overflow-wrap:anywhere;}
+     .discordBridgePage .bridgePermissionRows input[role=switch] {cursor:pointer;}
+     .discordBridgePage .bridgeSettings {max-width:none;}
+     .discordBridgePage .bridgeBotControls {background:var(--suite-surface);border-radius:.75rem;padding:.35rem .65rem;}
+     .discordBridgePage .bridgeBotState {font-size:.9em;}
+     .discordBridgePage .bridgeDeliveryLink {font-size:.92em;}
+     .discordBridgePage .bridgeSettings .bridgeChannelSelection {border:1px solid var(--suite-line);border-radius:.75rem;padding:.55rem .85rem;}
+     .discordBridgePage .bridgeSettings .bridgeEmbedPreview {border-radius:.65rem;background:var(--suite-surface);}
+     .discordBridgePage .bridgeSettings .bridgeEmbedPreview strong {line-height:1.5;}
+     .discordBridgePage .bridgeSettings select:not(.suiteChoiceInput) {appearance:auto;padding-inline-end:.4rem;}
+     .discordBridgePage .bridgePermissionRows .selectContainer {display:flex;align-items:center;gap:.5rem;margin:0;padding:.55rem 0;border-bottom:1px solid color-mix(in srgb,currentColor 18%,transparent);}
+     .discordBridgePage .bridgePermissionRows .selectLabel {flex:1;margin:0;}
+     .discordBridgePage .bridgePermissionRows select {width:auto;max-width:53%;}
      .discordBridgePage .bridgeBotControls > :is(.bridgeActions,.bridgeBotState,.checkboxContainer) { margin:0; }
      .discordBridgePage .bridgeBotControls .bridgeActions { margin-inline-start:auto; }
      .discordBridgePage .bridgeSection legend { font-size: 1.2em; font-weight: 600; margin-block-end: .5rem; }
@@ -146,7 +166,7 @@
        container.replaceChildren();
        for (const id of new Set([...allowed, ...announcementChannels])) {
          const label = document.createElement('label'), input = document.createElement('input');
-         input.type = 'checkbox'; input.value = id; input.checked = announcementChannels.has(id);
+         input.type = 'checkbox'; input.setAttribute('role','switch'); input.value = id; input.checked = announcementChannels.has(id);
          label.append(input, document.createTextNode(selections.has(id) ? id : id + ' (no longer approved)'));
          input.onchange = () => {
            if (input.checked) announcementChannels.add(id);
@@ -248,11 +268,29 @@
        const user = get('PermissionUser').value, rows = get('PermissionRows'); rows.replaceChildren();
        const rules = user ? permissions.users[user] || {} : permissions.defaults;
        get('PermissionReset').hidden = get('PermissionReset').disabled = !user;
+       const groups = new Map();
+       for (const name of ['Account commands', 'Signup invitations', 'Watch parties']) {
+         const group = document.createElement('section'), title = document.createElement('h3');
+         title.textContent = name; group.append(title); groups.set(name,group);
+       }
        permissionActions.forEach((action, index) => {
+         if(user && ['help','signup.verify'].includes(action.id))return;
+         const group = groups.get(action.id.startsWith('party.') ? 'Watch parties' :
+             action.id.startsWith('invite.') || action.id === 'signup.verify' ? 'Signup invitations' : 'Account commands');
          const box = document.createElement('div'); box.className = 'selectContainer';
          const label = document.createElement('label'); label.className = 'selectLabel'; label.htmlFor = 'bridgePermissionAction' + index; label.textContent = action.name;
          const select = document.createElement('select'); select.id = label.htmlFor; select.className = 'emby-select'; select.setAttribute('is', 'emby-select'); select.dataset.permission = action.id;
          const fallback = permissions.defaults[action.id] ?? action.defaultAllowed;
+         if(!user){
+           const toggle=document.createElement('input');
+           toggle.type='checkbox';toggle.id=label.htmlFor;toggle.dataset.permission=action.id;
+           toggle.setAttribute('role','switch');toggle.checked=fallback;
+           toggle.onchange=()=>{
+             permissions.defaults[action.id]=toggle.checked;
+             get('PermissionStatus').textContent='Unsaved permission changes.';
+           };
+           box.dataset.help=action.description;box.append(label,toggle);group.append(box);return;
+         }
          const choices = user ? [['inherit', 'Inherit (' + (fallback ? 'Allow' : 'Deny') + ')'], ['allow', 'Allow'], ['deny', 'Deny']] : [['allow', 'Allow'], ['deny', 'Deny']];
          for (const [value, text] of choices) { const option = document.createElement('option'); option.value = value; option.textContent = text; select.append(option); }
          select.value = user && !(action.id in rules) ? 'inherit' : (rules[action.id] ?? action.defaultAllowed) ? 'allow' : 'deny';
@@ -266,8 +304,9 @@
             get('PermissionStatus').textContent = 'Unsaved permission changes.';
          };
           box.dataset.help = action.description;
-          box.append(label, select); rows.append(box);
+          box.append(label, select); group.append(box);
        });
+       for (const group of groups.values()) if (group.children.length > 1) rows.append(group);
      }
       function renderPermissionUsers(updateRows = true) {
        const select = get('PermissionUser'), selected = select.value, search = get('PermissionSearch').value.toLocaleLowerCase(), users = new Map(permissionUsers.map(user => [user.id, user.name]));
@@ -353,10 +392,20 @@
         get('TokenActions').hidden = !data.tokenConfigured;
         get('Clear').checked = false;
       const folders = get('LibraryFolders'), selected = new Set(data.settings.libraryIds || []); folders.replaceChildren();
-      for (const item of data.libraryFolders || []) { const option = document.createElement('option'); option.value = item.id; option.textContent = item.name; option.selected = selected.has(item.id); folders.append(option); selected.delete(item.id); }
-      for (const id of selected) { const option = document.createElement('option'); option.value = id; option.textContent = 'Previously selected library (currently unavailable): ' + id; option.selected = true; folders.append(option); }
       const unavailable = data.libraryStatus !== 'available' || !(data.libraryFolders || []).length;
-      get('LibraryEnabled').disabled = unavailable && !data.settings.libraryAnnouncementsEnabled; folders.disabled = unavailable;
+      function libraryRow(id, name, checked) {
+          const row = folders.insertRow(), head = document.createElement('th'), label = document.createElement('label');
+          const input = document.createElement('input'), target = document.createElement('label');
+          input.type = 'checkbox'; input.setAttribute('role','switch'); input.value = id;
+          input.checked = checked; input.disabled = unavailable;
+          input.id = 'bridgeLibraryChoice' + folders.rows.length;
+          label.htmlFor = input.id; label.textContent = name;
+          head.scope = 'row'; head.append(label); row.append(head);
+          target.append(input); row.insertCell().append(target);
+      }
+      for (const item of data.libraryFolders || []) libraryRow(item.id, item.name, selected.delete(item.id));
+      for (const id of selected) libraryRow(id, 'Unavailable saved library · ' + id, true);
+      get('LibraryEnabled').disabled = unavailable && !data.settings.libraryAnnouncementsEnabled;
        get('LibraryStatus').textContent = unavailable ? 'Add a library in Dashboard → Libraries, scan it, then reload.' : '';
        const libraryHealth = get('LibraryHealth'); libraryHealth.replaceChildren();
         if (data.libraryHealth) { const details = document.createElement('details'), summary = document.createElement('summary'), pre = document.createElement('pre'); details.className='suiteCard';summary.textContent = 'Library announcements';pre.tabIndex=0;pre.setAttribute('aria-label','Library announcement diagnostics');const text=JSON.stringify(data.libraryHealth,null,2);if(window.SuiteAdminUI)window.SuiteAdminUI.renderCode(pre,text,'json');else pre.textContent=text;details.append(summary, pre); libraryHealth.append(details); }
@@ -395,7 +444,8 @@
           const epoch = loadEpoch; save.disabled = true;get('Confirm').value='CONFIRM ACCOUNT HUB CHANGE';
         try { const limits={};for(const [field,key]of [['InviteDefaultUses','inviteDefaultUses'],['InviteMaxUses','inviteMaxUses'],['InviteDefaultExpiry','inviteDefaultExpiryMinutes'],['InviteMaxExpiry','inviteMaxExpiryMinutes'],['PartyUses','watchPartyUses'],['PartyExpiry','watchPartyExpiryMinutes']])limits[key]=Number(get(field).value);
          const token = get('Token').value || null, clearToken = get('Clear').checked;
-          const data = await request('PUT', { revision, settings: { enabled: get('Enabled').checked, enableSelfServiceCommands: get('SelfService').checked, enableWatchPartyCommands: get('WatchParty').checked, ...limits, watchPartyGuests:get('PartyGuests').checked, permissions, publicServerUrl: get('Url').value, guildId: get('Guild').value, allowedChannelIds, libraryAnnouncementsEnabled: get('LibraryEnabled').checked, libraryEpisodes: get('LibraryEpisodes').checked, libraryMovies: get('LibraryMovies').checked, libraryChannelIds: [...announcementChannels], libraryIds: [...get('LibraryFolders').selectedOptions].map(option => option.value), libraryDisclosureAcknowledged: get('LibraryDisclosure').checked, libraryArtworkEnabled: get('LibraryArtwork').checked, libraryEmbedTemplateV1: embedInput.value.trim() ? embedInput.value : null }, token, clearToken, stepUp: { code: get('Proof').value }, confirmation: get('Confirm').value });
+          const libraryIds = [...get('LibraryFolders').querySelectorAll('input:checked')].map(input => input.value);
+          const data = await request('PUT', { revision, settings: { enabled: get('Enabled').checked, enableSelfServiceCommands: get('SelfService').checked, enableWatchPartyCommands: get('WatchParty').checked, ...limits, watchPartyGuests:get('PartyGuests').checked, permissions, publicServerUrl: get('Url').value, guildId: get('Guild').value, allowedChannelIds, libraryAnnouncementsEnabled: get('LibraryEnabled').checked, libraryEpisodes: get('LibraryEpisodes').checked, libraryMovies: get('LibraryMovies').checked, libraryChannelIds: [...announcementChannels], libraryIds, libraryDisclosureAcknowledged: get('LibraryDisclosure').checked, libraryArtworkEnabled: get('LibraryArtwork').checked, libraryEmbedTemplateV1: embedInput.value.trim() ? embedInput.value : null }, token, clearToken, stepUp: { code: get('Proof').value }, confirmation: get('Confirm').value });
          if (epoch !== loadEpoch || !sameSession()) return;
           status.textContent = 'Settings saved.'; savedPermissions = copy(permissions); revision = data.revision;
            clearEmbedUndo(); get('BotState').textContent = get('Enabled').checked ? 'Use Test connection to check the saved settings.' : 'Bot is off.'; get('PermissionStatus').textContent = '';

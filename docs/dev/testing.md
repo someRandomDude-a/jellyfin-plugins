@@ -32,6 +32,9 @@ For the full replacement test, also pass `--manager-upgrade=<directory>` with
 the five original v1.3.1 Linux x64 ZIPs. The fixture checks pinned digests,
 creates a new isolated installation, replaces binaries while stopped and
 checks persisted behavior on two starts. Never supply a server data directory.
+For a unified Manager baseline, use `--from-manager-v31` or `--from-manager-v2`
+with `--manager-upgrade=<directory>` containing the corresponding published
+Linux x64 Manager ZIP. Run each baseline separately.
 Add `--upgrade-only=AccountHub` or `--upgrade-only=DeletionQueue` in separate
 runs to check partial replacement, interrupted selection, unavailable routes,
 restart and rejection of a future module configuration.

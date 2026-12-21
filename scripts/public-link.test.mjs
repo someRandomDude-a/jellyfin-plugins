@@ -5,6 +5,48 @@ import {createRequire} from 'node:module';
 const {JSDOM}=createRequire(new URL('../plugins/private-syncplay/package.json',import.meta.url))('jsdom');
 const code=await readFile(new URL('../plugins/account-hub/src/AccountHub/Web/public.js',import.meta.url),'utf8');
 const settle=async()=>{for(let i=0;i<10;i++)await new Promise(setImmediate);};
+test('forgot password submits only the email once without credentials or URL parameters',async()=>{
+    const dom=new JSDOM('<base href="https://fixture.test/suite/AccountHub/"><main class="accountHubPublic" data-page="forgot"><p class="hubPublicStatus"></p><div class="hubPublicContent"></div></main>',{runScripts:'outside-only',url:'https://fixture.test/suite/AccountHub/forgot-password'});
+    const w=dom.window,calls=[];
+    try {
+        w.fetch=async(url,options)=>{calls.push({url:String(url),options});return {ok:true,json:async()=>({ok:true,data:{accepted:true}})};};
+        w.eval(code);
+        const form=w.document.querySelector('form'),input=form.querySelector('input');
+        input.value='member@example.invalid';
+        await Promise.all([form.onsubmit(new w.Event('submit')),form.onsubmit(new w.Event('submit'))]);
+        assert.equal(calls.length,1);
+        assert.equal(calls[0].url,'https://fixture.test/suite/AccountHub/public/v1/profile/recovery');
+        assert.equal(calls[0].options.credentials,'omit');
+        assert.equal(calls[0].options.headers.Authorization,undefined);
+        assert.deepEqual(JSON.parse(calls[0].options.body),{email:'member@example.invalid'});
+        assert.equal(input.value,'');
+        assert.doesNotMatch(w.document.body.textContent,/member@example/);
+    } finally {w.close();}
+});
+test('only an explicit email verdict enables signed-out completion; uncertain submission never replays',async()=>{
+    for(const verifiedSessionRequired of [undefined,true,false]){
+        const dom=new JSDOM('<base href="https://fixture.test/suite/AccountHub/"><main class="accountHubPublic" data-page="reset"><p class="hubPublicStatus"></p><div class="hubPublicContent"></div></main>',{runScripts:'outside-only',url:'https://fixture.test/suite/AccountHub/reset#token='+'a'.repeat(43)});
+        const w=dom.window,calls=[];
+        try{
+            w.fetch=async(url,options)=>{
+                calls.push({url:String(url),options});
+                if(String(url).endsWith('/email'))throw Error('unknown');
+                return {ok:true,json:async()=>({ok:true,data:{valid:true,verifiedSessionRequired}})};
+            };
+            w.eval(code);await settle();
+            const form=w.document.querySelector('form');
+            if(verifiedSessionRequired!==false){assert.equal(form,null);continue;}
+            for(const input of form.querySelectorAll('input'))input.value='Synthetic-Only-294!';
+            await form.onsubmit(new w.Event('submit'));
+            await form.onsubmit(new w.Event('submit'));
+            const sent=calls.filter(call=>call.url.endsWith('/resets/email'));
+            assert.equal(sent.length,1);
+            assert.equal(sent[0].options.credentials,'omit');
+            assert.equal(sent[0].options.headers.Authorization,undefined);
+            assert([...form.querySelectorAll('input')].every(input=>!input.value&&input.disabled));
+        }finally{w.close();}
+    }
+});
 async function fixture({signed=true,rejected=false,nativeFailure=false,errorCode='unauthorized',continuationFailure=false}={}){
     const dom=new JSDOM('<base href="https://fixture.test/suite/AccountHub/"><main class="accountHubPublic" data-page="link"><p class="hubPublicStatus"></p><div class="hubPublicContent"></div></main>',{runScripts:'outside-only',url:'https://fixture.test/suite/AccountHub/link#token='+'a'.repeat(43)}),w=dom.window,calls=[];
     const signIn=(token='native-session')=>w.localStorage.setItem('jellyfin_credentials',JSON.stringify({Servers:[{ManualAddress:'https://fixture.test/suite',AccessToken:token}]}));if(signed)signIn();

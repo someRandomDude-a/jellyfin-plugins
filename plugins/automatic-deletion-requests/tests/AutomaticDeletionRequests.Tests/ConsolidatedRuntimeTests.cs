@@ -326,6 +326,18 @@ public sealed class ConsolidatedRuntimeTests
     }
 
     [Fact]
+    public async Task ExcludedItemsStayVisibleInReviewWithoutSubmitting()
+    {
+        using var fixture = new RuleFixture("any");
+        fixture.ReadMetadata = () => Task.FromResult("{}");
+        fixture.Store.Write(s => { s.Configuration = s.Configuration with { Rules = [s.Configuration.Rules[0] with { ExcludedItems = [fixture.Item.Id] }] }; return true; });
+        var review = JsonSerializer.SerializeToElement(await fixture.Runner.RunAsync(true, default));
+        Assert.True(review.GetProperty("matches")[0].GetProperty("excluded").GetBoolean());
+        await fixture.Runner.RunAsync(false, default);
+        Assert.Equal(0, fixture.Submissions);
+    }
+
+    [Fact]
     public async Task PendingSubmissionReviewIsNotARequestReceiptAndCanBeReevaluatedWithoutClaimingASubmission()
     {
         using var fixture = new RuleFixture("any"); fixture.ReadMetadata = () => Task.FromResult("{}");

@@ -127,7 +127,8 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
     const sessionToken = client.accessToken();
     let active = new AbortController(), state, dependencies = [], selectedTab = 'People', cleanup, generation = 0, skip = 0;
     const status = root.querySelector('.hubMessage'), content = root.querySelector('.hubContent'), tabs = root.querySelector('.hubTabs');
-    const names = ['People', 'Access templates', 'Invitations', 'Security', 'Audit', 'Settings', 'Diagnostics'];
+    const names = ['People', 'Access templates', 'Invitations', 'Security', 'Audit', 'Settings'];
+    if (!root.dataset?.managerId) names.push('Diagnostics');
     function sectionDestination() {
         const [path, query] = location.hash.split('?');
         if (path !== '#/configurationpage') return null;
@@ -368,10 +369,14 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
                   const primary = make('div'); primary.className = 'hubPeopleActions';
                   const secondary = make('div'); secondary.className = 'hubPeopleActions';
                   primary.append(edit);
-                  if (user.id !== state.invitationOwnerId) primary.append(button('Create template', () => copyAccessTemplate(user)));
+                  const more = make('details'), summary = make('summary', 'Manage');
+                  more.className = 'hubManageUser';
+                  summary.setAttribute('aria-label', 'Manage ' + user.username);
+                  more.append(summary, secondary);
+                  if (user.id !== state.invitationOwnerId) secondary.append(button('Create template', () => copyAccessTemplate(user)));
                   secondary.append(button(user.disabled ? 'Enable' : 'Disable', async () => { await command(user.disabled ? 'user.enable' : 'user.disable', { userId: user.id }); await load(); }), button('Revoke sessions', async () => { await command('user.sessions.revoke', { userId: user.id }); }));
                   if(user.discordLinked)secondary.append(button('Unlink Discord',async()=>{await command('user.discord.unlink',{userId:user.id});await load();}));
-                  actions.append(primary, secondary);
+                  actions.append(primary, more);
                   if (state.securityEmail && !protectedUser && !user.disabled) {
                       const editor = make('details'), email = field('New security email', '');
                       email.input.type = 'email'; email.input.required = true; email.input.maxLength = 254;
@@ -721,6 +726,7 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
         const rename = field('Allow members to change their sign-in name', config.rename, {toggle:true});
         const enabled = field('Enable security email', config.enabled, {toggle:true});
         const signedOut = field('Allow email confirmation while signed out', config.signedOut, {toggle:true});
+        const recovery = field('Allow members to reset passwords by email while signed out', config.emailRecovery === true, {toggle:true});
         const server = field('SMTP server', config.host), sender = field('From address', config.sender);
         const port = field('Connection', config.port, {values:['465','587'], labels:{465:'TLS · 465',587:'STARTTLS · 587'}});
         port.input.dataset.choices = '';
@@ -729,10 +735,14 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
         if (config.enabled) password.input.placeholder = 'Leave blank to keep';
         signal.addEventListener('abort', () => { password.input.value = ''; }, {once:true});
         const grid = make('div'); grid.className = 'hubGrid';
-        grid.append(server.root, port.root, login.root, password.root, sender.root);
+        grid.append(server.root, port.root);
+        const credentials = make('div');
+        credentials.style.display = 'grid';
+        credentials.append(login.root, password.root, sender.root);
         const smtp = make('div'), note = make('p'); note.setAttribute('role','status');
-        smtp.append(make('p', 'For 2FA and password resets. Save a public HTTPS URL above before enabling.'),
-            grid, signedOut.root, make('small', 'Password changes still require a verified Jellyfin session.'));
+        smtp.append(make('p', 'Save a public HTTPS URL first. Both connections require TLS and SMTP authentication (PLAIN or LOGIN).'),
+            grid, credentials, signedOut.root, recovery.root,
+            make('small', 'Anyone with a new reset link sent to the verified mailbox can use it once within five minutes. Administrators and Discord links still require a verified session. Sign-in still requires any configured second factor.'));
         const save = button('Save account options', async () => {
             if (save.disabled) return;
             if (enabled.value()) {
@@ -743,7 +753,7 @@ export function mountWorkspace(root, client, { loadModule = url => import(url) }
             }
             save.disabled = true;
             note.textContent = enabled.value() ? 'Checking SMTP…' : '';
-            const payload = {revision:config.revision, rename:rename.value(), enabled:enabled.value(), signedOut:signedOut.value(),
+            const payload = {revision:config.revision, rename:rename.value(), enabled:enabled.value(), signedOut:signedOut.value(), emailRecovery:recovery.value(),
                 host:server.value().trim(), port:Number(port.value()), sender:sender.value().trim(), login:login.value().trim(), password:password.value()};
             password.input.value = '';
             try {

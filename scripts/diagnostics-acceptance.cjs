@@ -21,10 +21,13 @@ const {openBrowserRelay}=require('./browser-relay.cjs');
         const pageRoots={AccountHub:'account-hub',Notifications:'notifications',DiscordBridge:'discord',privateSyncPlay:'private-syncplay',DeletionQueueAdmin:'deletion-queue'};
         let pluginPage=start;
         const root=()=>page.locator('[data-suite-plugin="'+pageRoots[pluginPage]+'"]');
-        const panel=()=>root().locator('.suiteDiagnostics:visible');
+        let unified=false;
+        const panel=()=>(unified?page.locator('#jmDiagnostics'):root()).locator('.suiteDiagnostics:visible');
         let discordDraftCleared=false;
         const openFromSettings=async()=>{
-            const tab=root().getByRole('tab',{name:'Diagnostics',exact:true});
+            await root().waitFor();
+            unified=!!await root().getAttribute('data-manager-id');
+            const tab=unified?root().getByRole('link',{name:'Diagnostics',exact:true}):root().getByRole('tab',{name:'Diagnostics',exact:true});
             await tab.waitFor();
             assert(await tab.evaluate(node=>node===node.parentElement.lastElementChild));
             assert.equal(await panel().count(),0);
@@ -34,11 +37,11 @@ const {openBrowserRelay}=require('./browser-relay.cjs');
                 await root().locator('.bridgeProof').evaluate(input=>{input.value='synthetic-unsaved-proof';});
             }
             await tab.click();
+            if(unified)await page.locator('#jmSource').selectOption(pluginPage==='DiscordBridge'?'discord-bridge':pageRoots[pluginPage]);
             await panel().waitFor();
-            assert.equal(new URL(page.url()).hash,hash);
+            assert.equal(new URL(page.url()).hash,unified?'#/configurationpage?name=ManagerDiagnostics':hash);
             if(pluginPage==='DiscordBridge'){
-                assert.equal(await root().locator('.bridgeToken').inputValue(),'');
-                assert.equal(await root().locator('.bridgeProof').inputValue(),'');
+                assert(await root().locator('.bridgeToken,.bridgeProof').evaluateAll(fields=>fields.every(field=>!field.value)));
                 discordDraftCleared=true;
             }
         };
@@ -61,7 +64,7 @@ const {openBrowserRelay}=require('./browser-relay.cjs');
         await panel().getByLabel('Error ID',{exact:true}).fill(id);
         await panel().getByRole('button',{name:'Search errors',exact:true}).click();
         await panel().locator('[role=status]').filter({hasText:/^1 record shown\.$/}).waitFor();
-        assert.equal(new URL(page.url()).hash,'#/configurationpage?name='+start);
+        assert.equal(new URL(page.url()).hash,'#/configurationpage?name='+(unified?'ManagerDiagnostics':start));
         const row=panel().locator('tbody tr').filter({has:page.locator('input[data-diagnostic-id="'+id+'"]')});
         const record=row.locator('details');
         await record.waitFor();

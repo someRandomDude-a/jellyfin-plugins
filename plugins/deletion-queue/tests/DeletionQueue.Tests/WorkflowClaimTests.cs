@@ -107,9 +107,12 @@ public sealed class WorkflowClaimTests
         var yes = context with { Facts = new Dictionary<string, WorkflowValue> { ["consent.satisfied"] = WorkflowValue.Bool(true) } };
         QueueRules.Evaluate(s, p, QueueRulesTests.Good, Now); RequestWorkflowRules.Evaluate(s, p, yes);
         Assert.Equal(Now, p.Workflow.Runtime.DelayStarts["delay"]);
+        Assert.Equal(Now.AddSeconds(60), RequestWorkflowRules.NextDelay(s, p, Now));
+        Assert.Null(RequestWorkflowRules.NextDelay(s, p, Now.AddSeconds(60)));
         var no = yes with { Now = Now.AddSeconds(30), Facts = new Dictionary<string, WorkflowValue> { ["consent.satisfied"] = WorkflowValue.Bool(false) } };
         QueueRules.Evaluate(s, p, QueueRulesTests.Good, no.Now); RequestWorkflowRules.Evaluate(s, p, no);
         Assert.Empty(p.Workflow.Runtime.DelayStarts);
+        Assert.Null(RequestWorkflowRules.NextDelay(s, p, no.Now));
         yes = yes with { Now = Now.AddSeconds(90) };
         QueueRules.Evaluate(s, p, QueueRulesTests.Good, yes.Now); RequestWorkflowRules.Evaluate(s, p, yes);
         Assert.Equal(ProposalStatus.Blocked, p.Status); Assert.Equal(yes.Now, p.Workflow.Runtime.DelayStarts["delay"]);

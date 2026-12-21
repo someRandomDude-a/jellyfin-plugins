@@ -25,17 +25,38 @@ public interface IExecutionGateway
 /// <summary>One durable claim per destructive attempt; uncertain outcomes are never resent.</summary>
 public sealed class ExecutionCoordinator(IStateStore store, IExecutionGateway gateway, TimeProvider clock)
 {
-    public async Task ExecuteAsync(Guid id, CancellationToken cancellationToken)
+    public Task ExecuteAsync(Guid id, CancellationToken cancellationToken) =>
+        ExecuteCoreAsync(id, cancellationToken, null);
+
+    public sealed record ReviewedExecution(Guid CommandId, Guid ActorId, long Revision, string Snapshot,
+        Action<Proposal> RequireAccess);
+
+    public Task ExecuteReviewedAsync(Guid id, ReviewedExecution review, CancellationToken cancellationToken) =>
+        ExecuteCoreAsync(id, cancellationToken, review ?? throw new ArgumentNullException(nameof(review)));
+
+    private async Task ExecuteCoreAsync(Guid id, CancellationToken cancellationToken, ReviewedExecution? review)
     {
-        var proposal = QueueRules.Find(store.Read(), id);
+        void RequireReview(QueueState state, Proposal candidate)
+        {
+            if (review is null) return;
+            if (review.CommandId == Guid.Empty || review.ActorId == Guid.Empty || candidate.Status != ProposalStatus.Ready ||
+                candidate.Revision != review.Revision || QueueRules.AdministratorSnapshot(state,candidate) != review.Snapshot ||
+                candidate.Target.ArrTarget is null || !ArrRemovalRules.ExecutionEnabled(state,candidate.Target))
+                throw new QueueException("RevisionChanged");
+            review.RequireAccess(candidate);
+        }
+        var snapshot = store.Read();
+        var proposal = QueueRules.Find(snapshot, id);
+        RequireReview(snapshot, proposal);
         if (proposal.Claim is not null) throw new QueueException("ClaimAlreadyConsumed");
         if (QueueRules.HistoricalMediaNeedsReview(proposal)) throw new QueueException("HistoricalTargetReviewRequired");
         await gateway.VerifyEffectContractAsync(proposal, cancellationToken);
         var preflight = await gateway.PreflightAsync(proposal, cancellationToken);
         if (preflight.ProposalRevision != proposal.Revision) throw new QueueException("RevisionChanged");
-        var claim = store.Write(Guid.NewGuid(), "scheduler", "ExecutionClaimed", state => {
+        var claim = store.Write(review?.CommandId ?? Guid.NewGuid(), review?.ActorId.ToString() ?? "scheduler", "ExecutionClaimed", state => {
             var now = clock.GetUtcNow();
             var candidate = QueueRules.Find(state, id);
+            RequireReview(state, candidate);
             if (candidate.Revision != preflight.ProposalRevision) throw new QueueException("RevisionChanged");
             // Refresh observations before constructing host-owned workflow facts.
             QueueRules.Evaluate(state, candidate, preflight.Evidence, now);
@@ -51,6 +72,7 @@ public sealed class ExecutionCoordinator(IStateStore store, IExecutionGateway ga
                 !await gateway.RecheckBeforeDispatchAsync(proposal, cancellationToken))
                 throw new QueueException("DispatchVerificationFailed");
             cancellationToken.ThrowIfCancellationRequested();
+            review?.RequireAccess(proposal);
             await gateway.DeleteOnceAsync(proposal, () => dispatchStarted = true, cancellationToken);
             var proof = await gateway.InspectOutcomeAsync(proposal, cancellationToken);
             if (proof is null) throw new QueueException("OutcomeUnverified");

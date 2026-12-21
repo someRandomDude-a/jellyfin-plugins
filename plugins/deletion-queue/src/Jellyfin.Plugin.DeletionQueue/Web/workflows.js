@@ -304,7 +304,9 @@
         try { renderContent(); }
         finally { restoreScroll?.(); }
     }
+    let unlinkView;
     function renderContent() {
+        unlinkView?.(); unlinkView=undefined;
         redrawSignals=()=>{}; reportView=undefined;
         const restoreFocus=body.contains(document.activeElement);
         const scroll = [...body.querySelectorAll('.dq-workflow-viewport,.dq-inspector')].map(e => [e.className, e.scrollLeft, e.scrollTop]);
@@ -342,7 +344,7 @@
         }
         const advanced = make('details', undefined, 'dq-settings-card');
         advanced.dataset.workflowBlocks = workflow.id;
-        advanced.open = open;
+        advanced.open = !!workflow.ruleId || open;
         advanced.append(make('summary', 'Workflow blocks'));
         const key = workflow.ruleId ? 'automaticPriority' : 'manualPriority';
         const priority = field(advanced, 'Shared request priority', workflow[key], value => { workflow[key] = Number(value); }, 'number');
@@ -352,8 +354,52 @@
         const layout = make('div', undefined, 'dq-editor-layout'), main = make('div');
         layout.append(main); advanced.append(layout); body.append(advanced);
         renderCanvas(main, workflow.graph);
+        if (workflow.ruleId) {
+            const layer = main.querySelector('.dq-workflow-viewport');
+            const rule = root.parentElement.ruleView;
+            const canvas = root.closest('.ar-rule')?.querySelector('.ar-viewport');
+            if (rule && canvas?.moveToWorkflow && typeof ResizeObserver === 'function') {
+                advanced.querySelector('summary').hidden = true;
+                unlinkView = linkView(canvas, layer, rule, workflow.graph);
+            }
+        }
         renderBlockExchange(advanced, workflow);
         renderDefaults(advanced);
+    }
+    // The request output is the only handoff between the two typed graphs.
+    // Share screen coordinates while keeping each graph's stored positions local.
+    function linkView(canvas, layer, rule, workflow) {
+        const host=layer.closest('.dq-canvas-host');
+        const view=canvasViews.get(selected);
+        const stage=layer.querySelector('.dq-workflow-stage');
+        const offset=()=>Math.max(0,...rule.nodes.map(n=>n.x+420));
+        const jump=make('button','Request workflow →','emby-button raised');
+        jump.type='button';
+        const toolbar=canvas.closest('.ar-circuit').querySelector('.ar-circuit-tools');
+        toolbar.append(jump);
+        jump.onclick=()=>{
+            const start=workflow.nodes.find(n=>n.kind==='Start') || workflow.nodes[0];
+            if (!start) return;
+            canvas.moveToWorkflow({zoom:.8,panX:32-(offset()+start.x)*.8,panY:32-start.y*.8});
+            layer.focus({preventScroll:true});
+        };
+        layer.classList.add('dq-linked-layer');
+        canvas.workflowView=({panX,panY,zoom})=>{
+            Object.assign(view,{panX:panX+offset()*zoom,panY,zoom});
+            stage.style.transform=`translate(${view.panX}px,${panY}px) scale(${zoom})`;
+        };
+        layer.moveRule=()=>canvas.moveToWorkflow({...view,panX:view.panX-offset()*view.zoom});
+        const position=()=>{
+            if (!layer.isConnected || !canvas.isConnected || !layer.offsetParent) return;
+            const bounds=canvas.getBoundingClientRect(), origin=layer.offsetParent.getBoundingClientRect();
+            Object.assign(layer.style,{left:`${bounds.left-origin.left-layer.offsetParent.clientLeft}px`,
+                top:`${bounds.top-origin.top-layer.offsetParent.clientTop}px`,width:`${bounds.width}px`,height:`${bounds.height}px`});
+            canvas.workflowView(rule);
+        };
+        const observer=new ResizeObserver(position);
+        for (const element of [canvas,host,root,canvas.closest('.ar-rule'),...canvas.closest('.ar-rule').children]) observer.observe(element);
+        position();
+        return ()=>{observer.disconnect();jump.remove();delete canvas.workflowView;};
     }
     function nextPriority(priorities, value = 0) {
         const used = new Set(priorities);
@@ -565,7 +611,7 @@
                 ({ ...newNode('Fact', 'Boolean', x, y), field: fact.id, factType: fact.type, name: fact.label }));
             control.dataset.icon = '▤'; window.RemovalCanvas.markProvider(control, source);
         }
-        const transform=()=>{viewport.scrollTop=viewport.scrollLeft=0;stage.style.transform=`translate(${view.panX}px,${view.panY}px) scale(${view.zoom})`;};transform();
+        const transform=()=>{viewport.scrollTop=viewport.scrollLeft=0;stage.style.transform=`translate(${view.panX}px,${view.panY}px) scale(${view.zoom})`;viewport.moveRule?.();};transform();
         const openAdd=event=>{const r=stage.getBoundingClientRect();addMenu(event,g,Math.max(0,(event.clientX-r.left)/view.zoom),Math.max(0,(event.clientY-r.top)/view.zoom));};viewport.oncontextmenu=event=>{if(!event.target.closest('[data-node-id],path'))openAdd(event);};viewport.onkeydown=event=>{if(event.key==='ContextMenu'||event.shiftKey&&event.key==='F10'){event.preventDefault();library.details.open=true;library.items.querySelector('button')?.focus();}};
         viewport.title='Undo: Ctrl/Cmd+Z · Redo: Ctrl/Cmd+Shift+Z or Ctrl+Y';
         const zoomBy=(factor,x=viewport.clientWidth/2,y=viewport.clientHeight/2)=>{const old=view.zoom;view.zoom=Math.max(.25,Math.min(2,old*factor));view.panX=Math.max(-10000,Math.min(10000,x-(x-view.panX)*view.zoom/old));view.panY=Math.max(-10000,Math.min(10000,y-(y-view.panY)*view.zoom/old));transform();};
@@ -1087,6 +1133,7 @@ ${catalog.comparisons.map(c=>`- ${c.type}: ${c.operators.join(', ')}`).join('\n'
         selectedEntry = requestedEditor = undefined;
         newerConfiguration = null;
         paintOverview();
+        unlinkView?.(); unlinkView=undefined;
         body.replaceChildren(); controls.disabled = true;
     }
     function show() { if (active) return; active = true; if (token !== ApiClient.accessToken()) retainedDraft = null; token = ApiClient.accessToken(); epoch++; controls.disabled = false; render(); if (visible()) load(); }

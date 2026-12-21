@@ -10,6 +10,95 @@ namespace AccountHub.Tests;
 
 public sealed class SecurityMailTests
 {
+    private sealed class Lockout : ISecuritySessionVerification
+    {
+        internal bool? Locked = false;
+        public bool? IsVerified(CallerSession caller) => false;
+        public Task<bool?> IsLockedOutAsync(Guid id, CancellationToken ct) => Task.FromResult(Locked);
+    }
+
+    [Fact]
+    public async Task EmailRecoveryRequiresNewMailboxLinkCurrentPolicyAndLiveUnlockedAccount()
+    {
+        await using var f = new DiscordIdentityTests.Fixture();
+        await f.Initialize(false);
+        var store = f.Hub.Store;
+        var clock = f.Hub.Clock;
+        var id = f.NativeUsers.User.Id;
+        var users = f.Services.GetRequiredService<IUserManager>();
+        var verdict = new Lockout();
+        using var services = new ServiceCollection().AddSingleton(users).AddSingleton<ISecuritySessionVerification>(verdict).BuildServiceProvider();
+        var host = new HubHost(services, store, new(store, clock));
+        var inbox = new Inbox();
+        var mail = new SecurityMail(store, inbox, f.Settings, host, users, f.Accounts, new(clock), clock);
+        var config = await store.MailAsync(null, default);
+        config.BaseUrl = "https://public.example/suite";
+        config.Enabled = config.SignedOut = true;
+        await store.SaveMailAsync(null, config, default);
+        var profile = await store.MailAsync(id, default);
+        profile.Verified = "verified@example.invalid";
+        await store.SaveMailAsync(id, profile, default);
+        async Task<string> Issue()
+        {
+            await mail.Send(id, true, false, default);
+            return inbox.Messages.Last().Body.Split("#token=")[1];
+        }
+        var old = await Issue();
+        config.EmailRecovery = true;
+        await store.SaveMailAsync(null, config, default);
+        Assert.False(await mail.MatchesRecovery(id, old, default));
+        Assert.False(await mail.RequestRecovery("unknown@example.invalid", default));
+        Assert.True(await mail.RequestRecovery("VERIFIED@example.invalid", default));
+        Assert.Equal(profile.Verified, inbox.Messages.Last().Recipient);
+        var current = inbox.Messages.Last().Body.Split("#token=")[1];
+        Assert.False(await mail.RequestRecovery("verified@example.invalid", default));
+        Assert.Equal(2, inbox.Messages.Count);
+        Assert.True(await mail.MatchesRecovery(id, current, default));
+        Assert.False(await mail.MatchesRecovery(Guid.NewGuid(), current, default));
+        Assert.False(await mail.MatchesRecovery(id, old, default));
+        foreach (var locked in new bool?[] { true, null })
+        {
+            verdict.Locked = locked;
+            await Assert.ThrowsAsync<SecurityFailure>(() => mail.CompleteRecovery(current, "Synthetic-Only-Password-294!", default));
+            Assert.Null((await f.Lifecycle.GetResetTokenAsync(DiscordLinkService.Hash(current)))!.UsedAt);
+        }
+        config.EmailRecovery = false;
+        await store.SaveMailAsync(null, config, default);
+        Assert.False(await mail.MatchesRecovery(id, current, default));
+    }
+
+    [Fact]
+    public async Task AnonymousQueueLimitsClientMailboxAndGlobalLoadWithoutDisclosingMailboxCooldown()
+    {
+        await using var f = new StoreFixture();
+        var queue = new EmailRecoveryRequests(f.Clock);
+        for (var i = 0; i < 5; i++) Assert.True(queue.Enqueue("client", "member@example.invalid"));
+        Assert.False(queue.Enqueue("client", "other@example.invalid"));
+        Assert.True(queue.Enqueue("other", "MEMBER@example.invalid"));
+        for (var i = 0; i < 24; i++) Assert.True(queue.Enqueue("client" + i, $"member{i}@example.invalid"));
+        Assert.False(queue.Enqueue("extra", "extra@example.invalid"));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        await using var reader = queue.Read(timeout.Token).GetAsyncEnumerator();
+        Assert.True(await reader.MoveNextAsync());
+        Assert.Equal("member@example.invalid", reader.Current.Address);
+        Assert.True(await reader.MoveNextAsync());
+        Assert.Equal("member0@example.invalid", reader.Current.Address);
+        f.Clock.Now = f.Clock.Now.AddMinutes(1);
+        Assert.True(queue.Enqueue("client", "other@example.invalid"));
+    }
+
+    [Fact]
+    public async Task AmbiguousVerifiedMailboxesHaveNoRecoveryTargetAndPendingAddressesNeverMatch()
+    {
+        await using var f = new StoreFixture();
+        await f.InitializeAsync();
+        foreach (var address in new[] { "member@example.invalid", "MEMBER@example.invalid" })
+            await f.Store.SaveMailAsync(Guid.NewGuid(), new() {Version = 1, Verified = address, Pending = "other@example.invalid"}, default);
+        var index = await f.Store.VerifiedMailboxesAsync(default);
+        Assert.Equal(Guid.Empty, Assert.Single(index).Value);
+        Assert.DoesNotContain(f.Store.MailboxKey("other@example.invalid"), index.Keys);
+    }
+
     private sealed class Inbox : ISecuritySmtp
     {
         internal readonly List<(string? Recipient, string Body)> Messages = [];
@@ -135,7 +224,7 @@ public sealed class SecurityMailTests
     {
         var c = new SecurityMailRecord { Version = 1, Login = "synthetic", Sender = "sender@example.invalid" };
         const string greeting = "220 ready\r\n250-host\r\n";
-        using var unsupported = new Dialogue(greeting + "250 AUTH LOGIN\r\n");
+        using var unsupported = new Dialogue(greeting + "250 AUTH XOAUTH2\r\n");
         using var lost = new Dialogue(greeting + "250 AUTH PLAIN\r\n235 accepted\r\n250 sender\r\n250 recipient\r\n354 send\r\n");
         foreach (var stream in new[] { unsupported, lost })
             await Assert.ThrowsAsync<IOException>(() => SecuritySmtp.SubmitAuthenticatedStream(stream, c, "recipient@example.invalid", "Subject", "message", default));
@@ -143,5 +232,19 @@ public sealed class SecurityMailTests
         Assert.Equal(2, lost.Sent.ToString().Split("DATA\r\n").Length);
         Assert.Contains("RCPT TO:<recipient@example.invalid>\r\n", lost.Sent.ToString());
         Assert.EndsWith("bWVzc2FnZQ==\r\n.\r\n", lost.Sent.ToString());
+    }
+
+    [Fact]
+    public async Task UsesAdvertisedLoginButDoesNotRetryRejectedPlain()
+    {
+        var config = new SecurityMailRecord { Version = 1, Login = "user", Password = "test", Sender = "sender@example.invalid" };
+        const string greeting = "220 ready\r\n250-host\r\n250 AUTH ";
+        using var login = new Dialogue(greeting + "login\r\n334 VXNlcm5hbWU6\r\n334 UGFzc3dvcmQ6\r\n235 ok\r\n250 ok\r\n");
+        await SecuritySmtp.SubmitAuthenticatedStream(login, config, null, "", "", default);
+        Assert.Contains("AUTH LOGIN\r\ndXNlcg==\r\ndGVzdA==\r\nMAIL FROM:", login.Sent.ToString());
+        using var denied = new Dialogue(greeting + "LOGIN PLAIN\r\n535 rejected\r\n");
+        await Assert.ThrowsAsync<IOException>(() => SecuritySmtp.SubmitAuthenticatedStream(denied, config, null, "", "", default));
+        Assert.Contains("AUTH PLAIN ", denied.Sent.ToString());
+        Assert.DoesNotContain("AUTH LOGIN", denied.Sent.ToString());
     }
 }

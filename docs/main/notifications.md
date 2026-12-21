@@ -193,8 +193,9 @@ do not renumber them to force an upgrade. Do not downgrade this storage, edit cl
 to repeat an uncertain delivery. Physical-device delivery has not been certified.
 
 Use **Dashboard → Jellyfin Manager → Notifications → Notification types**, grouped
-by producer and type. Each type shows its server delivery default and explains when
-it fires. **Save defaults** sets the default mode, inbox/push and Discord DM choices.
+by plugin and type. Search by plugin or event name. Each row has a server-wide
+availability switch, inbox and Discord DM defaults, and a delivery mode.
+**Save defaults** applies that row. Open **Preview & layout** for the card editor.
 **Save layout** controls presentation, including **Important Push popup duration (seconds)**.
 Stale saves require reload. Studio previews never publish events or send messages.
 Existing defaults and personal choices keep their saved values.
@@ -253,8 +254,11 @@ events. Missing/corrupt saved scope instead requires restoration of consistent
 original storage, not saving over the damage. Schema revision 2 cannot be read by
 older plugin versions; do not downgrade enabled notification storage.
 
-Enable capture under **Notifications → Library events**, choose episodes/movies
-and libraries (no selection means all). Only future physical additions are captured;
+Under **Notifications → Library events**, enable future additions and choose
+movies, episodes or both. These event types apply to every library you select.
+Use the switches for individual libraries or enable **All libraries** to include
+future libraries too. Clearing every library blocks saving. Select **Save library
+events** to apply the changes. Only future physical additions are captured;
 series/season containers and virtual missing episodes are excluded. Metadata settles
 briefly before capture. Enabled users need native access, rechecked at publication,
 inbox/count reads and personal delivery. Revoked access hides later reads; already

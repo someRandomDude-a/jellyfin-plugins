@@ -2,8 +2,10 @@
   <div data-role="content"><div class="content-primary">
     <!-- navigation -->
     <h1 class="sectionTitle">Diagnostics</h1>
-    <label class="selectLabel" for="jmSource">Section</label>
-    <select class="emby-select" id="jmSource"><!-- sources --></select>
+    <div class="jmSourceBar">
+      <label class="selectLabel" for="jmSource">Section</label>
+      <select class="emby-select" id="jmSource" data-choices><!-- sources --></select>
+    </div>
     <section data-results aria-live="polite"></section>
   </div></div>
   <script src="configurationpage?name=ManagerAdminUI.js"></script>

@@ -117,6 +117,8 @@ select:disabled ~ .pspVisibility { opacity:.55; pointer-events:none; }
 @media (prefers-reduced-motion:no-preference) { .pspVisibility::before { transition:inset-inline-start .18s ease-out; } }
 .privateSyncPlayCreateGrid > :only-child { grid-column: 1 / -1; }
 .privateSyncPlayLauncher:has(> svg) { min-inline-size: 2.75rem; min-block-size: 2.75rem; }
+/* Keep Jellyfin's component mounted for its settings and socket lifecycle. */
+:has(> .privateSyncPlayLauncher) > button:is([aria-controls="app-sync-play-menu"], .headerSyncButton, .btnSyncPlay) { display: none !important; }
 .privateSyncPlayCreateGrid > :only-child { grid-column: 1 / -1; }
 .privateSyncPlayCreateActions { justify-content: space-between; margin-block-start: .65em; }
 .privateSyncPlayWorkspace .privateSyncPlayCreateActions > .inputContainer { flex: 0 1 9em; }
@@ -258,6 +260,14 @@ select:disabled ~ .pspVisibility { opacity:.55; pointer-events:none; }
     .privateSyncPlayTable :is(th, td) { padding-inline: .35em; }
 }
 .privateSyncPlayGuest { margin: 0; }
+.privateSyncPlayWorkspace .privateSyncPlayActionRow :is(.emby-button,.emby-input,.emby-select),
+.privateSyncPlayInvitation .privateSyncPlayActions .emby-button { border-radius:.7em; min-block-size:2.75em; text-transform:none; }
+.privateSyncPlayInvitation .privateSyncPlayActions { display:grid; gap:.65em; margin-block-start:1.25em; }
+.privateSyncPlayInvitation .privateSyncPlayActions > * { margin:0; text-align:center; }
+.privateSyncPlayInvitation #status { line-height:1.55; }
+.privateSyncPlayGuest.privateSyncPlayInvitation main.privateSyncPlayContent { box-sizing:border-box; width:calc(100% - 1.5em); margin-block:clamp(1em,8vh,5em); border:1px solid color-mix(in srgb,currentColor 16%,transparent); border-radius:1em; background:color-mix(in srgb,currentColor 4%,transparent); }
+.privateSyncPlayInvitation .sectionTitle { margin-block-start:0; font-size:1.55em; }
+.privateSyncPlayInvitation :is(a,button):focus-visible { outline:2px solid currentColor; outline-offset:3px; }
 .privateSyncPlayGuest .privateSyncPlayContent { max-inline-size: none; margin: 0; padding: 0; }
 .privateSyncPlayGuest:not(.privateSyncPlayWatching):not(.privateSyncPlayPreview) .privateSyncPlayContent { padding: 1.5em; }
 .privateSyncPlayGuest.privateSyncPlayInvitation .privateSyncPlayContent,

@@ -101,8 +101,7 @@ public sealed class WebPush(NotificationStore store,INotificationHost host,TimeP
             if(entry is null||entry.EventId!=job.EventId||!await host.UserExistsAsync(job.User,ct)||!await host.CanAccessNotificationAsync(job.User,entry,ct)){store.DiscardPush(job);continue;}
             var preferences = store.Preferences(job.User);
             var defaults = NotificationService.DefaultsFor(entry, store.NotificationTypes());
-            if (entry.Severity != "critical" && (!NotificationService.Enabled(preferences, entry, "in-app", defaults?.InApp ?? true) ||
-                !NotificationService.CategoryEnabled(preferences, entry, "in-app"))) { store.DiscardPush(job); continue; }
+            if (!NotificationService.InboxEnabled(preferences, entry, defaults)) { store.DiscardPush(job); continue; }
             var urgency = NotificationDeliveryModes.PushUrgency(NotificationService.Importance(preferences, entry, defaults?.Importance));
             if (urgency is null) { store.DiscardPush(job); continue; }
             if(!store.ClaimPush(job))continue;

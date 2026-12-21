@@ -34,6 +34,18 @@ public sealed class DefaultsAndStudioTests
         Assert.Single((await f.Publish(critical)).NotificationIds);
         Assert.Equal("high", (await f.Service.PresentAsync(f.Host.Alice, critical, f.Service.Catalog(), default)).Importance);
     }
+    [Fact] public async Task ServerAvailabilityOverridesPersonalOptInUntilRestoredWithoutSuppressingCriticalAlerts()
+    {
+        var f = new Fixture(); f.Service.Register(Registration());
+        f.Store.Preferences(f.Host.Alice, [new("deletion-queue", "proposal.updated", "in-app", true)]);
+        f.Service.SaveDefaults(new("deletion-queue", "proposal.updated", 1, new() { Available = false }));
+        Assert.Empty((await f.Publish(f.Event())).NotificationIds);
+        Assert.False(f.Service.EligibleBlockedOpen(f.Host.Alice, f.Event(), f.Service.Catalog()));
+        Assert.Single((await f.Publish(f.Event() with { Severity = "critical" })).NotificationIds);
+        f.Service.SaveDefaults(new("deletion-queue", "proposal.updated", 2, new(false)));
+        Assert.Single((await f.Publish(f.Event())).NotificationIds);
+        Assert.True(Assert.Single(f.Store.Preferences(f.Host.Alice)).Enabled);
+    }
     [Fact] public void DefaultsAndCanvasSurviveProducerUpdatesAndTemporaryTypeRemoval()
     {
         var f = new Fixture(); var registration = Registration(); f.Service.Register(registration);

@@ -392,6 +392,20 @@ try {
         if(item && otherItem)break; await wait(1000);
     }
     assert(item && otherItem,'Synthetic movies not scanned');
+    const playingHost = otherHost;
+    const playingUpdates = otherHostUpdates;
+    const playing = {ItemId:item.id,PositionTicks:150000000,IsPaused:false,CanSeek:true,PlayMethod:'DirectPlay'};
+    await request('Sessions/Playing',{method:'POST',auth:playingHost,body:{...playing,NowPlayingQueue:[{Id:item.id,PlaylistItemId:'1'}]},expected:204});
+    await request('Sessions/Playing/Progress',{method:'POST',auth:playingHost,body:playing,expected:204});
+    const duringPlayback = (await request('PrivateSyncPlay/Groups',{method:'POST',auth:playingHost,body:{Name:'During playback',Mode:1,MaxViewers:2}})).data;
+    await nativeUpdate(playingUpdates,'GroupJoined',duringPlayback.groupId);
+    const receivedQueue = () => playingUpdates.some(({data}) => data?.type==='PlayQueue' && sameId(data.groupId,duringPlayback.groupId)
+        && data.data.playlist.some(entry=>sameId(entry.itemId,item.id)));
+    for(let i=0;i<100 && !receivedQueue();i++) await wait(50);
+    assert(receivedQueue(),'Creating during playback must hand the current item to the native player');
+    await request('SyncPlay/Leave',{method:'POST',auth:playingHost,expected:204});
+    await nativeUpdate(playingUpdates,'GroupLeft',duringPlayback.groupId);
+    await request('Sessions/Playing/Stopped',{method:'POST',auth:playingHost,body:{ItemId:item.id,PositionTicks:playing.PositionTicks},expected:204});
     await request('SyncPlay/SetNewQueue',{method:'POST',auth:admin,body:{PlayingQueue:[item.id],PlayingItemPosition:0,StartPositionTicks:0},expected:204});
     await request('Sessions/Playing',{method:'POST',auth:admin,body:{ItemId:item.id,PositionTicks:0,IsPaused:false,CanSeek:true,PlayMethod:'DirectPlay',SubtitleStreamIndex:-1},expected:204});
     await request('SyncPlay/Unpause',{method:'POST',auth:admin,expected:204});

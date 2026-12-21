@@ -34,9 +34,10 @@ public sealed class Plugin(IApplicationPaths paths, IXmlSerializer serializer)
 
     public override IEnumerable<PluginPageInfo> GetPages()
     {
-        yield return new() { Name = "JellyfinManager", DisplayName = Name, MenuIcon = "tune",
-            MenuSection = "Plugins", EnableInMainMenu = true, EmbeddedResourcePath = "Jellyfin.Manager.Web.home.html" };
         var modules = ModuleSelection.Current;
+        yield return new() { Name = "JellyfinManager", DisplayName = Name, MenuIcon = "tune",
+            MenuSection = "Plugins", EnableInMainMenu = true, EmbeddedResourcePath = modules.Accounts
+                ? "Jellyfin.Manager.Web.home.html" : "Jellyfin.Manager.Web.diagnostics.html" };
         const string off = "Jellyfin.Manager.Web.disabled.html";
         yield return new() { Name = "AccountHub", EmbeddedResourcePath = modules.Accounts ? "AccountHub.Configuration.configPage.html" : off };
         yield return new() { Name = "DiscordBridge", EmbeddedResourcePath = modules.Discord ? "Jellyfin.Plugin.DiscordBridge.Web.settings.html" : off };

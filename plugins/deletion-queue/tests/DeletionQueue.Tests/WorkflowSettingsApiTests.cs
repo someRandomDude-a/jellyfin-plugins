@@ -49,6 +49,19 @@ public sealed class WorkflowSettingsApiTests : IDisposable
     }
 
     [Fact]
+    public async Task ImmediateActionsRequireConfirmationAndCurrentAdministrator()
+    {
+        var id = Guid.NewGuid();
+        Task<IActionResult> Advance(bool confirmed) => queue.Advance(id, new(Guid.NewGuid(), 1, "fixture", confirmed), null!, null!, default);
+        Task<IActionResult> Remove(bool confirmed) => queue.RemoveNow(id, new(Guid.NewGuid(), 1, "fixture", confirmed), null!, default);
+        Assert.Equal("ConfirmationRequired", (await Assert.ThrowsAsync<QueueException>(() => Advance(false))).Code);
+        Assert.Equal("ConfirmationRequired", (await Assert.ThrowsAsync<QueueException>(() => Remove(false))).Code);
+        administrator = false;
+        Assert.Equal("AccessDenied", (await Assert.ThrowsAsync<QueueException>(() => Advance(true))).Code);
+        Assert.Equal("AccessDenied", (await Assert.ThrowsAsync<QueueException>(() => Remove(true))).Code);
+    }
+
+    [Fact]
     public void RequestPagesFilterBeforePagingSoClosedHistoryCannotHideActiveWork()
     {
         var activeId = runtime.Write(Guid.NewGuid(), "fixture", "Seed", state =>
@@ -64,6 +77,9 @@ public sealed class WorkflowSettingsApiTests : IDisposable
         var active = Page("active", 0);
         Assert.Equal(activeId, active.GetProperty("Proposals")[0].GetProperty("Id").GetGuid());
         Assert.False(active.GetProperty("More").GetBoolean());
+        var automatic = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(queue.AdminRequests(source: "automatic")).Value);
+        Assert.Equal(0, automatic.GetProperty("Proposals").GetArrayLength());
+        Assert.Equal("InvalidPagination", Assert.Throws<QueueException>(() => queue.AdminRequests(source: "other")).Code);
         var history = Page("closed", 200);
         Assert.Equal(1, history.GetProperty("Proposals").GetArrayLength());
         Assert.False(history.GetProperty("More").GetBoolean());

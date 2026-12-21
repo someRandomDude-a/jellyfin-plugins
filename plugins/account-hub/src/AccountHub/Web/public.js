@@ -55,7 +55,31 @@
         const wrapper = node('div'); wrapper.className = 'inputContainer'; const caption = node('label', label); caption.className = 'inputLabel'; caption.htmlFor = id;
         const value = node('input'); value.id = id; value.labelElement = caption; value.type = 'password'; value.autocomplete = 'new-password'; value.required = true; value.maxLength = 1024; wrapper.append(caption, value); return { wrapper, value };
     }
-    if (root.dataset.page === 'email') {
+    if (root.dataset.page === 'forgot') {
+        const form = node('form'), email = input('Verified email address', 'email'), submit = node('button','Send reset link');
+        email.value.type = 'email'; email.value.autocomplete = 'email'; email.value.maxLength = 254;
+        submit.type = 'submit';
+        status.textContent = 'Enter the email address you verified in My account.';
+        form.append(email.wrapper, submit);
+        content.append(form); login();
+        form.onsubmit = async event => {
+            event.preventDefault();
+            if (submit.disabled) return;
+            submit.disabled = true;
+            const address = email.value.value.trim();
+            email.value.disabled = true;
+            status.textContent = 'Requesting link…';
+            try {
+                await request('public/v1/profile/recovery', {email:address});
+                form.remove();
+                status.textContent = 'If the address matches an eligible account, check your inbox. The link expires in five minutes. If no email arrives, contact your administrator.';
+            } catch (error) {
+                status.textContent = error.code === 'invalid_request' ? 'Enter a valid email address.' : error.message;
+                if (error.code === 'invalid_request' || error.code === 'rate_limited') email.value.disabled = submit.disabled = false;
+            } finally { email.value.value = ''; }
+        };
+        addEventListener('pagehide', () => { email.value.value = ''; }, {once:true});
+    } else if (root.dataset.page === 'email') {
         status.textContent = 'Only confirm if you requested this address for your Jellyfin account.';
         const confirm = node('button', 'Confirm email');
         content.append(confirm);
@@ -113,12 +137,16 @@
                 let disabled = false;
                 try { const hint = await fetch(new URL('TwoFactorAuth/public-config', server), { credentials: 'omit', cache: 'no-store' }); if (hint.ok) disabled = (await hint.json()).passwordLoginDisabled === true; } catch { }
                 if (disabled) throw Error('Password recovery is unavailable. Contact your administrator.');
-                status.textContent = 'Use a browser already signed in to this account with Jellyfin Security.'; login();
-                const check = node('button', 'Check signed-in session'); content.append(check);
+                const email = lookup.verifiedSessionRequired === false;
+                const check = node('button', 'Check signed-in session');
+                if (!email) {
+                    status.textContent = 'Use a browser already signed in to this account with Jellyfin Security.';
+                    login(); content.append(check);
+                }
                 check.onclick = async () => {
                     check.disabled = true;
                     try {
-                        const session = await request('public/v1/resets/session', { token }, true);
+                        const session = email ? {ready:true} : await request('public/v1/resets/session', { token }, true);
                         if (session.ready !== true) throw Error('Unable to verify this session.');
                         check.remove(); status.textContent = 'Choose a new password.';
                         const form = node('form'), first = input('New password', 'new-password'), second = input('Confirm password', 'confirm-password'), submit = node('button', 'Reset my password');
@@ -126,7 +154,7 @@
                         addEventListener('pagehide',()=>{first.value.value=second.value.value='';},{once:true});
                         form.onsubmit = async event => {
                             event.preventDefault();if(completing)return; if (first.value.value !== second.value.value) { status.textContent = 'Passwords do not match.'; return; } submit.disabled = true;completing=true;
-                            try { await request('public/v1/resets/complete', { token, password: first.value.value }, true); content.replaceChildren(); status.textContent = 'Password updated. Sign in with your new password.'; login(); }
+                            try { await request(email ? 'public/v1/resets/email' : 'public/v1/resets/complete', { token, password: first.value.value }, !email); content.replaceChildren(); status.textContent = 'Password updated. Sign in with your new password.'; login(); }
                             catch (error) { if(!error.code||error.code==='remediation_pending'){status.textContent=error.code==='remediation_pending'?error.message:'Unable to confirm the change. Try signing in or contact your administrator.';first.value.disabled=second.value.disabled=true;}else{status.textContent = error.message; submit.disabled = false;completing=false;} }
                             finally { first.value.value = second.value.value = ''; }
                         };

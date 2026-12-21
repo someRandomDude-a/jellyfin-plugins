@@ -11,7 +11,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace AccountHub.Api;
 
 [ApiController, Route("AccountHub"), RequestSizeLimit(16384)]
-public sealed class SelfServiceController(HubHost host, DiscordLinkService links, AccountService accounts, PluginStore lifecycle, JellyfinUserService users, IngressLimiter limiter,DiscordBridgeClient bridge) : ControllerBase
+public sealed class SelfServiceController(HubHost host, DiscordLinkService links, AccountService accounts, PluginStore lifecycle, JellyfinUserService users, IngressLimiter limiter,DiscordBridgeClient bridge, SecurityMail mail) : ControllerBase
 {
     [Authorize, HttpGet("api/v1/self")]
     public async Task<IActionResult> Self(CancellationToken ct)
@@ -53,7 +53,17 @@ public sealed class SelfServiceController(HubHost host, DiscordLinkService links
         CheckAnonymous(); var token = Token(body); Limit(token);
         var record = await lifecycle.GetResetTokenAsync(DiscordLinkService.Hash(token), ct);
         var valid = record is not null && record.UsedAt is null && record.ExpiresAt > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() && Guid.TryParse(record.JellyfinUserId, out var id) && await host.UserExistsAsync(id, ct);
-        return OkJson(new { valid, verifiedSessionRequired = true, verificationAvailable = host.SecurityCompatible, expiresAt = valid ? DateTimeOffset.FromUnixTimeMilliseconds(record!.ExpiresAt) : (DateTimeOffset?)null });
+        var email = valid && await mail.MatchesRecovery(Guid.Parse(record!.JellyfinUserId), token, ct);
+        return OkJson(new { valid, verifiedSessionRequired = !email, verificationAvailable = host.SecurityCompatible, expiresAt = valid ? DateTimeOffset.FromUnixTimeMilliseconds(record!.ExpiresAt) : (DateTimeOffset?)null });
+    });
+    [AllowAnonymous, HttpPost("public/v1/resets/email")]
+    public Task<IActionResult> CompleteEmailReset(JsonElement body, CancellationToken ct) => Guard(async () =>
+    {
+        CheckAnonymous();
+        if (Request.Headers.Origin.ToString() != $"{Request.Scheme}://{Request.Host}") throw new ArgumentException();
+        var token = Token(body); Limit(token);
+        await mail.CompleteRecovery(token, RequiredText(body, "password", 1024), ct);
+        return OkJson(new { status = "completed" });
     });
     [Authorize, HttpPost("public/v1/resets/session")]
     public Task<IActionResult> ResetSession(JsonElement body, CancellationToken ct) => Guard(async () =>

@@ -218,6 +218,8 @@ public sealed record UserProposal(
     public string ActivityStatus { get; init; } = "Checking";
     public string RequesterLabel { get; init; } = "Another requester";
     public bool CanApprove { get; init; }
+    public bool CanRemoveNow { get; init; }
+    public DateTimeOffset? NextDelay { get; init; }
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? AdministratorApprovalSnapshot { get; init; }
 }
 public sealed record RemovalCheckpoint(string Key, string Label, string State, DateTimeOffset? At = null)

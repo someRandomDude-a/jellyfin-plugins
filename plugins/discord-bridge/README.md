@@ -24,7 +24,19 @@ required for Discord features; secrets must never be pasted into reports.
    saved connection without posting a message. Leave the token field blank when
    saving unrelated edits; **Remove saved bot token** deletes it.
 
-Commands: `/help`, `/link`, `/unlink confirm:true`, `/reset`, `/status`, `/invite [uses] [expires-in-minutes]`, `/watchparty [user]`.
+Commands: `/help [topic]`, `/link`, `/verify-signup`, `/unlink confirm:true`, `/reset`, `/status`, `/invite [uses] [expires-in-minutes] [profile-id] [user]`, `/watchparty [user] [uses] [expires-in-minutes] [guests] [share-playback]`.
+
+Choose **My account**, **Signup invitations** or **Watch parties** in `/help`
+to narrow the private reply. Help lists server commands, including commands
+enabled for individual accounts. Jellyfin checks access when you use them.
+For `/link`, choose **Review accounts** within five minutes and verify both
+identities before confirming. Keep the button link private.
+
+The bot replaces its command list in the configured server when it connects.
+Use a dedicated Discord application. Disabled commands are omitted unless an
+account override allows them. Help and signup verification use server defaults
+because they can run before linking. Signup DMs require separate permission;
+approval requests have no sendable link until approved.
 
 **Discord permissions** provides per-action defaults and searchable native-user
 Allow/Deny/Inherit overrides. It controls account commands, delegated invitation
@@ -49,7 +61,13 @@ Watch-party links need a public HTTPS Jellyfin URL, including any path such as
 public URL configured in Account Hub. Configure other plugin delivery routes
 in **Notifications**.
 
-`/watchparty` requires a verified enabled Jellyfin account and automatically selects its most recently active real native playback device. Default delivery posts the link in the current approved channel. Optional `user` sends a DM instead. Anyone receiving a bearer invitation can redeem it subject to native policy. Guest access defaults off, one use, 30-minute expiry; administrators can configure these defaults without bypassing native limits. No device/channel/confirm-share options or subcommands remain.
+`/watchparty` requires a verified enabled Jellyfin account and prefers an active
+playback device. The join button goes to the approved channel or, with `user`,
+to the selected recipient by DM. Anyone receiving the link may try to redeem it
+under native policy. Defaults are one join, 30 minutes and no guests. Inviters
+can reduce these limits. Sharing a title and playback position requires both
+permission and `share-playback:true`. Only the selected DM recipient can be
+mentioned. Channel invitations never ping users or roles.
 
 ## New episodes and movies
 

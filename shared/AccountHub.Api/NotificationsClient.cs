@@ -16,7 +16,10 @@ public sealed record NotificationLayout(string Density = "compact", int SummaryL
 public sealed record NotificationCanvas(int Height = 180, NotificationLayer[]? Layers = null);
 public sealed record NotificationLayer(string Id, string Kind, double X, double Y, double Width, double Height,
     string Text = "", int FontSize = 16, string FontFamily = "inherit", int FontWeight = 400, string Align = "start", string Tone = "inherit", string Fit = "cover");
-public sealed record NotificationDefaults(bool InApp = true, bool Discord = false, string Importance = "normal");
+public sealed record NotificationDefaults(bool InApp = true, bool Discord = false, string Importance = "normal")
+{
+    public bool Available { get; init; } = true;
+}
 public sealed record NotificationExample(string Title, string Body, string Severity = "info", bool Image = false);
 public sealed record NotificationGrouping(string MetadataKey, string Name, string? LabelKey = null, bool DefaultEnabled = true);
 public sealed record NotificationGroup(string Key, string Label)

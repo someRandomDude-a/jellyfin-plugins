@@ -15,28 +15,11 @@ const modules = [
 ];
 const sections = [...modules, ['ManagerDiagnostics','Diagnostics','Health, tasks and error history','monitor_heart']];
 function navigation(name) {
-    return `<nav class="jmNav" aria-label="Jellyfin Manager"><a href="${href('JellyfinManager')}">Manager</a>` +
-        sections.map(([key, title]) => `<a href="${href(key)}"${key === name || name === 'privateSyncPlayPlayer' && key === 'privateSyncPlay' ? ' aria-current="page"' : ''}>${title}</a>`).join('') + '</nav>';
+    return `<nav class="jmNav" aria-label="Jellyfin Manager">` +
+        sections.map(([key, title, , icon]) => `<a href="${href(key)}"${key === name || name === 'privateSyncPlayPlayer' && key === 'privateSyncPlay' ? ' aria-current="page"' : ''}><span class="material-icons" aria-hidden="true">${icon}</span>${title}</a>`).join('') + '</nav>';
 }
 const css = `<style>${await readFile(new URL('Web/dashboard.css', import.meta.url), 'utf8')}</style>`;
 const href = name => `#/configurationpage?name=${name}`;
-const home = `<div data-role="page" class="page type-interior pluginConfigurationPage jmHome">
-${css}<div data-role="content"><main class="content-primary">
-<h1 class="sectionTitle">Jellyfin Manager</h1>
-<nav aria-label="Manager sections">${sections.map(([name, label, detail, icon]) =>
-    `<a href="${href(name)}"><span class="material-icons" aria-hidden="true">${icon}</span>
-    <span><strong>${label}</strong><small>${detail}</small></span><span aria-hidden="true">›</span></a>`).join('')}
-</nav>
-<h2>Quick access</h2>
-<div class="jmActions">
-<a href="${href('AccountHub')}&amp;section=settings">Account settings</a>
-<a href="${href('AccountHub')}&amp;section=invitation-settings">Invitation settings</a>
-<a href="${href('AccountHub')}&amp;section=templates">Access templates</a>
-<a href="${href('DeletionQueueAdmin')}&amp;deletionQueueSection=connections">Media connections</a>
-<a href="${href('DeletionQueueAdmin')}&amp;deletionQueueSection=rules">Deletion rules</a>
-<a href="${href('privateSyncPlayPlayer')}">Guest player</a>
-</div></main></div></div>`;
-await writeFile(join(output, 'Jellyfin.Manager.Web.home.html'), home);
 const sources = ['account-hub','notifications','private-syncplay','deletion-queue','discord-bridge'];
 const diagnostics = await readFile(new URL('Web/diagnostics.html', import.meta.url),'utf8');
 await writeFile(join(output,'Jellyfin.Manager.Web.diagnostics.html'), diagnostics
@@ -51,5 +34,11 @@ for (const [name, label, , , file, resource] of [...modules, designer]) {
         .replace(/<p><a [^>]*href="#\/configurationpage\?name=privateSyncPlay">Party settings<\/a><\/p>/, '')
         .replace(/<h1 class="sectionTitle">[^<]*<\/h1>/, () => `${css}${navigation(name)}<h1 class="sectionTitle">${label}</h1>`)
         .replace(/configurationpage\?name=(?:AccountHub|DiscordBridge|Notifications|DeletionQueue|PrivateSyncPlay)AdminUI\.js/g, 'configurationpage?name=ManagerAdminUI.js');
-    await writeFile(join(output, resource ?? file.split('/').slice(-3).join('.')), page);
+    const section = page.replace('data-workspace-tab="diagnostics">Diagnostics', 'data-workspace-tab="diagnostics">Checks &amp; history')
+        .replace('<div data-dq-diagnostics></div>', '');
+    await writeFile(join(output, resource ?? file.split('/').slice(-3).join('.')), section
+        .replace("querySelector('.accountHubPage')", "querySelector('.accountHubPage:not([data-manager-entry])')"));
+    if (name === 'AccountHub') await writeFile(join(output, 'Jellyfin.Manager.Web.home.html'), section
+        .replace('data-role="page"', 'data-role="page" data-manager-entry')
+        .replace("querySelector('.accountHubPage')", "querySelector('[data-manager-entry]')"));
 }

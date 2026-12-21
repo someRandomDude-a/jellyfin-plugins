@@ -189,21 +189,126 @@
                  if(health&&Number.isSafeInteger(health.failed)&&health.failed>0)messages.push('Failed push deliveries: '+health.failed+'.');
                  pushHealth.textContent=messages.join(' ');pushHealth.hidden=!messages.length;
             }
-            const catalogList = make('div'); catalogPanel.append(catalogList);
+            const catalogList = make('div'), search = control('Find a notification', '');
+            search.input.type = 'search';
+            search.input.placeholder = 'Search by name or plugin';
+            search.root.classList.add('notificationSearch');
+            const matches = make('p');
+            matches.setAttribute('role', 'status');
+            function filterTypes() {
+                const term = search.value().trim().toLowerCase();
+                let total = 0;
+                for (const group of catalogList.querySelectorAll('.notificationPluginCatalog')) {
+                    let count = 0;
+                    const source = pluginName(group.dataset.notificationSource).toLowerCase();
+                    for (const item of group.querySelectorAll('.notificationSetting')) {
+                        item.hidden = !source.includes(term) && !item.querySelector('h4').textContent.toLowerCase().includes(term);
+                        if (!item.hidden) count++;
+                    }
+                    if (term && !group.hasAttribute('data-expanded')) group.dataset.expanded = String(group.open);
+                    group.hidden = !!term && !count;
+                    if (term) group.open = count > 0;
+                    else if (group.hasAttribute('data-expanded')) {
+                        group.open = group.dataset.expanded === 'true';
+                        delete group.dataset.expanded;
+                    }
+                    group.querySelector('.notificationCount').textContent = count;
+                    total += count;
+                }
+                matches.textContent = !term ? '' : total ? `${total} ${total === 1 ? 'match' : 'matches'}` : 'No matches. Try another name.';
+            }
+            search.input.addEventListener('input', filterTypes);
+            catalogPanel.append(search.root, matches, catalogList);
              const libraryPanel = make('details'); libraryPanel.className='suiteCard';
-             const librarySummary = make('summary', 'Library events');
+             const librarySummary = make('summary'), libraryLabel = make('span', 'Library events');
+             librarySummary.append(libraryLabel);
              libraryPanel.append(librarySummary);
-            const libraryEnabled = control('Notify future library additions', false, null, 'Only new additions are included. Users receive notices only for media they can access.'), libraryEpisodes = control('New episodes', true), libraryMovies = control('New movies', true), libraryFolders = control('Libraries', '', [], 'Leave empty to include all accessible libraries. Only future additions are included.');
-            libraryFolders.input.multiple = true; libraryFolders.input.size = 5;
+            const libraryEnabled = control('Notify future library additions', false);
+            const libraryEpisodes = control('New episodes', true), libraryMovies = control('New movies', true);
+            const allLibraries = control('All libraries, including future libraries', false);
+            const libraryFields = make('fieldset'), table = make('table'), folders = make('tbody'), scope = make('p');
+            libraryFields.className = 'notificationLibraryFields';
+            table.className = 'suiteSwitchTable';
+            table.setAttribute('aria-label','Library events');
+            folders.className = 'notificationLibraries';
+            scope.setAttribute('role', 'status');
+            function group(title, ...options) {
+                const body = make('tbody'), row = make('tr');
+                for (const text of [title,'Enabled']) {
+                    const head = make('th', text); head.scope = 'col'; row.append(head);
+                }
+                body.append(row); table.append(body);
+                for (const option of options) addSwitch(body, option);
+            }
+            function addSwitch(body, option) {
+                const row = make('tr'), name = make('th'), cell = make('td'), target = make('label');
+                name.scope = 'row';
+                const label = option.root.querySelector('label');
+                target.append(option.input);
+                name.append(label); cell.append(target); row.append(name, cell); body.append(row);
+            }
+            group('Events', libraryEnabled, libraryMovies, libraryEpisodes);
+            group('Libraries', allLibraries);
+            table.append(folders);
+            libraryFields.append(table, scope);
+            const selectedLibraries = () => [...folders.querySelectorAll('input:checked')].map(input => input.value);
+            const libraryIssue = () => {
+                if (libraryEnabled.value() && !libraryEpisodes.value() && !libraryMovies.value()) return 'Choose movies or episodes, or turn off library events.';
+                if (allLibraries.value()) return '';
+                const count = selectedLibraries().length;
+                return !count ? 'Choose a library or select All libraries.' : count > 100 ? 'Choose up to 100 libraries.' : '';
+            };
+            function showScope() {
+                const issue = libraryIssue();
+                scope.textContent = issue || (allLibraries.value() ? 'All current and future libraries' : `${selectedLibraries().length} selected`);
+                scope.dataset.tone = issue ? 'warning' : 'neutral';
+                saveLibrary.disabled = !!issue;
+            }
+            libraryFields.addEventListener('change', event => {
+                if (event.target === allLibraries.input) {
+                    for (const input of folders.querySelectorAll('input')) input.checked = allLibraries.value() && !input.dataset.unavailable;
+                } else if (folders.contains(event.target)) allLibraries.input.checked = false;
+                if (!libraryReview) libraryHealth.textContent = 'Unsaved changes';
+                showScope();
+            });
+            let libraryReview = false;
             let libraryRevision = 0;
             const libraryHealth = make('p'); libraryHealth.setAttribute('role', 'status');
             async function loadLibrary() { if(disposed)return; const data = await request('settings/notifications/library', 'GET'); if (disposed) return; libraryRevision = data.settings.revision; libraryEnabled.input.checked = data.settings.enabled; libraryEpisodes.input.checked = data.settings.episodes; libraryMovies.input.checked = data.settings.movies;
-                const selected = new Set(data.settings.libraryIds || []); libraryFolders.input.replaceChildren(); for (const folder of data.libraries || []) { const option = make('option', folder.name); option.value = folder.id; option.selected = selected.delete(folder.id); libraryFolders.input.append(option); } for (const id of selected) { const option = make('option', 'Unavailable saved library · ' + id); option.value = id; option.selected = true; libraryFolders.input.append(option); }
+                const selected = new Set(data.settings.libraryIds || []);
+                libraryReview = !!data.health.scopeReviewRequired;
+                allLibraries.input.checked = !selected.size && !libraryReview;
+                folders.replaceChildren();
+                function addFolder(id, name, checked, unavailable = false) {
+                    const option = control(name, checked);
+                    option.input.value = id;
+                    if (unavailable) option.input.dataset.unavailable = 'true';
+                    addSwitch(folders, option);
+                }
+                for (const folder of data.libraries || []) addFolder(folder.id, folder.name, allLibraries.value() || selected.delete(folder.id));
+                for (const id of selected) addFolder(id, 'Unavailable saved library · ' + id, true, true);
+                showScope();
                  libraryHealth.textContent = data.health.scopeReviewRequired
                      ? 'Library events are off. Review and save the library selection before turning them on.' : '';
-                 librarySummary.textContent = data.health.scopeReviewRequired ? 'Library events — review needed' : 'Library events';
+                 libraryLabel.textContent = data.health.scopeReviewRequired ? 'Library events — review needed' : 'Library events';
             }
-            libraryPanel.append(libraryEnabled.root, libraryEpisodes.root, libraryMovies.root, libraryFolders.root, button('Save library events', async () => { await request('settings/notifications/library', 'PUT', { revision: libraryRevision, enabled: libraryEnabled.value(), episodes: libraryEpisodes.value(), movies: libraryMovies.value(), libraryIds: [...libraryFolders.input.selectedOptions].map(option => option.value) }); await loadLibrary(); return libraryHealth.textContent || 'Library settings saved.'; }, libraryHealth), libraryHealth);
+            const saveLibrary = button('Save library events', async () => {
+                if (libraryFields.disabled || libraryIssue()) return;
+                libraryFields.disabled = true;
+                libraryHealth.textContent = 'Saving…';
+                try {
+                    await request('settings/notifications/library', 'PUT', {
+                        revision: libraryRevision, enabled: libraryEnabled.value(), episodes: libraryEpisodes.value(),
+                        movies: libraryMovies.value(), libraryIds: allLibraries.value() ? [] : selectedLibraries()
+                    });
+                    await loadLibrary();
+                    return libraryHealth.textContent || 'Library settings saved.';
+                } catch {
+                    throw Error('Could not confirm the changes. Reopen Notifications to check the saved libraries.');
+                } finally { libraryFields.disabled = false; }
+            }, libraryHealth);
+            saveLibrary.classList.add('button-submit');
+            libraryPanel.append(libraryFields, saveLibrary, libraryHealth);
             let typesLoading, typesLoaded = false;
             function loadTypes(reload = false) {
                 if (disposed || typesLoaded && !reload) return Promise.resolve();
@@ -221,9 +326,12 @@
                     make('p', 'Push still requires permission on each device. Jellyfin popups need a duration in the layout. Discord and signed webhooks use separate routes.'),
                     make('p', 'Critical alerts stay in the inbox and can use Important Push.'));
                 if (modes.length) catalogList.append(help);
+                catalogList.append(make('p', 'Availability applies to everyone except for critical alerts. Members can change their own delivery defaults.'));
                 for (const catalog of [...(data.catalogs || [])].sort((a,b) => pluginName(a.source).localeCompare(pluginName(b.source)) || a.source.localeCompare(b.source))) {
                     const plugin = make('details'), pluginSummary = make('summary'); plugin.className = 'notificationPluginCatalog'; plugin.dataset.notificationSource = catalog.source;
-                     pluginSummary.append(make('span', pluginName(catalog.source)));
+                     const count = make('small', catalog.types.length);
+                     count.className = 'notificationCount';
+                     pluginSummary.append(make('span', pluginName(catalog.source)), count);
                     plugin.append(pluginSummary); catalogList.append(plugin);
                     if(catalog.grouping){
                         const grouping=control('Group related notifications by default',catalog.grouping.defaultEnabled,null,'Grouping key supplied by this plugin: '+catalog.grouping.name+'. Each user can override this default.');
@@ -231,35 +339,68 @@
                          panel.className='notificationTypeDefaults';panel.append(grouping.root,button('Save grouping default',async()=>{await request('settings/notifications/grouping','PUT',{source:catalog.source,revision:catalog.revision,enabled:grouping.value()});catalog.revision++;return 'Grouping saved.';},feedback),feedback);plugin.append(panel);
                     }
                     if (!catalog.types.length) plugin.append(make('p', 'No notification types reported by this plugin.'));
+                    const defaultsTable = make('table'), titles = defaultsTable.createTHead().insertRow();
+                    defaultsTable.className = 'notificationDefaultsTable';
+                    defaultsTable.setAttribute('aria-label', pluginName(catalog.source) + ' notification defaults');
+                    const columns = ['Notification', 'Available', 'Inbox default', ...(discordAvailable ? ['DM default'] : []), ...(modes.length ? ['Delivery mode'] : []), 'Action'];
+                    for (const text of columns) {
+                        const cell = make('th', text); cell.scope = 'col'; titles.append(cell);
+                    }
+                    if (catalog.types.length) plugin.append(defaultsTable);
                     for (const type of [...catalog.types].sort((a,b) => a.name.localeCompare(b.name) || a.type.localeCompare(b.type))) {
                     const entry = make('details'), typeSummary = make('summary'); entry.className = 'notificationRegisteredType'; entry.dataset.notificationType = type.type;
-                     const deliverySummary = make('small');
-                     typeSummary.append(make('span', type.name), deliverySummary); entry.append(typeSummary); plugin.append(entry);
+                     const deliverySummary = make('small'), item = make('tbody'), heading = make('header');
+                     item.className = 'notificationSetting';
+                     heading.append(make('h4', type.name), deliverySummary);
+                     typeSummary.textContent = 'Preview & layout';
+                     typeSummary.setAttribute('aria-label', 'Preview & layout: ' + type.name);
+                     entry.append(typeSummary); defaultsTable.append(item);
                      const defaultValues = type.defaults || { inApp: true, discord: false, importance: type.recipients === 'administrators' ? 'high' : 'normal' };
-                     const updateDeliverySummary = defaults => {
+                      const updateDeliverySummary = defaults => {
+                         deliverySummary.dataset.off = String(defaults.available === false);
+                         if (defaults.available === false) { deliverySummary.textContent = '⊘ Off for everyone'; return; }
                          const label = modes.find(mode => mode.value === defaults?.importance)?.label;
                           deliverySummary.textContent = (defaults?.inApp === false ? 'Inbox & push off' : label || (defaultValues.importance === 'high' ? 'Important Push' : 'Push')) +
                              (discordAvailable && defaults?.discord ? ' · Discord DMs' : '');
                      };
                       updateDeliverySummary(defaultValues);
-                      entry.addEventListener('toggle', openEditor);
-                      function openEditor() {
-                      if (disposed || !entry.open || !catalogList.contains(entry)) return;
-                      entry.removeEventListener('toggle', openEditor);
-                      const section = make('fieldset'); section.className = 'notificationTypeSection';
-                      section.append(make('legend', 'Delivery defaults'));
-                      section.dataset.help = type.trigger + ' Recipients: ' + ({ 'administrators': 'Administrators', 'explicit-users': 'Selected users', 'event': 'Depends on the event' }[type.recipients] || type.recipients) + '.';
-                      const inAppDefault = control('Inbox & push', defaultValues.inApp), discordDefault = control('Discord direct messages', defaultValues.discord);
+                      const available = control('Available', defaultValues.available !== false);
+                      const inAppDefault = control('Inbox default', defaultValues.inApp), discordDefault = control('DM default', defaultValues.discord);
                       const importanceDefault = control('Default delivery mode', defaultValues.importance, modes);
-                      const defaultsPanel = make('div'); defaultsPanel.className = 'notificationTypeDefaults';
+                      const defaultsPanel = item.insertRow(), titleCell = make('th');
+                      titleCell.scope = 'row'; titleCell.append(heading); defaultsPanel.append(titleCell);
                       const defaultsFeedback=make('p');defaultsFeedback.setAttribute('role','status');
                      discordDefault.root.hidden = !discordAvailable;
                      importanceDefault.root.hidden = !modes.length;
-                     defaultsPanel.append(inAppDefault.root, discordDefault.root, importanceDefault.root, button('Save defaults', async () => {
-                         const defaults = { inApp: inAppDefault.value(), discord: discordDefault.value(), importance: importanceDefault.value() || defaultValues.importance };
-                         await request('settings/notifications/types/defaults', 'PUT', { source: catalog.source, type: type.type, revision: catalog.revision, defaults });
-                          catalog.revision++; updateDeliverySummary(defaults); return 'Defaults saved.';
-                      },defaultsFeedback)); section.append(defaultsPanel,defaultsFeedback);
+                     const sync = () => { inAppDefault.input.disabled = discordDefault.input.disabled = importanceDefault.input.disabled = !available.value(); };
+                     available.input.addEventListener('change', sync); sync();
+                     defaultsPanel.classList.add('notificationDeliveryRow');
+                     for (const field of [available, inAppDefault, discordDefault, importanceDefault]) {
+                         if (field.root.hidden) continue;
+                         field.input.setAttribute('aria-label', type.name + ': ' + field.root.querySelector('label').textContent);
+                         defaultsPanel.insertCell().append(field.root);
+                     }
+                     defaultsPanel.addEventListener('change', () => { defaultsFeedback.textContent = 'Unsaved changes'; });
+                     const saveDefaults = button('Save defaults', async () => {
+                         const defaults = { available: available.value(), inApp: inAppDefault.value(), discord: discordDefault.value(), importance: importanceDefault.value() || defaultValues.importance };
+                         for (const field of [available, inAppDefault, discordDefault, importanceDefault]) field.input.disabled = true;
+                         try {
+                             await request('settings/notifications/types/defaults', 'PUT', { source: catalog.source, type: type.type, revision: catalog.revision, defaults });
+                             catalog.revision++; updateDeliverySummary(defaults); return 'Defaults saved.';
+                         } finally { available.input.disabled = false; sync(); }
+                      },defaultsFeedback);
+                     saveDefaults.setAttribute('aria-label', 'Save defaults: ' + type.name);
+                     defaultsPanel.insertCell().append(saveDefaults);
+                     const extra = item.insertRow().insertCell();
+                     extra.colSpan = columns.length;
+                     extra.append(defaultsFeedback, entry);
+                     entry.addEventListener('toggle', openEditor);
+                     function openEditor() {
+                     if (disposed || !entry.open || !catalogList.contains(entry)) return;
+                     entry.removeEventListener('toggle', openEditor);
+                     const section = make('fieldset'); section.className = 'notificationTypeSection';
+                     section.append(make('legend', 'Presentation'));
+                     section.dataset.help = type.trigger + ' Recipients: ' + ({ 'administrators': 'Administrators', 'explicit-users': 'Selected users', 'event': 'Depends on the event' }[type.recipients] || type.recipients) + '.';
                     const simulated = { source: catalog.source, type: type.type, title: type.example?.title || type.name, body: type.example?.body || type.trigger, severity: type.example?.severity || 'info', exampleImage: !!type.example?.image };
                     const preview = make('div'); preview.setAttribute('aria-label', 'Simulated ' + type.name); preview.className = 'notificationTypePreview';
                     let canvas = type.layout.canvas || null;
@@ -289,6 +430,7 @@
                     }
                 }
                 if (!data.catalogs?.length) catalogList.append(make('p', 'No plugin notification types registered yet.'));
+                filterTypes();
                 typesLoaded = true;
             }
             const catalogStatus=make('p');catalogStatus.setAttribute('role','status');
@@ -300,7 +442,13 @@
             routesPanel.append(make('summary', 'Delivery routes and retention'), retention.root,blockedLimit.root, list,
                   addDiscord, button('Add signed webhook', () => newRoute('webhook')), save, button('Reload saved routing', async () => { await loadSettings(); return 'Saved routing loaded.'; }),
                  button('Send test notification', async () => { await request('settings/notifications/test', 'POST', {}); await loadDeliveries(); return 'Test notification created.'; }), status);
-            editor.replaceChildren(catalogPanel, pushPanel, libraryPanel, routesPanel);
+            for (const [panel, glyph] of [[catalogPanel,'notifications'],[pushPanel,'devices'],[libraryPanel,'video_library'],[routesPanel,'route']]) {
+                const icon = make('span');
+                icon.className = 'material-icons ' + glyph;
+                icon.setAttribute('aria-hidden','true');
+                panel.firstElementChild.prepend(icon);
+            }
+            editor.replaceChildren(catalogPanel, libraryPanel, pushPanel, routesPanel);
             if (!diagnostics) editor.append(deliveryPanel);
             root.replaceChildren(editor);
             const cleanup = () => { if (disposed) return; disposed = true; signal?.removeEventListener('abort', cleanup); diagnostics?.removeEventListener('suite-diagnostics-show',clearDraftCredentials); for (const close of studios) close(); studios.length = 0; eraseSecrets(); deliveryPanel.remove(); root.replaceChildren(); root.removeAttribute('aria-busy'); };
@@ -313,7 +461,7 @@
                 loadPush().catch(() => { if (!disposed) pushState.textContent = 'Could not load push notification settings. Reopen Notifications to retry.'; }),
                  loadLibrary().catch(() => { if (!disposed) { librarySummary.textContent='Library events — unavailable';libraryHealth.textContent = 'Could not load library settings. Reopen Notifications to retry.'; libraryPanel.querySelectorAll('input,select,button').forEach(control => control.disabled = true); } })
             ]);
-            if (!disposed) { editor.disabled = false; root.setAttribute('aria-busy', 'false'); }
+            if (!disposed) { editor.disabled = false; root.setAttribute('aria-busy', 'false'); catalogPanel.open = true; }
             return cleanup;
         }
     };

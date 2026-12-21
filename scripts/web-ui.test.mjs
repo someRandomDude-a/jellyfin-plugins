@@ -904,7 +904,7 @@ notificationTest('Library scope migration review cannot silently enable events o
         assert.match(panel.textContent, /Review and save the library selection before turning them on/);
         assert.equal(writes.length, 0);
         const enabled = panel.querySelector('input[type=checkbox]'); assert.equal(enabled.checked, false);
-        enabled.checked = true; panel.querySelector('select').options[0].selected = true;
+        enabled.checked = true; panel.querySelector('.notificationLibraries input').click();
         [...panel.querySelectorAll('button')].find(n => n.textContent === 'Save library events').click(); await turn();
         assert.equal(writes.length, 1); assert.equal(writes[0].revision, 1); assert.equal(writes[0].enabled, true);
         assert.deepEqual([...writes[0].libraryIds], ['selected-library']);
@@ -917,9 +917,46 @@ notificationTest('Library inbox controls remain native and independent when Disc
         if(path.endsWith('/library')){if(method==='PUT')writes.push(body);return{settings:{revision:2,enabled:false,episodes:true,movies:true,libraryIds:[]},health:{retained:0,pending:0,uncertainDiscord:0},libraries:[{id:'library-id',name:'<b>Not HTML</b>'}]};}
         if(path.endsWith('/types'))return{catalogs:[]};if(path.includes('deliveries'))return{deliveries:[]};return{revision:0,routes:[]};
     });
-    try{const panel=[...root.querySelectorAll('details')].find(n=>n.firstElementChild?.textContent==='Library events');assert.equal(panel.hidden,false);panel.open=true;assert.equal(panel.querySelectorAll('input[type=checkbox]').length,3);assert.equal(panel.querySelector('select').options[0].textContent,'<b>Not HTML</b>');
-        const save=[...panel.querySelectorAll('button')].find(n=>n.textContent==='Save library events');assert.equal(save.disabled,false);save.click();await turn();assert.equal(writes[0].revision,2);
+    try{const panel=[...root.querySelectorAll('details')].find(n=>n.firstElementChild?.textContent==='Library events');assert.equal(panel.hidden,false);panel.open=true;
+        const folder=panel.querySelector('.notificationLibraries label');
+        assert.equal(folder.textContent,'<b>Not HTML</b>');assert.equal(folder.querySelector('b'),null);
+        const save=[...panel.querySelectorAll('button')].find(n=>n.textContent==='Save library events');assert.equal(save.disabled,false);
+        folder.click();save.click();await turn();assert.equal(writes.length,0,'Clearing the last library must never silently enable all libraries');
+        folder.click();save.click();await turn();assert.equal(writes[0].revision,2);assert.deepEqual([...writes[0].libraryIds],['library-id']);
     }finally{cleanup();dom.window.close();}
+});
+notificationTest('Library switches preserve unavailable selections and expand to future libraries only by explicit choice', async () => {
+    const dom = new JSDOM('<main></main>', { runScripts:'outside-only', url:'https://example.test/web/' });
+    const { window } = dom, root = window.document.querySelector('main'), writes = [];
+    window.eval(await source('modules/notifications/src/AccountHub.Notifications/Web/settings.js'));
+    let settings = {revision:3, enabled:true, episodes:true, movies:true, libraryIds:['offline']};
+    const cleanup = await window.AccountHubNotificationSettings.mount(root, async (path, method, body) => {
+        if (path.endsWith('/library')) {
+            if (method === 'PUT') {
+                assert.equal(body.revision, settings.revision);
+                writes.push(body);
+                settings = {...body, revision:settings.revision+1};
+            }
+            return {settings, health:{}, libraries:[{id:'films',name:'Films'},{id:'shows',name:'Shows'}]};
+        }
+        if (path.endsWith('/types')) return {catalogs:[]};
+        if (path.includes('deliveries')) return {deliveries:[]};
+        return {revision:0,routes:[]};
+    });
+    try {
+        const panel = root.querySelector('.notificationLibraryFields').parentElement;
+        const toggle = text => [...panel.querySelectorAll('th label')].find(label=>label.textContent.startsWith(text)).click();
+        const save = async () => { [...panel.querySelectorAll('button')].find(b=>b.textContent==='Save library events').click(); await turn(); };
+        toggle('Films');toggle('New episodes');await save();
+        assert.deepEqual([...writes[0].libraryIds],['films','offline']);
+        assert.equal(writes[0].episodes,false);assert.equal(writes[0].movies,true);
+        toggle('Unavailable');toggle('Shows');await save();
+        assert.deepEqual([...writes[1].libraryIds],['films','shows']);
+        toggle('All libraries');await save();
+        assert.deepEqual([...writes[2].libraryIds],[]);
+        toggle('Films');await save();
+        assert.deepEqual([...writes[3].libraryIds],['shows']);
+    } finally {cleanup();dom.window.close();}
 });
 discordTest('Discord library controls load explicit scopes safely, without requiring public invitation URL', async () => {
     const html = await source('plugins/discord-bridge/src/Jellyfin.Plugin.DiscordBridge/Web/settings.html');
@@ -928,7 +965,7 @@ discordTest('Discord library controls load explicit scopes safely, without requi
     window.ApiClient = { getUrl: path => 'https://example.test/' + path, accessToken: () => 'test' };
     window.fetch = async () => response({ revision: 0, settings: { enabled: false, publicServerUrl: '', guildId: '', allowedChannelIds: ['1234567890'], libraryIds: [id], libraryChannelIds: ['1234567890'] }, features: [], state: 'disabled', libraryStatus: 'available', libraryFolders: [{ id, name: '<img onerror=alert(1)>' }], libraryCaptureOwner: 'Discord Bridge', libraryHealth: { pending: 2, uncertainDiscord: 1 } });
     window.eval(window.document.querySelector('script').textContent); await turn(); await turn();
-    const folders = window.document.querySelector('.bridgeLibraryFolders'); assert.equal(folders.selectedOptions[0].value, id); assert.equal(folders.querySelector('img'), null);
+    const folders = window.document.querySelector('.bridgeLibraryFolders'); assert.equal(folders.querySelector('input:checked').value, id); assert.equal(folders.querySelector('img'), null);
     assert.equal(window.document.querySelector('.bridgeLibraryEnabled').disabled, false); assert.equal(window.document.querySelector('.bridgeUrl').required, false);
     assert.match(window.document.querySelector('.bridgeLibraryHealth').textContent, /uncertainDiscord/);
     window.eval(await source('shared/Web/admin-ui.js'));

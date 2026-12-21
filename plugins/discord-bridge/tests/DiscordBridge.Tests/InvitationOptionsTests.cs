@@ -9,6 +9,31 @@ namespace DiscordBridge.Tests;
 
 public sealed class InvitationOptionsTests
 {
+    [Fact]
+    public async Task DiscordBuildsTopicChoicesAndInvitationBoundsOffline()
+    {
+        using var client = new Discord.Rest.DiscordRestClient();
+        using var commands = new InteractionService(client);
+        var directory = Directory.CreateTempSubdirectory("discord-commands-");
+        try
+        {
+            using var services = new ServiceCollection().AddLogging().AddSingleton<BridgeRuntime>()
+                .AddSingleton<WatchPartyCommands>().AddSingleton(new BridgeStore(directory.FullName)).BuildServiceProvider();
+            await commands.AddModuleAsync<SlashCommands>(services);
+        }
+        finally { directory.Delete(true); }
+        var help = Assert.Single(commands.SlashCommands,command => command.Name == "help");
+        var topic = Assert.Single(help.Parameters);
+        Assert.False(topic.IsRequired);
+        Assert.Equal(new[] { "account", "signup", "party" },topic.Choices.Select(choice => choice.Value.ToString()));
+        foreach (var name in new[] { "invite", "watchparty" })
+        {
+            var command = Assert.Single(commands.SlashCommands,item => item.Name == name);
+            Assert.Equal(1d,command.Parameters.Single(option => option.Name == "uses").MinValue);
+            Assert.Equal(name == "invite" ? 15d : 1d,command.Parameters.Single(option => option.Name == "expires-in-minutes").MinValue);
+        }
+    }
+
     public class SessionProxy:DispatchProxy
     {
         protected override object? Invoke(MethodInfo? method,object?[]? args)=>method?.Name=="get_Sessions"?Array.Empty<SessionInfo>():throw new NotSupportedException(method?.Name);
@@ -27,10 +52,26 @@ public sealed class InvitationOptionsTests
     {
         var methods=typeof(SlashCommands).GetMethods().Where(m=>m.GetCustomAttribute<SlashCommandAttribute>() is not null).ToArray();
         var party=Assert.Single(methods,m=>m.GetCustomAttribute<SlashCommandAttribute>()!.Name=="watchparty");
-        Assert.Equal("user",Assert.Single(party.GetParameters()).Name);
+        Assert.Equal(new[]{"user","uses","minutes","guests","details"},party.GetParameters().Select(p=>p.Name));
+        Assert.All(party.GetParameters(),p=>Assert.True(p.IsOptional));
         var signup=Assert.Single(methods,m=>m.GetCustomAttribute<SlashCommandAttribute>()!.Name=="invite");
-        Assert.Equal(new[]{"uses","minutes","profileId"},signup.GetParameters().Select(p=>p.Name));
+        Assert.Equal(new[]{"uses","minutes","profileId","user"},signup.GetParameters().Select(p=>p.Name));
         Assert.All(signup.GetParameters(),p=>Assert.True(p.IsOptional));
+    }
+    [Fact] public void PartyOverridesCanOnlyNarrowLimitsAndSharingNeedsSeparatePermission()
+    {
+        var user=Guid.NewGuid();
+        var config=new Configuration{WatchPartyUses=4,WatchPartyExpiryMinutes=20};
+        Assert.Equal((4,20,false),WatchPartyCommands.Options(config,user,null,null,null,false));
+        Assert.Equal((2,10,false),WatchPartyCommands.Options(config,user,2,10,false,false));
+        foreach(var (uses,minutes) in new[]{(0,5),(5,10),(1,0),(1,21)})
+            Assert.Throws<AccountCommandException>(()=>WatchPartyCommands.Options(config,user,uses,minutes,null,false));
+        Assert.Throws<AccountCommandException>(()=>WatchPartyCommands.Options(config,user,null,null,null,true));
+        config.Permissions.Users[user]=new(){["party.details"]=true,["party.guests"]=true};
+        Assert.Throws<AccountCommandException>(()=>WatchPartyCommands.Options(config,user,null,null,true,true));
+        config.WatchPartyGuests=true;
+        Assert.Equal((4,20,true),WatchPartyCommands.Options(config,user,null,null,true,true));
+        Assert.Throws<AccountCommandException>(()=>WatchPartyCommands.Options(config,Guid.NewGuid(),null,null,true,true));
     }
     [Fact] public void IndependentBridgeDefaultsAreBoundedAndNativeAuthorityIsNotGranted()
     {

@@ -258,7 +258,7 @@
         const root = page.querySelector('[data-workspace-summary]'); if (!root) return; root.replaceChildren();
         const { activeCount, notificationsReady, removalAvailable, paused, providerConfigured } = event.detail;
         const count = page.querySelector('[data-active-requests]');
-        count.hidden = !Number.isFinite(activeCount);
+        count.hidden = !Number.isFinite(activeCount) || activeCount === 0;
         count.textContent = activeCount === 0 ? 'No active requests' : activeCount === 1 ? '1 active request' : activeCount + ' active requests';
         function notice(text, label, section) {
             const row = document.createElement('div'), action = document.createElement('button');

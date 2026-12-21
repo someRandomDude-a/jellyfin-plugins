@@ -13,6 +13,7 @@ public sealed class SecurityMail(HubStore store, ISecuritySmtp smtp, PluginSetti
     HubHost host, IUserManager users, AccountService accounts, IngressLimiter limiter, TimeProvider clock)
 {
     private readonly SemaphoreSlim gate = new(1);
+    private Dictionary<string, Guid>? mailboxes;
     private long Now => clock.GetUtcNow().ToUnixTimeSeconds();
     private IDataProtector Links => store.Protection.CreateProtector("AccountHub.EmailConfirmation.v1");
 
@@ -86,6 +87,9 @@ public sealed class SecurityMail(HubStore store, ISecuritySmtp smtp, PluginSetti
             throw new SecurityFailure("unauthorized", 401);
         var previous = row.Verified;
         row.Verified = row.Pending;
+        row.RecoveryDigest = null;
+        row.RecoveryRequestedAt = 0;
+        mailboxes = null;
         row.Digest = row.Pending = null;
         row.Factor = null;
         await store.SaveMailAsync(id, row, ct);
@@ -98,30 +102,80 @@ public sealed class SecurityMail(HubStore store, ISecuritySmtp smtp, PluginSetti
         return true;
     }, ct);
 
+    internal async Task<bool> RecoveryAvailable(CancellationToken ct)
+    {
+        var config = await store.MailAsync(null, ct);
+        return config.EmailRecovery && host.SecurityCompatible && await Ready(config, ct) && await host.LocalPasswordFlowsAllowedAsync(ct);
+    }
+
+    internal Task<bool> RequestRecovery(string address, CancellationToken ct) => Serialized(async () =>
+    {
+        var config = await store.MailAsync(null, ct);
+        if (!config.EmailRecovery || !await Ready(config, ct)) return false;
+        mailboxes ??= await store.VerifiedMailboxesAsync(ct);
+        if (!mailboxes.TryGetValue(store.MailboxKey(address), out var id) || id == Guid.Empty) return false;
+        var row = await store.MailAsync(id, ct);
+        if (!string.Equals(row.Verified, address, StringComparison.OrdinalIgnoreCase) ||
+            row.RecoveryConfiguration == config.Revision && row.RecoveryRequestedAt > Now - 300) return false;
+        return await Submit(id, true, row.Factor, config, row, true, ct);
+    }, ct);
+
     internal Task<bool> Send(Guid id, bool reset, bool? factor, CancellationToken ct) => Serialized(async () =>
     {
         var config = await RequireConfig(id, ct);
         var row = await store.MailAsync(id, ct);
         if (row.Verified == null || factor == null) throw new SecurityFailure("unavailable", 503);
+        return await Submit(id, reset, factor, config, row, false, ct);
+    }, ct);
+
+    private async Task<bool> Submit(Guid id, bool reset, bool? factor, SecurityMailRecord config, SecurityMailRecord row, bool anonymous, CancellationToken ct)
+    {
+        if (row.Verified == null) throw new SecurityFailure("unavailable", 503);
         Limit(id, row.Verified);
         string title, body;
         if (reset)
         {
             if (!await host.LocalPasswordFlowsAllowedAsync(ct)) throw new SecurityFailure("password_login_disabled", 403);
+            var trusted = config.EmailRecovery && !await host.IsAdministratorAsync(id, ct);
+            if (anonymous && !trusted) return false;
+            if (trusted) await host.RequireEmailRecoveryAsync(id, ct);
             var result = await accounts.CreateResetTokenAsync(id, id, config.BaseUrl, TimeSpan.FromMinutes(5), ct);
+            row.RecoveryDigest = trusted ? DiscordLinkService.Hash(result.Token) : null;
+            row.RecoveryConfiguration = config.Revision;
+            row.RecoveryRequestedAt = Now;
             title = "Reset your Jellyfin password";
-            body = "Use your verified Jellyfin session within five minutes:\r\n" +
+            body = (trusted ? "Use this private link once within five minutes. Do not share it.\r\n" :
+                "Use your verified Jellyfin session within five minutes:\r\n") +
                 result.Url.Replace("/UserManager/reset", "/AccountHub/reset", StringComparison.Ordinal);
         }
         else
         {
             title = "Jellyfin two-factor authentication";
-            body = $"Two-factor authentication is {(factor.Value ? "on" : "off")}.\r\nManage it in Jellyfin:\r\n{config.BaseUrl}/TwoFactorAuth/Setup";
+            body = $"Two-factor authentication is {(factor == true ? "on" : "off")}.\r\nManage it in Jellyfin:\r\n{config.BaseUrl}/TwoFactorAuth/Setup";
         }
         // Commit an issuance revision before transport. No automatic resends after an uncertain result.
         row.Factor = factor;
         await store.SaveMailAsync(id, row, ct);
         await smtp.SubmitAsync(config, row.Verified, title, body, ct);
+        return true;
+    }
+
+    internal async Task<bool> MatchesRecovery(Guid id, string token, CancellationToken ct)
+    {
+        var config = await store.MailAsync(null, ct);
+        if (!config.EmailRecovery || !await Ready(config, ct)) return false;
+        var row = await store.MailAsync(id, ct);
+        return row.Verified != null && row.RecoveryConfiguration == config.Revision &&
+            row.RecoveryDigest == DiscordLinkService.Hash(token);
+    }
+
+    internal Task CompleteRecovery(string token, string password, CancellationToken ct) => Serialized(async () =>
+    {
+        await accounts.ResetWithTokenAsync(token, password, null, async (id, cancellation) =>
+        {
+            if (!await MatchesRecovery(id, token, cancellation)) throw new SecurityFailure("invalid_or_expired", 400);
+            await host.RequireEmailRecoveryAsync(id, cancellation);
+        }, ct);
         return true;
     }, ct);
 

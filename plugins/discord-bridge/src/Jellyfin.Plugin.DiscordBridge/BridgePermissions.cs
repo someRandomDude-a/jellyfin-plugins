@@ -12,6 +12,10 @@ public sealed class BridgePermissionSettings
 public static class BridgePermissions
 {
     public static readonly BridgePermission[] Catalog = [
+        new("help", "/help", "Show command guidance in a private reply.", true),
+        new("signup.verify", "/verify-signup", "Verify an invitation code before a Jellyfin account exists.", true),
+        new("invite.dm", "/invite · Send by DM", "Send a signup link directly to the selected Discord user.", false),
+        new("party.details", "/watchparty · Share playback", "Allow the inviter to share the playing title and position with the destination.", false),
         new("link", "Link account", "A verified link connects a Discord account to a Jellyfin account after the user signs in to Jellyfin and confirms. Jellyfin checks that account's permission when they confirm.", true),
         new("unlink", "Unlink account", "Remove the connection between Discord and Jellyfin. Both accounts stay active.", true),
         new("status", "Check account link", "Show whether Discord is linked to an enabled Jellyfin account. Only the person running /status sees the reply.", true),
@@ -23,11 +27,27 @@ public static class BridgePermissions
         new("party.share.channel", "Post party invitation in a channel", "Without a DM recipient, /watchparty can post the link in the current approved channel.", true)
     ];
 
+    internal static bool Advertise(Configuration settings, string command)
+    {
+        var action = command switch
+        {
+            "watchparty" => "party.invite",
+            "invite" => "invite.create",
+            "verify-signup" => "signup.verify",
+            "link" or "unlink" or "status" or "reset" or "help" => command,
+            _ => null
+        };
+        if (action is null) return false;
+        if (action == "help") return Allowed(settings,action);
+        if (!(action == "party.invite" ? settings.EnableWatchPartyCommands : settings.EnableSelfServiceCommands)) return false;
+        return Allowed(settings,action) || settings.Permissions.Users.Keys.Any(id=>Allowed(settings,action,id));
+    }
+
     public static bool Allowed(Configuration settings, string action, Guid? user = null)
     {
         var definition = Catalog.SingleOrDefault(item => item.Id == action);
         if (definition is null || settings.Permissions is null) return false;
-        if (user is { } id && id != Guid.Empty && settings.Permissions.Users.TryGetValue(id, out var rules) && rules.TryGetValue(action, out var allowed)) return allowed;
+        if (action is not ("help" or "signup.verify") && user is { } id && id != Guid.Empty && settings.Permissions.Users.TryGetValue(id, out var rules) && rules.TryGetValue(action, out var allowed)) return allowed;
         return settings.Permissions.Defaults.TryGetValue(action, out var fallback) ? fallback : definition.DefaultAllowed;
     }
 

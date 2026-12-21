@@ -13,15 +13,15 @@
       <div class="dq-actions dq-overview-actions">
         <button type="button" class="emby-button button-flat" data-workspace-open="requests" data-active-requests hidden></button>
         <label class="dq-removal-switch"><input type="checkbox" role="switch" id="dqRemovalPause" disabled /><span>Automatic removal</span></label>
-        <button is="emby-button" type="button" id="dqRefresh" class="emby-button button-flat">Refresh status</button>
+        <button is="emby-button" type="button" id="dqRefresh" class="emby-button button-flat dq-refresh" aria-label="Refresh status" title="Refresh status"><span class="material-icons refresh" aria-hidden="true"></span></button>
       </div>
       <p id="dqRemovalPauseStatus" class="dq-page-status" role="status"></p>
     </section>
     <section data-workspace-panel="rules" hidden>
     <section class="ar-wiring-overview" data-rule-overview aria-labelledby="dqRoutingTitle" hidden>
       <div class="dq-section-heading"><h2 id="dqRoutingTitle">Rules</h2>
-        <div class="dq-actions"><button type="button" class="emby-button raised" data-editor="rules">Automation settings</button>
-        <button type="button" class="emby-button raised" data-editor="manual">Manual rules &amp; permissions</button></div>
+        <div class="dq-actions suiteSectionTabs" role="group" aria-label="Rule type"><button type="button" class="emby-button button-flat" data-editor="rules">Automatic</button>
+        <button type="button" class="emby-button button-flat" data-editor="manual">Manual &amp; permissions</button></div>
       </div>
       <p class="dq-page-status" data-routing-status role="status"></p>
     </section>
@@ -45,10 +45,11 @@
     </section>
     <section data-workspace-panel="requests" hidden aria-labelledby="dqRequestsTitle">
       <div class="dq-section-heading">
-        <h2 id="dqRequestsTitle">Requests</h2>
+        <h2 id="dqRequestsTitle"><span class="material-icons inbox" aria-hidden="true"></span>Requests</h2>
         <div class="dq-request-filter">
+          <select id="dqRequestSource" aria-label="Request source"><option value="all">All sources</option><option value="manual">Manual</option><option value="automatic">Automatic</option></select>
           <select id="dqRequestFilter" aria-label="Show requests"><option value="active">Active</option><option value="closed">Closed</option><option value="all">All</option></select>
-          <button is="emby-button" type="button" id="dqRefreshRequests" class="button-flat" aria-label="Refresh requests">Refresh</button>
+          <button is="emby-button" type="button" id="dqRefreshRequests" class="button-flat dq-refresh" aria-label="Refresh requests" title="Refresh requests"><span class="material-icons refresh" aria-hidden="true"></span></button>
         </div>
       </div>
       <p id="dqRequestsStatus" class="dq-page-status" role="status"></p>

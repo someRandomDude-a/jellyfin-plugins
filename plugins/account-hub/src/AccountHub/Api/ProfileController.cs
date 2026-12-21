@@ -6,6 +6,7 @@ using MediaBrowser.Common.Api;
 using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace AccountHub.Api;
 
@@ -18,7 +19,7 @@ public sealed class ProfileController(HubHost host, HubStore store, SecurityMail
     {
         await host.RequireAdministratorAsync(HttpContext, ct);
         var c = await store.MailAsync(null, ct);
-        return new { c.Revision, c.Enabled, c.Rename, c.Host, c.Port, c.Login, c.Sender, c.SignedOut, ready = await mail.Ready(c, ct) };
+        return new { c.Revision, c.Enabled, c.Rename, c.Host, c.Port, c.Login, c.Sender, c.SignedOut, c.EmailRecovery, ready = await mail.Ready(c, ct) };
     });
 
     [Authorize(Policy = Policies.RequiresElevation), HttpPost("api/v1/profile/settings")]
@@ -30,6 +31,7 @@ public sealed class ProfileController(HubHost host, HubStore store, SecurityMail
         c.Rename = body.GetProperty("rename").GetBoolean();
         c.Enabled = body.GetProperty("enabled").GetBoolean();
         c.SignedOut = c.Enabled && body.GetProperty("signedOut").GetBoolean();
+        c.EmailRecovery = c.Enabled && body.TryGetProperty("emailRecovery", out var recovery) && recovery.GetBoolean();
         if (c.Enabled)
         {
             c.BaseUrl = await mail.PublicUrl(ct);
@@ -113,6 +115,32 @@ public sealed class ProfileController(HubHost host, HubStore store, SecurityMail
         var kind = Text(body, "kind");
         if (kind is not ("reset" or "setup")) throw new ArgumentException();
         return await mail.Send(caller.UserId, kind == "reset", await mail.Status(caller, security, ct), ct);
+    });
+
+    [AllowAnonymous, HttpGet("public/v1/profile/recovery")]
+    public Task<IActionResult> RecoveryAvailable(CancellationToken ct) => Run(async () =>
+    {
+        Response.Headers.CacheControl = "no-store";
+        return new { enabled = await mail.RecoveryAvailable(ct) };
+    });
+
+    [AllowAnonymous, HttpPost("public/v1/profile/recovery")]
+    public Task<IActionResult> RequestRecovery(JsonElement body) => Run(() =>
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (Request.Query.Count != 0 || Request.Headers.Origin.ToString() != $"{Request.Scheme}://{Request.Host}" ||
+            Request.Headers.ContainsKey("Authorization") || Request.Headers.ContainsKey("X-Emby-Token"))
+            throw new SecurityFailure("forbidden", 403);
+        if (body.ValueKind != JsonValueKind.Object || body.EnumerateObject().Count() != 1) throw new ArgumentException();
+        var address = Text(body, "email").Trim();
+        if (!SecuritySmtp.Address(address)) throw new ArgumentException();
+        var requests = HttpContext.RequestServices.GetRequiredService<EmailRecoveryRequests>();
+        if (!requests.Enqueue(HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown", address))
+        {
+            Response.Headers.RetryAfter = "60";
+            throw new SecurityFailure("rate_limited", 429);
+        }
+        return Task.FromResult<object>(new { accepted = true });
     });
 
     [AllowAnonymous, HttpPost("public/v1/profile/confirm")]

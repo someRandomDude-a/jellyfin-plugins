@@ -178,6 +178,14 @@ jobs:
           Invoke-WebRequest "https://github.com/${{ github.repository }}/releases/download/v2.0.0/$file" -OutFile "artifacts/published-200/$file" -TimeoutSec 120
           node scripts/integration.mjs --manager --packages=artifacts/suite-packages --manager-upgrade=artifacts/published-200 --from-manager-v2 --permissions-check --wiring-check
           if ($LASTEXITCODE) { $failures += 'v2.0.0 upgrade' }
+          if ([version]$env:VERSION_TAG.Substring(1) -gt [version]'3.1.0') {
+            New-Item -ItemType Directory -Path artifacts/published-310 | Out-Null
+            $file = 'JellyfinManager-3.1.0.0-linux-x64.zip'
+            Invoke-WebRequest "https://github.com/${{ github.repository }}/releases/download/v3.1.0/$file" -OutFile "artifacts/published-310/$file" -TimeoutSec 120
+            if ((Get-FileHash "artifacts/published-310/$file" -Algorithm SHA256).Hash -ne 'e53884f65c36ab9076b53d39837a7ecd50e914793ddcf6d5be16e708182db3e6') { throw 'Published v3.1.0 archive digest mismatch' }
+            node scripts/integration.mjs --manager --packages=artifacts/suite-packages --manager-upgrade=artifacts/published-310 --from-manager-v31 --permissions-check --wiring-check
+            if ($LASTEXITCODE) { $failures += 'v3.1.0 upgrade' }
+          }
           foreach ($module in 'AccountHub','DeletionQueue') {
             node scripts/integration.mjs --manager --packages=artifacts/suite-packages --manager-upgrade=artifacts/published-131 "--upgrade-only=$module"
             if ($LASTEXITCODE) { $failures += "$module partial upgrade" }

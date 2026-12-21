@@ -52,7 +52,7 @@ public sealed partial class NotificationService(NotificationStore store, INotifi
     }
     public bool EligibleBlockedOpen(Guid user,NotificationEvent entry,NotificationCatalogEntry[] catalogs){
         var preferences=store.Preferences(user);
-        return entry.Severity=="critical"||Enabled(preferences,entry,"in-app",DefaultsFor(entry,catalogs)?.InApp??true)&&CategoryEnabled(preferences,entry,"in-app");
+        return InboxEnabled(preferences, entry, DefaultsFor(entry, catalogs));
     }
     public void Register(NotificationRegistration registration) {
         Validation.Registration(registration, options);
@@ -133,7 +133,7 @@ public sealed partial class NotificationService(NotificationStore store, INotifi
         }
         var preferences = store.Preferences(user);
         var defaults = definition?.Defaults;
-        var enabled = entry.Severity == "critical" || Enabled(preferences, entry, "in-app", defaults?.InApp ?? true) && CategoryEnabled(preferences, entry, "in-app");
+        var enabled = InboxEnabled(preferences, entry, defaults);
         // A previously delivered row can stay in history, but turning its category
         // off must also stop queued/recent popups, not promote it via a fallback.
         var catalog=catalogs.FirstOrDefault(value=>value.Source==(entry.Source=="account-hub"&&entry.Type.StartsWith("library.",StringComparison.Ordinal)?"notifications":entry.Source));
@@ -289,7 +289,7 @@ public sealed partial class NotificationService(NotificationStore store, INotifi
         var settings = store.Settings(false);
         if (entry.Layout?.ExpireAfterViewHours is { } hours && hours > settings.NotificationDays * 24)
             entry = entry with { Layout = entry.Layout with { ExpireAfterViewHours = settings.NotificationDays * 24 } };
-        var routes = settings.Routes.Where(r => entry.Type != "notifications.delivery.failed" &&
+        var routes = settings.Routes.Where(r => (entry.Severity == "critical" || definition?.Defaults?.Available != false) && entry.Type != "notifications.delivery.failed" &&
             (!r.AdminOnly || entry.AdminOnly) && Matches(r.Source, entry.Source) && Matches(r.Type, entry.Type)).ToArray();
         var hasDirect = routes.Any(r => r.DirectMessage);
         var mandatory = entry.Severity == "critical";
@@ -302,7 +302,7 @@ public sealed partial class NotificationService(NotificationStore store, INotifi
             if (!await host.CanAccessNotificationAsync(user, entry, ct)) continue;
             if (entry.AdminOnly && !await host.IsAdministratorAsync(user, ct)) continue;
             var prefs = mandatory ? Array.Empty<Preference>() : store.Preferences(user);
-            var inbox = mandatory || Enabled(prefs, entry, "in-app", definition?.Defaults?.InApp ?? true)&&CategoryEnabled(prefs,entry,"in-app");
+            var inbox = InboxEnabled(prefs, entry, definition?.Defaults);
             var link = hasDirect && (mandatory || Enabled(prefs, entry, "discord", definition?.Defaults?.Discord ?? false)
                 && CategoryEnabled(prefs, entry, "discord")) ? await host.DiscordLinkAsync(user, ct) : null;
             var selected = new List<Route>();
@@ -321,6 +321,9 @@ public sealed partial class NotificationService(NotificationStore store, INotifi
         return store.Accept(entry, hash, fanout, upsert);
     }
     internal static bool Matches(string rule, string value) => rule == "*" || rule == value || rule.EndsWith(".*",StringComparison.Ordinal)&&value.StartsWith(rule[..^1],StringComparison.Ordinal);
+    internal static bool InboxEnabled(Preference[] prefs, NotificationEvent entry, NotificationDefaults? defaults) =>
+        entry.Severity == "critical" || defaults?.Available != false &&
+        Enabled(prefs, entry, "in-app", defaults?.InApp ?? true) && CategoryEnabled(prefs, entry, "in-app");
     internal static bool Enabled(Preference[] prefs, NotificationEvent e, string channel, bool fallback) {
         if(prefs.Any(p=>p.Channel==channel&&!p.Enabled&&Matches(p.Source,e.Source)&&(p.Type=="*"||p.Type.EndsWith(".*",StringComparison.Ordinal)&&Matches(p.Type,e.Type))))return false;
         return prefs.Where(p => p.Channel == channel && Matches(p.Source, e.Source) && Matches(p.Type, e.Type))
@@ -355,7 +358,7 @@ public sealed partial class NotificationService(NotificationStore store, INotifi
         var prefs=store.Preferences(user);var admin=await host.IsAdministratorAsync(user,ct);var catalogs=Catalog();
         foreach(var row in store.Inbox(user,0,1000,null,false,admin,blocked:true)){
             ct.ThrowIfCancellationRequested();if(!await host.CanAccessNotificationAsync(user,row.Event,ct))continue;
-            if(row.Event.Severity=="critical"||Enabled(prefs,row.Event,"in-app",DefaultsFor(row.Event,catalogs)?.InApp??true)&&CategoryEnabled(prefs,row.Event,"in-app"))store.RestoreBlocked(user,row.Id,row.Event.EventId);
+            if(InboxEnabled(prefs, row.Event, DefaultsFor(row.Event,catalogs)))store.RestoreBlocked(user,row.Id,row.Event.EventId);
         }
     }
 

@@ -7,9 +7,47 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 
 ## Current suite
 
+### Manager 3.2 candidate (2026-12-21)
+
+The release inventory and tag still identify v3.1.0 at
+`a85301829f045142a08a5e901d6615baa525ed2a`. Queue SQLite/domain revisions
+remain 2/4 and rules SQLite/domain revisions remain 1/2. No unpublished
+migration suffix requires consolidation. New optional security email fields
+default to disabled or empty on existing version 1 records.
+
+Local Chromium exercised the six Manager pages at desktop and mobile widths,
+including the separate light dashboard theme, keyboard navigation, notification
+scope and preference restoration. Discord.Net built the command options offline.
+Live Discord registration, physical devices and third-party skins remain unverified.
+
+The [system checklist](manager-follow-up.md) records the scope. Docker Desktop
+verified replacement of the pinned v3.1.0 Linux x64 package and a second
+start, including party settings, inbox history, Discord revision and access
+to Accounts and Deletion Requests. This exercises synthetic data and does
+not certify every historical request or protected credential. No migration
+revision or published baseline changed for this candidate.
+
+Installed permission and wiring checks passed, including ordinary-user,
+API-key and stale-administrator denial. Chromium exercised all five
+Diagnostics sources, selected clearing, unsaved Discord secret cleanup,
+consent and approval commands and unsaved rule navigation. The installed
+email request check simulated enabled availability and verified a generic
+response and HTTP 429. A separate installation with native Security 2.8.1
+passed verified-session recovery, revocation, enrollment and proof replay
+checks. Signed-out mailbox recovery still needs end-to-end verification.
+SMTP, Discord delivery and destructive provider
+effects have synthetic evidence only. See [manual checks](ui-checklist.md).
+
+### Manager 3.1 publication (2026-12-18 UTC)
+
+Verified v3.1.0 at `a85301829f045142a08a5e901d6615baa525ed2a` after release
+run 50352129419, attempt 2. All 15 asset digests, three ZIP checksums and
+three catalog entries matched. Queue SQLite 2 and automatic rules SQLite 1
+are now published baselines. Queue state remains at 4.
+
 ### Manager 3.1 storage and performance review (2026-12-18 UTC)
 
-The verified published baseline is v2.0.0 at
+The upgrade tests used published v2.0.0 at
 `ded9c80a30f0746c4a7653124de795df5bf0e84e`. See the
 [migration review](migration-consolidation-review.md) for queue SQLite 1 → 2
 and the rules JSON 0–2 → SQLite 1 import. Unpublished databases from
