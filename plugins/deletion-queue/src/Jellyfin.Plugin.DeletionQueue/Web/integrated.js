@@ -629,7 +629,20 @@
         rows.append(node('p','Loading removal requests…','dq-loading'));rows.setAttribute('aria-busy','true');
         const seen = new Set(), sameId = (a, b) => String(a).replaceAll('-', '').toLowerCase() === String(b).replaceAll('-', '').toLowerCase();
         const historyGroups=new Map();let allUsers=false,allToggle;
-        if(get(integration,'isAdministrator')){const all=button('All requesters',async()=>{allUsers=!allUsers;all.setAttribute('aria-pressed',String(allUsers));revision++;await refresh();},'emby-button button-flat');allToggle=all;all.setAttribute('aria-pressed','false');host.insertBefore(all,toolbar);}
+        if(get(integration,'isAdministrator')){
+            allToggle=button('All requesters',async()=>{
+                allUsers=!allUsers;
+                allToggle.setAttribute('aria-checked',String(allUsers));
+                revision++;
+                await refresh();
+            },'emby-button button-flat dq-requester-switch');
+            allToggle.setAttribute('role','switch');
+            allToggle.setAttribute('aria-checked','false');
+            const title=host.closest('.dq-queue-popover')?.querySelector('.formDialogHeader h2');
+            if(title) title.after(allToggle);
+            else host.insertBefore(allToggle,toolbar);
+            events.signal.addEventListener('abort',()=>allToggle.remove(),{once:true});
+        }
         for (const [key, label] of [...(get(integration,'isAdministrator')?[['approvals','Needs approval']]:[]),['active', 'Active'], ['history', 'History']]) {
             const tab = button(label, async () => { if(view===key)return;chooseDefault=false;view = key; revision++; await refresh(); }, 'emby-button button-flat');
             tab.dataset.view = key; tab.setAttribute('role', 'tab'); tabs.append(tab);
@@ -666,7 +679,13 @@
                 if (first && selected) requestAnimationFrame(() => { if (valid() && selected.isConnected) { selected.focus({ preventScroll: true }); selected.scrollIntoView({ block: 'nearest', behavior: 'auto' }); } });
                 first = false;
                 offset = start + proposals.length; more = proposals.length === 50; refreshed = Date.now();
-                if (!seen.size) rows.append(node('p', view==='approvals'?'No requests need approval.':view==='history'?'No past requests.':'No active requests.'));
+                if (!seen.size) {
+                    const empty = node('p', view==='approvals'?'No requests need approval.':view==='history'?'No past requests.':'No active requests.', 'dq-queue-empty');
+                    const icon = node('span', undefined, 'material-icons ' + (view==='approvals'?'task_alt':view==='history'?'history':'inbox'));
+                    icon.setAttribute('aria-hidden','true');
+                    empty.prepend(icon);
+                    rows.append(empty);
+                }
                 for (const tab of tabs.querySelectorAll('[role=tab]')) { tab.setAttribute('aria-selected', String(tab.dataset.view === view)); tab.tabIndex = tab.dataset.view === view ? 0 : -1; }
             } catch (error) { if (valid() && revision === started) { lastSnapshot='';rows.replaceChildren(node('p', error.message || 'Requests unavailable.')); seen.clear(); focused = null; more = false; showError(error, host.closest('dialog')); } }
             finally { loading = false;rows.setAttribute('aria-busy','false'); if (valid() && revision !== started) void refresh(); }
@@ -811,7 +830,7 @@
     function stageAppearance(p) {
         const status = get(p, 'status');
         const icon = ({ Blocked: get(p, 'reason') === 'ConsentRequired' ? 'how_to_vote' : 'pending_actions', Waiting: 'hourglass_top', Ready: 'event_available', Claimed: 'auto_delete', Uncertain: 'warning_amber', FilesDeleted: 'task_alt', Completed: 'task_alt', Cancelled: 'undo', Expired: 'event_busy' })[status] || 'delete_outline';
-        const short={TargetVerificationRequired:'Waiting for verification',VerificationUnavailable:'Verification unavailable',ActivityCoverageIncomplete:'Checking history',ConsentRequired:'Waiting for consent',AdministratorApprovalRequired:'Waiting for approval',DelayRequired:'Waiting for delay',PlaybackActive:'Playback active'};
+        const short={TargetVerificationRequired:'Waiting for verification',VerificationUnavailable:'Verification unavailable',ActivityCoverageIncomplete:'History incomplete',ConsentRequired:'Waiting for consent',AdministratorApprovalRequired:'Waiting for approval',DelayRequired:'Waiting for delay',PlaybackActive:'Playback active'};
         return { icon, label: short[get(p,'reason')] || get(p, 'statusLabel') || 'Pending checks', status };
     }
     function unavailableReason(code) {
@@ -1161,9 +1180,17 @@
             element.replaceWith(control);
         }
     }
+    function inPlayer() {
+        return /^#\/?video(?:osd)?(?:[/?&]|$)/i.test(location.hash) || activeSurface(document.getElementById('videoOsdPage'));
+    }
     function mount() {
         frame = 0;
         if (!syncSession()) return;
+        if (inPlayer()) {
+            context = null;
+            document.querySelectorAll('.dq-context-section, .dq-bell, .dq-local-shortcut, .dq-two-factor').forEach(n => n.remove());
+            return;
+        }
         if (authenticationBlocked || /login|selectserver|twofactor|two-factor|invite|reset|setup|link-token/i.test(location.hash)) {
             closeCalendar(); closeEnhancedQueue();
             document.querySelectorAll('.dq-bell, .dq-local-shortcut, .dq-two-factor').forEach(n => n.remove()); return;
@@ -1357,6 +1384,7 @@
         const card = e.target.closest('.card[data-id], [data-itemid], .itemAction[data-id]');
         const more = e.target.closest('.cardMenuButton, .btnMoreCommands, .btnMore, [data-action="menu"]');
         context = null;
+        if (inPlayer() || e.target.closest('.videoOsdBottom, .videoOsdHeader, #videoOsdPage')) return;
         if (e.type !== 'contextmenu' && !more) return;
         const type = card?.dataset?.type || card?.dataset?.itemtype;
         const knownMedia = /^(movie|series|season|episode)$/i.test(type || '');
@@ -1382,12 +1410,13 @@
     document.addEventListener('click', captureContext, true);
     // Observe the places Jellyfin/Enhanced mount or replace. Ignore changes
     // produced by our own controls and unrelated updates elsewhere in Web.
-    const mountPoints = '.headerRight, .MuiToolbar-root, .headerUserButton, [aria-controls="app-user-menu"], .mainDetailButtons, .je-requests-tabs, .je-request-card, .je-calendar-layout, ' + requestsHost;
+    const mountPoints = '#videoOsdPage, .headerRight, .MuiToolbar-root, .headerUserButton, [aria-controls="app-user-menu"], .mainDetailButtons, .je-requests-tabs, .je-request-card, .je-calendar-layout, ' + requestsHost;
     new MutationObserver(records => {
         for (const record of records) {
             const target = record.target;
             if (target.closest?.('.dq-web-owned')) continue;
             if (record.type === 'attributes') {
+                if (target.id === 'videoOsdPage') { schedule(); return; }
                 if (target.matches('.mainAnimatedPage, .tabContent, .je-request-card, .je-request-card [data-media-id], .je-request-external-links')
                     && (record.attributeName !== 'class' || target.matches('.mainAnimatedPage, .tabContent'))) { schedule(); return; }
                 continue;

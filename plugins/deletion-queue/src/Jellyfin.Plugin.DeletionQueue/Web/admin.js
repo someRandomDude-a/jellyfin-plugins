@@ -79,6 +79,7 @@
             const tr = make('tr');
             for (const cell of row) {
                 const td = make('td');
+                td.dataset.column = columns[tr.children.length];
                 td.append(cell instanceof Node ? cell : document.createTextNode(String(cell ?? '—')));
                 tr.append(td);
             }
@@ -219,9 +220,11 @@
         const focused = document.activeElement;
         previous.disabled = next.disabled = true;
         backlog.replaceChildren();
+        status.classList.remove('dq-empty');
         status.textContent = 'Loading requests…';
         try {
-            const result = await request(`admin/requests?view=${filter}&skip=${offset}&take=${requestsPageSize}`);
+            const source=el('dqRequestSource')?.value || 'all';
+            const result = await request(`admin/requests?view=${filter}&skip=${offset}&take=${requestsPageSize}`+(source==='all'?'':'&source='+source));
             if (version !== requestsVersion || !requestsVisible()) return;
             const proposals = value(result, 'proposals');
             if (!proposals.length && offset > 0) return loadRequests();
@@ -242,19 +245,23 @@
                 const rawStatus=value(proposal,'status'),status=typeof rawStatus==='number'?['Blocked','Waiting','Ready','Claimed','Uncertain','FilesDeleted','Completed','Cancelled','Expired'][rawStatus]||'Unknown':rawStatus;
                 const label = value(projection, 'statusLabel') || status;
                 const tone = status==='Completed'?'success':review||['Blocked','Waiting','Uncertain','Claimed'].includes(status)?'warning':'neutral';
-                rows.push([mediaTitle, statusBadge(label, tone), dateText(value(proposal, 'createdAt')), open]);
+                const next=value(projection,'nextDelay') || value(proposal,'approvalDeadline') || value(projection,'scheduledFor');
+                rows.push([mediaTitle, value(projection,'handlerName') || (value(proposal,'requiresAutomaticRuleValidation')?'Automatic':'Manual'),
+                    statusBadge(label, tone), dateText(value(proposal, 'createdAt')), next&&!value(proposal,'terminal')?dateText(next):'—', open]);
                 open.onclick = () => {
                     if (active && epoch === stamp && version === requestsVersion && requestsVisible() && open.isConnected &&
                         (ApiClient.accessToken?.() ?? null) === nativeSession)
                         openReview(proposal, projection, value(current, 'policy'), snapshots.get(id), { mediaTitle, status, label, tone, review });
                 };
             }
-            if (rows.length) table(backlog, ['Media', 'Status', 'Requested', 'Action'], rows);
+            if (rows.length) table(backlog, ['Media', 'Workflow', 'Status', 'Requested', 'Next date', 'Action'], rows);
             previous.disabled = offset === 0;
             next.disabled = !value(result, 'more');
             paging.hidden = previous.disabled && next.disabled;
+            status.classList.toggle('dq-empty', !rows.length);
+            const scope = [filter, source].filter(part => part !== 'all').join(' ');
             status.textContent = rows.length ? `Showing requests ${offset + 1}–${offset + rows.length}.`
-                : filter === 'all' ? 'No requests yet.' : `No ${filter} requests.`;
+                : scope ? `No ${scope} requests.` : 'No requests yet.';
             if ((focused === previous || focused === next) && document.activeElement === document.body)
                 (focused.disabled ? (focused === next ? previous : next) : focused).focus();
         } catch (err) {
@@ -352,7 +359,7 @@
         details.append(dates);
         const checkedAt = value(proposal, 'lastCheckedAt');
         for (const [name, time] of [['Requested', value(proposal, 'createdAt')], ['Last safety attempt', checkedAt],
-            ['Earliest removal', value(projection, 'scheduledFor')], ['Approval deadline', value(proposal, 'approvalDeadline')],
+            ['Workflow delay ends', value(projection,'nextDelay')], ['Earliest removal', value(projection, 'scheduledFor')], ['Approval deadline', value(proposal, 'approvalDeadline')],
             ['Closed', value(proposal, 'closedAt')]]) {
             if (!time && !['Requested', 'Last safety attempt'].includes(name)) continue;
             const row = make('div');
@@ -443,6 +450,16 @@
             actions.append(control);
         }
         if (snapshot && !review && !value(proposal, 'terminal') && !value(proposal, 'claim')) {
+            const target=value(proposal,'target');
+            if (value(projection,'canRemoveNow')) {
+                details.append(make('p',`Remove now permanently deletes the verified files for ${mediaTitle} (${value(target,'kind')}) through the configured provider. All safety checks run again.`));
+                addDecision('Remove now', 'remove-now', {snapshot,confirmRemoval:true}, 'danger');
+            } else if (status === 'Ready') {
+                details.append(make('p','Immediate removal unavailable. Check provider settings and automatic removal.'));
+            } else if (status !== 'Uncertain') {
+                details.append(make('p','Advance runs the required checks now. Eligible requests can proceed to scheduled removal.'));
+                addDecision('Check and advance', 'advance', {snapshot,confirmAdvance:true});
+            }
             if (value(projection, 'canApprove') ?? (!value(proposal, 'workflow') && value(policy, 'requireAdministratorApproval')))
                 addDecision('Approve removal', 'approval', { snapshot, approved: true }, 'success');
             addDecision('Deny request', 'deny', { snapshot, approved: false }, 'danger');
@@ -456,6 +473,7 @@
     el('dqRefresh').addEventListener('click', refresh);
     el('dqRefreshRequests').addEventListener('click', () => loadRequests());
     el('dqRequestFilter').addEventListener('change', () => { requestOffset = 0; void loadRequests(); });
+    el('dqRequestSource')?.addEventListener('change', () => { requestOffset = 0; void loadRequests(); });
     el('dqPreviousRequests').addEventListener('click', () => loadRequests(Math.max(0, requestOffset - requestsPageSize)));
     el('dqNextRequests').addEventListener('click', () => loadRequests(requestOffset + requestsPageSize));
     el('dqRemovalPause').addEventListener('change', async () => {

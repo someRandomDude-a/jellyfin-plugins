@@ -41,6 +41,25 @@ public sealed class OwnerModerationTests : IDisposable
     { var request = new Mock<IGroupPlaybackRequest>(); request.SetupGet(r => r.Action).Returns(action); return request.Object; }
     public void Dispose() => _manager.Dispose();
 
+    [Fact] public void LeaveKeepsMembershipUntilNativeHandoffAndSurvivesNavigation()
+    {
+        using var navigation = new CancellationTokenSource();
+        Assert.Throws<OperationCanceledException>(() =>
+            _manager.LeaveGroup(_friend, new LeaveGroupRequest(), new CancellationToken(true)));
+        _engine.Verify(e => e.LeaveGroup(_friend, It.IsAny<LeaveGroupRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.True(_party.IsMember(_friend.Id, _friend.UserId));
+        _engine.Setup(e => e.LeaveGroup(_friend, It.IsAny<LeaveGroupRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<SessionInfo, LeaveGroupRequest, CancellationToken>((_, _, token) =>
+            {
+                navigation.Cancel();
+                token.ThrowIfCancellationRequested();
+            });
+        _manager.LeaveGroup(_friend, new LeaveGroupRequest(), navigation.Token);
+        Assert.True(navigation.IsCancellationRequested);
+        Assert.False(_party.IsMember(_friend.Id, _friend.UserId));
+        Assert.True(_party.IsMember(_second.Id, _second.UserId));
+    }
+
     [Fact] public void ManagementRequiresTheOwnerAndMembershipInThatExactParty()
     {
         Assert.Equal(403, Assert.Throws<PartyException>(() => _manager.SetAccountPermissions(_friend, _party.Id, FriendId, false, false)).Status);

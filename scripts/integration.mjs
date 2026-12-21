@@ -74,7 +74,10 @@ const selected = option('plugins') === 'none' ? [] : [...new Set((option('plugin
 assert(selected.every(key => key in pluginNames), 'Unknown plugin selection');
 const manager = process.argv.includes('--manager');
 const upgrade = option('manager-upgrade');
-const unifiedUpgrade = process.argv.includes('--from-manager-v2');
+const from31 = process.argv.includes('--from-manager-v31');
+assert(!(from31 && process.argv.includes('--from-manager-v2')), 'Select a single published baseline');
+const unifiedUpgrade = from31 || process.argv.includes('--from-manager-v2');
+const baselineVersion = from31 ? '3.1.0.0' : unifiedUpgrade ? '2.0.0.0' : '1.3.1.0';
 const subset = option('upgrade-only');
 if (unifiedUpgrade) assert(upgrade && !subset);
 if (subset) assert(upgrade && ['AccountHub','DeletionQueue'].includes(subset) && !process.argv.includes('--keep'),
@@ -421,7 +424,11 @@ async function testPermissionSurfaces() {
     if (has('discord')) {
         const path = 'DiscordBridge/admin/v1/settings', snapshot = (await request(path)).data.data;
         assert(snapshot.permissionActions.some(action => action.id === 'party.guests'));
-        assert.equal(snapshot.permissionActions.length, 9);
+        assert.deepEqual(snapshot.permissionActions.map(action=>action.id).sort(),
+            ['help','signup.verify','link','unlink','status','reset','invite.create','invite.dm',
+                'party.invite','party.guests','party.share.dm','party.share.channel','party.details'].sort());
+        for (const id of ['invite.dm','party.details','party.guests','invite.create'])
+            assert.equal(snapshot.permissionActions.find(action=>action.id===id).defaultAllowed,false);
         assert(snapshot.permissionUsers.some(user => user.id.replaceAll('-', '') === ordinary.id.replaceAll('-', '')));
         const previewPath = 'DiscordBridge/admin/v1/library-embed/preview';
         const template = JSON.stringify({ title: 'Latest {{kind}}', description: '{{title}}', thumbnail: { url: '{{artwork}}' } });
@@ -937,10 +944,11 @@ try {
             Notifications:'f264d5ff935a902ef9f97fa7d5f6e8fffba44a8416a2c7938db6c541dc8f878d',
             PrivateSyncPlay:'1a145b46a3921bd545929d6fbbc48856228b2ff7a1fbe0e0db79c0c6ba7cdc6d'
         };
-        const baseline = unifiedUpgrade ? { JellyfinManager:'2e4ffca2d729633cbb949f280e5a2d8077b6e5eab2e3daec412fe21e05f1e949' } : packages131;
+        const baseline = from31 ? { JellyfinManager:'e53884f65c36ab9076b53d39837a7ecd50e914793ddcf6d5be16e708182db3e6' }
+            : unifiedUpgrade ? { JellyfinManager:'2e4ffca2d729633cbb949f280e5a2d8077b6e5eab2e3daec412fe21e05f1e949' } : packages131;
         for (const [asset, digest] of Object.entries(baseline)) {
             if (subset && subset !== asset) continue;
-            const zip = resolve(upgrade, asset+(unifiedUpgrade ? '-2.0.0.0' : '-1.3.1.0')+'-linux-x64.zip');
+            const zip = resolve(upgrade, `${asset}-${baselineVersion}-linux-x64.zip`);
             assert((await stat(zip)).size < 256*1024*1024);
             assert.equal(createHash('sha256').update(await readFile(zip)).digest('hex'),digest);
             previous.push(asset);
@@ -1023,7 +1031,7 @@ try {
     if (upgrade) {
         const baselinePlugins = (await request('Plugins')).data;
         const installed = baselinePlugins.filter(p=>p.status==='Active');
-        if (unifiedUpgrade) assert(installed.some(p=>p.name==='Jellyfin Manager' && p.version==='2.0.0.0'));
+        if (unifiedUpgrade) assert(installed.some(p=>p.name==='Jellyfin Manager' && p.version===baselineVersion));
         else assert.equal(installed.filter(p=>p.version==='1.3.1.0').length,5, JSON.stringify(baselinePlugins.map(({name,version,status})=>({name,version,status}))));
         const partyPath='PrivateSyncPlay/admin/account-hub/v1/settings';
         const original=(await request(partyPath)).data.data;
@@ -1056,7 +1064,7 @@ try {
             await request('AccountHub/api/v1/workspace');
             if(stage==='replacement') docker('stop','--time=30',name);
         }
-        console.log(`PASS published ${unifiedUpgrade?'v2.0.0':'v1.3.1'} replacement and restart: party settings, inbox, Discord revision, queue and account access.`);
+        console.log(`PASS published v${baselineVersion.slice(0,-2)} replacement and restart: party settings, inbox, Discord revision, queue and account access.`);
     }
     const installed = (await request('Plugins')).data;
     if (manager) {

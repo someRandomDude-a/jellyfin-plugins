@@ -172,8 +172,8 @@ the approved task rather than treating the old implementation as the policy.
   from the published release inventory and immutable source, not GitHub's Latest
   marker or an unpublished local tag. Record the release tag, commit, format
   baselines and final consolidated revisions in the migration review/status guides.
-  The recorded release anchor is **v2.0.0**, commit
-  **ded9c80a30f0746c4a7653124de795df5bf0e84e**; reverify it before consolidation and
+  The recorded release anchor is **v3.1.0**, commit
+  **a85301829f045142a08a5e901d6615baa525ed2a**; reverify it before consolidation and
   update this anchor when a newer actual release is published. Details belong in
   `docs/dev/migration-consolidation-review.md` and `docs/dev/review-status.md`.
 - After every authorized release is actually published, update the recorded anchor
@@ -200,8 +200,10 @@ the approved task rather than treating the old implementation as the policy.
   Preserve same-origin mutation controls and scoped producer/recipient access.
 - Jellyfin and native Security own authentication/factors. Recovery requires the
   target account's exact same-browser native session marked verified and unblocked
-  by Security, including its own approved bypasses. There is no signed-out,
-  administrator/API-key or token-only substitute. Operational administrator checks
+  by Security, including its own approved bypasses. The sole signed-out exception
+  is separately enabled, single-use, five-minute verified-mailbox recovery for
+  non-administrators with live native lockout checks. Discord links always require
+  the verified session. API keys cannot substitute. Operational administrator checks
   and applicable fresh-proof requirements remain distinct from this recovery flow.
 - Account Hub owns managed accounts, invitations, verified identity links and its
   audit. Templates do not copy administrator privileges, credentials, factors or

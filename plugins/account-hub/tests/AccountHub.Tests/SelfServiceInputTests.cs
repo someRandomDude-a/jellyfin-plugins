@@ -49,7 +49,7 @@ public sealed class SelfServiceInputTests
         var context = new DefaultHttpContext();
         if (route != "reset.lookup") context.Request.Headers.Authorization = "MediaBrowser Token=\"synthetic-session\"";
         // Null effect/provider dependencies deliberately fail if malformed data gets past validation.
-        var controller = new SelfServiceController(new HubHost(services, f.Store, new(f.Store, f.Clock)), null!, null!, null!, null!, new(f.Clock), null!)
+        var controller = new SelfServiceController(new HubHost(services, f.Store, new(f.Store, f.Clock)), null!, null!, null!, null!, new(f.Clock), null!, null!)
         { ControllerContext = new() { HttpContext = context } };
         var body = JsonDocument.Parse(text).RootElement;
         var result = await (route switch
@@ -86,7 +86,7 @@ public sealed class SelfServiceInputTests
         var links = new DiscordLinkService(f.Store, f.Clock); var link = await links.PrepareAsync("123456789012345678", default);
         var reset = new string('a', 43); await lifecycle.CreateResetTokenAsync(new ResetTokenRecord { TokenHash = DiscordLinkService.Hash(reset), JellyfinUserId = user.Id.ToString("N"), CreatedByUserId = "synthetic", CreatedAt = 1, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeMilliseconds() });
         var context = new DefaultHttpContext(); context.Request.Headers.Authorization = "MediaBrowser Token=\"synthetic-session\"";
-        var controller = new SelfServiceController(host, links, null!, lifecycle, null!, new(f.Clock), null!) { ControllerContext = new() { HttpContext = context } };
+        var controller = new SelfServiceController(host, links, null!, lifecycle, null!, new(f.Clock), null!, null!) { ControllerContext = new() { HttpContext = context } };
         string Input(string token, string field) => "{\"token\":\"" + token + "\"" + (value == "missing" ? "" : ",\"" + field + "\":" + (value == "oversized" ? JsonSerializer.Serialize(new string('x', 1025)) : value)) + "}";
         AssertInvalid(await controller.Confirm(JsonDocument.Parse(Input(link, "confirmation")).RootElement, default));
         AssertInvalid(await controller.CompleteReset(JsonDocument.Parse(Input(reset, "password")).RootElement, default));

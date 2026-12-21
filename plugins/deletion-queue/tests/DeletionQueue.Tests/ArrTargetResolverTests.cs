@@ -277,6 +277,56 @@ public sealed class ArrTargetResolverTests : IDisposable
     private sealed class NeverSeerr : ISeerrClientFactory { public SeerrClient Create(SeerrSettings settings) => throw new InvalidOperationException("Direct execution must not call Seerr"); }
     private string? effectVersion;
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReviewedRemovalRequiresEnabledProviderAndCannotReplay(bool enabled)
+    {
+        var (id, gateway) = await PrepareGatewayAsync(enabled);
+        runtime.Write(Guid.NewGuid(), "fixture", "Ready", state =>
+        {
+            QueueRules.Find(state, id).Status = ProposalStatus.Ready;
+            return true;
+        });
+        var state = runtime.Read();
+        var proposal = QueueRules.Find(state, id);
+        var runner = new ExecutionCoordinator(runtime, gateway, TimeProvider.System);
+        var review = new ExecutionCoordinator.ReviewedExecution(Guid.NewGuid(), owner.Id, proposal.Revision,
+            QueueRules.AdministratorSnapshot(state, proposal), _ => { });
+        if (enabled)
+        {
+            await runner.ExecuteReviewedAsync(id, review, default);
+            Assert.Equal(ProposalStatus.Completed, QueueRules.Find(runtime.Read(), id).Status);
+        }
+        await Assert.ThrowsAsync<QueueException>(() => runner.ExecuteReviewedAsync(id, review, default));
+        Assert.Equal(enabled, QueueRules.Find(runtime.Read(), id).Claim is not null);
+        Assert.Equal(enabled ? 3 : 0, writes);
+    }
+
+    [Fact]
+    public async Task ReviewedExecutionRejectsStaleScopeAndRechecksAccessBeforeClaim()
+    {
+        var (id, gateway) = await PrepareGatewayAsync();
+        runtime.Write(Guid.NewGuid(), "fixture", "Ready", state =>
+        {
+            QueueRules.Find(state, id).Status = ProposalStatus.Ready;
+            return true;
+        });
+        var state = runtime.Read();
+        var proposal = QueueRules.Find(state,id);
+        var runner = new ExecutionCoordinator(runtime,gateway,TimeProvider.System);
+        var checks = 0;
+        var review = new ExecutionCoordinator.ReviewedExecution(Guid.NewGuid(),owner.Id,proposal.Revision,
+            QueueRules.AdministratorSnapshot(state,proposal), _ => { if (++checks > 1) throw new QueueException("NotFound"); });
+        await Assert.ThrowsAsync<QueueException>(() => runner.ExecuteReviewedAsync(id,review with { Snapshot="stale" },default));
+        Assert.Equal(0,checks);
+        var denial = await Assert.ThrowsAsync<QueueException>(() => runner.ExecuteReviewedAsync(id,review,default));
+        Assert.Equal("NotFound",denial.Code);
+        Assert.Equal(2,checks);
+        Assert.Null(QueueRules.Find(runtime.Read(), id).Claim);
+        Assert.Equal(0,writes);
+    }
+
     [Fact]
     public async Task UnknownProviderVersionCanReadMetadataButCannotClaimOrDispatch()
     {

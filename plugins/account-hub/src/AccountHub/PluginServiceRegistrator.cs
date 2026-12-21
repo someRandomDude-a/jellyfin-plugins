@@ -55,6 +55,9 @@ public sealed class PluginServiceRegistrator
         services.AddSingleton<HubHost>();
         services.AddSingleton<ISecuritySmtp, SecuritySmtp>();
         services.AddSingleton<SecurityMail>();
+        services.AddSingleton<EmailRecoveryRequests>();
+        services.AddHostedService<EmailRecoveryWorker>();
+        services.DeferHubWorker<EmailRecoveryWorker>();
         services.AddSingleton<HubWorkerHealth>();
         services.AddSingleton<HubIntegrationStatus>();
         services.AddSingleton<NativeUserWrites>();

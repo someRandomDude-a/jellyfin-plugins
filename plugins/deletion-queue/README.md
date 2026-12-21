@@ -13,20 +13,27 @@ for published upgrades.
 1. Open **Connections** and save only the providers you use. Test each saved
    connection before configuring removal. Add path mappings if Jellyfin and the
    provider use different folders for the same files.
-2. Open **Rules → Manual rules & permissions** to choose who can make a request and what happens next.
-3. Select an automatic rule in **Rules** to choose Jellyfin libraries and test
+2. Open **Rules → Manual & permissions** to choose who can make a request and what happens next.
+3. Select a rule in **Rules → Automatic** to choose Jellyfin libraries and test
    matches. Configure delays and checks under **Removal request settings**.
 4. Use **Requests** to review requests and their status, and **Diagnostics** to
    troubleshoot failures.
 
 | Page | Purpose |
 |---|---|
-| **Overview** | Request summary and setup |
 | **Requests** | Active requests, consent, required administrator approval and history |
 | **Rules** | Choose libraries, test automatic matches, set manual permissions and configure request workflows |
 | **Connections** | Configure Radarr, Sonarr and optional Seerr |
 | **Artwork** | Edit artwork presets and sync or restore presentation |
 | **Diagnostics** | Review coverage, task status and failures |
+
+Filter **Requests** by status and source. A request can have both manual and
+automatic sources. Open **Review request** for safety evidence, deadlines
+and scope. **Check and advance** rechecks eligibility immediately. Required
+consent, approval and delays still apply. **Remove now** permanently removes
+verified files through the configured provider after a fresh safety check.
+It requires an eligible ready request and enabled removal. If the outcome
+is uncertain, review the request and provider before any further action.
 
 **Test** reads selected media evidence. **Run now** evaluates a saved rule and
 can submit a request. Native JSON imports start disabled. See
@@ -77,8 +84,8 @@ The task runs daily at 03:00 by default. Change that schedule in Jellyfin's
 **Scheduled Tasks**. A rule’s delay sets the earliest possible removal time.
 Playback can invalidate an inactivity match and withdraw artwork or collection
 membership applied by that rule. A new match can reapply those changes.
-**Overview → Pause automatic removal** stops new removal effects across both
-providers. An effect already sent can finish. **Resume** allows fresh safety
+Switching **Automatic removal** off stops new removal effects across both
+providers. An effect already sent can finish. Switching it back on allows fresh safety
 checks; it does not resend an uncertain effect.
 
 - [Jellyfin and optional plugins](../../docs/main/jellyfin.md)

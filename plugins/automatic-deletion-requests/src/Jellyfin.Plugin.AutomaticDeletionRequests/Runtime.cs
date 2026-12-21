@@ -45,6 +45,7 @@ public static class RuleTargets
     public static BaseItemKind[] Kinds(string? scope) => scope switch
     {
         null => [BaseItemKind.Movie, BaseItemKind.Series],
+        "movie-season" => [BaseItemKind.Movie, BaseItemKind.Season],
         "movie" => [BaseItemKind.Movie],
         "series" => [BaseItemKind.Series],
         "season" => [BaseItemKind.Season],
@@ -262,6 +263,8 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
                 request.ConfigurationRevision is { } revision && revision != snapshot.Revision || !NativeAccess.Administrator(users, snapshot.ActorId))
                 return (null, null);
             var routes=Routes(snapshot,rule);
+            if (settings is null && rule.ExcludedItems?.Contains(request.ItemId) == true)
+                return (store.Current(snapshot.Revision) && NativeAccess.Administrator(users, snapshot.ActorId) ? false : null, null);
             NativeAccess.RequireLibraries(library,routes.Select(f=>f.LibraryId));
             var kinds = RuleTargets.Kinds(rule.TargetScope);
             var memberships=routes.Select(f=>f.LibraryId).Distinct().ToDictionary(id=>id,id=>library.GetItemList(new InternalItemsQuery { ParentId=id,Recursive=true,ItemIds=[request.ItemId],IncludeItemTypes=kinds,Limit=2 }).FirstOrDefault(i=>i.Id==request.ItemId));
@@ -326,7 +329,8 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
         var results = circuit.Nodes.Where(CircuitRules.Presentation).Select(node => trace[node.Id]).ToArray();
         return results.Contains(true) ? true : results.Contains(null) ? null : false;
     }
-    public async Task<object> RunAsync(bool preview, CancellationToken ct, string? ruleId=null,long? expectedRevision=null) {
+    public async Task<object> RunAsync(bool preview, CancellationToken ct, string? ruleId=null,long? expectedRevision=null, int skipMatches=0) {
+        if (skipMatches < 0 || !preview && skipMatches != 0) throw new InvalidOperationException("Invalid review page");
         AutomationOwnership.RequireSingleOwner();
         if (!await gate.WaitAsync(0, ct)) throw new InvalidOperationException("Rule evaluation is already running; no duplicate work was queued");
         try {
@@ -351,6 +355,7 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
             var settings = queueState?.Presentation.Settings;
             var presentationQueued = 0; var presentationBlocked = 0; var presentationChanged = false;
             foreach (var rule in selected) {
+                var exclusions = rule.ExcludedItems?.ToHashSet();
                 var routes = Routes(snapshot, rule);
                 var kinds = RuleTargets.Kinds(rule.TargetScope);
                 var circuit = rule.Circuit;
@@ -447,8 +452,14 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
                  if (!proposes) continue;
                 var latest = latestByRule.GetValueOrDefault((rule.Id, item.Id));
                  var prior = (latest is not null || legacyReceipts?.Contains(item.Id) == true) && !RequestContributions.CanReplaceReceipt(latest, rule.Id);
-                  matched++;if(matches.Count<100)matches.Add(new { ruleId = rule.Id, itemId = item.Id, title = RuleTargets.Title(item), alreadySubmitted = prior });
-                 if (preview || prior || !queue.Available) continue;
+                 var excluded = exclusions?.Contains(item.Id) == true;
+                 matched++;
+                 if (matched > skipMatches && matches.Count < 100)
+                     matches.Add(new { ruleId = rule.Id, itemId = item.Id, title = RuleTargets.Title(item), alreadySubmitted = prior,
+                         excluded, requestId = latest?.Id, status = latest?.Status.ToString(), earliest = latest?.NotBefore,
+                         approvalDeadline = latest?.Terminal == false ? latest.ApprovalDeadline : null,
+                         nextDelay = latest is null ? null : RequestWorkflowRules.NextDelay(queueState!, latest, now) });
+                 if (preview || excluded || prior || !queue.Available) continue;
                 if (!store.Current(snapshot.Revision) || !NativeAccess.Administrator(users,snapshot.ActorId)) throw new InvalidOperationException("Configuration or native authorization changed; run stopped");
                 JsonElement submitted;
                 try { submitted = await queue.SubmitAsync(new(Guid.NewGuid(), snapshot.ActorId, item.Id, rule.Id) { ConfigurationRevision = snapshot.Revision }, ct); }
@@ -477,7 +488,8 @@ public sealed class RuleRunner(RuleStore store, ILibraryManager library, IUserMa
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch (Exception) { /* The durable presentation intents remain queued for the scheduled sync. */ }
             }
-            return new { preview, submitted = count, awaitingReview, presentationQueued, presentationBlocked, scanned, matched, matches, limited=matched>matches.Count };
+            if (preview && !store.Current(snapshot.Revision, requireEnabled:false)) throw new InvalidOperationException("Rule changed");
+            return new { preview, submitted = count, awaitingReview, presentationQueued, presentationBlocked, scanned, matched, matches, limited=matched-skipMatches>matches.Count };
         } finally { gate.Release(); }
     }
 }
@@ -616,6 +628,18 @@ public sealed class RuleController(RuleStore store, RuleRunner runner, IUserMana
         }
         runtime?.RequestReevaluation();
         return Ok(updated);
+    }
+    [HttpGet("{id}/matches")]
+    public async Task<IActionResult> Matches(string id, [FromQuery] long revision, [FromQuery] int skip, CancellationToken ct)
+    {
+        NativeAccess.Require(users, User);
+        Response.Headers.CacheControl = "no-store";
+        if (skip < 0 || skip % 100 != 0) return BadRequest();
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(90));
+        var result = await runner.RunAsync(true, budget.Token, id, revision, skip);
+        NativeAccess.Require(users, User);
+        return Ok(result);
     }
     [HttpPost("{id}/run")] public async Task<IActionResult> Run(string id,RunRule body,CancellationToken ct) {
         NativeAccess.Require(users,User);

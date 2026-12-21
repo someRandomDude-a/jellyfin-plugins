@@ -27,13 +27,12 @@
         const script = document.createElement('script'); script.src = new URL('assets/ui.js', root).href;
         script.onload = () => resolve(window.PrivateSyncPlayUI); script.onerror = reject; document.head.append(script);
     }));
-    let current, launcher, playerLauncher, joining = false, activeClient, activeToken;
+    let current, launcher, joining = false, activeClient, activeToken;
     let inviteTimer, shellQueued = false;
     const toolbarButtons = ['button[aria-controls="app-sync-play-menu"]', '.headerSyncButton', '.btnSyncPlay',
         '.skinHeader .headerRight button.paper-icon-button-light', 'header .MuiToolbar-root button.MuiIconButton-root'];
     const toolbarRoots = 'header, .skinHeader, .headerRight, .MuiToolbar-root';
-    const playerControls = '#videoOsdPage .videoOsdBottom-maincontrols .buttons';
-    const shellRoots = toolbarRoots + ', #videoOsdPage';
+    const shellRoots = toolbarRoots;
     const normalize = x => Array.isArray(x) ? x.map(normalize) : x && typeof x === 'object'
         ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k[0].toLowerCase() + k.slice(1), normalize(v)])) : x;
     function api() { return window.ApiClient; }
@@ -977,13 +976,14 @@
         void connect();
     }
     function placeLauncher(native, button) {
-        if (!native) return button;
+        if (!native) { button?.remove(); return null; }
         if (button?.isConnected && button.parentNode === native.parentNode) return button;
         button?.remove();
         // Keep the native skin classes, but do not bind or duplicate a native command.
-        button = native.cloneNode(false);
-        for (const attr of ['id', 'style', 'aria-controls', 'aria-expanded', 'aria-pressed', 'data-testid']) button.removeAttribute(attr);
-        button.classList.remove('headerSyncButton', 'btnSyncPlay', 'btnVideoOsdSettings');
+        button = document.createElement('button');
+        button.className = native.className;
+        button.classList.remove('headerSyncButton', 'syncButton', 'btnSyncPlay', 'btnVideoOsdSettings', 'headerUserButton', 'hide');
+        if (native.getAttribute('is') === 'paper-icon-button-light') button.classList.add('paper-icon-button-light');
         button.classList.add('privateSyncPlayLauncher');
         button.type = 'button';
         button.title = 'Watch parties';
@@ -1019,14 +1019,14 @@
         }
         if (!token || new URL(client.getUrl('PrivateSyncPlay/Me')).href !== new URL('Me', root).href) {
             launcher?.remove(); launcher = null;
-            playerLauncher?.remove(); playerLauncher = null;
             return;
         }
         const native = toolbarButtons
             .flatMap(selector => [...document.querySelectorAll(selector)])
-            .find(node => !node.classList.contains('privateSyncPlayLauncher') && node.getClientRects().length);
+            .find(node => !node.matches('.privateSyncPlayLauncher') && !node.closest('.videoOsdBottom, .videoOsdBottom-maincontrols')
+                && (node.getClientRects().length || (node.matches(nativeSyncPlayButton)
+                    && launcher?.isConnected && launcher.parentNode === node.parentNode && launcher.getClientRects().length)));
         launcher = placeLauncher(native, launcher);
-        playerLauncher = placeLauncher(document.querySelector(playerControls + ' button.btnVideoOsdSettings'), playerLauncher);
         const visible = document.visibilityState !== 'hidden';
         if (pending && !joining && (Date.now() >= inviteExpires || inviteAttempts >= 12)) {
             pending = null;
@@ -1085,7 +1085,7 @@
         queueMicrotask(() => { shellQueued = false; refresh(); });
     }
     const observer = new MutationObserver(records => {
-        if (records.some(record => record.target.closest?.(toolbarRoots) || record.target.matches?.(playerControls) ||
+        if (records.some(record => record.target.closest?.(toolbarRoots) ||
             [...record.addedNodes, ...record.removedNodes].some(node => node.matches?.(shellRoots) || node.querySelector?.(shellRoots))))
             scheduleShell();
     });

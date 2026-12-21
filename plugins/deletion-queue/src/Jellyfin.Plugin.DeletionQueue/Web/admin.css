@@ -7,11 +7,46 @@
 #deletionQueueAdmin .dq-settings-card{border:1px solid var(--dq-line);border-radius:.7rem;padding:.85rem;min-width:0;background:var(--dq-surface);margin-block:.65rem;}
 #deletionQueueAdmin .dq-settings-grid>.dq-settings-card{margin:0;}
 #deletionQueueAdmin [data-active-requests]{font-weight:600;text-decoration:underline;text-underline-offset:.2em;}
-#deletionQueueAdmin .dq-overview-actions{margin-block:.6rem;}
-#deletionQueueAdmin .ar-wiring-overview h2{margin-block:.8rem .35rem;}
+#deletionQueueAdmin .dq-overview{display:flex;flex-wrap:wrap;align-items:center;gap:.25rem 1rem;background:var(--dq-surface);border:1px solid var(--dq-line);border-radius:.85rem;padding:.45rem .8rem;margin-block:.75rem;}
+#deletionQueueAdmin .dq-overview-actions{order:-1;flex:1 1 auto;}
+#deletionQueueAdmin [data-workspace-summary]:empty{display:none;}
+#deletionQueueAdmin .dq-setup-notice{margin:0;gap:.25rem .5rem;}
+#deletionQueueAdmin .dq-setup-notice button{padding:.45rem;margin:0;text-decoration:underline;text-underline-offset:.2em;}
+#deletionQueueAdmin .dq-overview p{flex-basis:100%;margin:.35rem 0;}
+#deletionQueueAdmin button.dq-refresh{display:inline-grid;place-items:center;flex:0 0 2.6rem;inline-size:2.6rem;min-width:2.6rem;min-height:2.6rem;margin:0;padding:.35rem;border-radius:50%;background:var(--dq-surface);}
+#deletionQueueAdmin .dq-refresh:hover{background:color-mix(in srgb,var(--suite-accent) 18%,transparent);}
+#deletionQueueAdmin [data-workspace-panel=requests]{padding:clamp(.65rem,1.4vw,1.2rem);border:1px solid var(--dq-line);border-radius:.85rem;}
+#deletionQueueAdmin #dqRequestsTitle{display:flex;align-items:center;gap:.55rem;margin:.25rem 0;font-weight:600;}
+#deletionQueueAdmin #dqRequestsTitle span{color:var(--suite-accent);}
+#deletionQueueAdmin #dqRequestsStatus{margin:.7rem 0;font-size:.92em;}
+#deletionQueueAdmin #dqRequestsStatus.dq-empty{display:grid;justify-items:center;gap:.5rem;padding:2rem 1rem;border-radius:.65rem;background:var(--dq-surface);font-size:1em;}
+#deletionQueueAdmin .dq-empty::before{content:"";width:2rem;height:2rem;background:currentColor;opacity:.7;mask:center/contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6' stroke-linejoin='round'%3E%3Cpath d='M3 13l4-9h10l4 9v7H3zM3 13h6l1 3h4l1-3h6'/%3E%3C/svg%3E");}
+#deletionQueueAdmin #dqBacklog td:first-child{font-weight:650;overflow-wrap:anywhere;}
+#deletionQueueAdmin #dqBacklog tr:hover{background:var(--dq-surface);}
+@media(max-width:55rem){
+    #deletionQueueAdmin [data-workspace-nav]{display:flex;flex-wrap:wrap;gap:.2rem;}
+    #deletionQueueAdmin [data-workspace-nav] button{flex:1 0 auto;padding:.4rem .55rem;font-size:.92em;}
+    #deletionQueueAdmin .dq-overview-actions{flex-basis:100%;}
+    #deletionQueueAdmin .dq-request-filter{flex:1 1 100%;}
+    #deletionQueueAdmin .dq-request-filter .suiteChoices{order:1;inline-size:100%;}
+    #deletionQueueAdmin #dqRequestSource{flex:1;}
+    #deletionQueueAdmin #dqBacklog :is(table,tbody,tr,td){display:block;min-width:0;box-sizing:border-box;width:100%;white-space:normal;}
+    #deletionQueueAdmin #dqBacklog thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;}
+    #deletionQueueAdmin #dqBacklog tr{border-block-start:1px solid var(--dq-line);padding-block:.6rem;}
+    #deletionQueueAdmin #dqBacklog td{padding:.3rem;border:0;overflow-wrap:anywhere;}
+    #deletionQueueAdmin #dqBacklog td:not(:first-child,:last-child){display:grid;grid-template-columns:6rem minmax(0,1fr);gap:.35rem;justify-items:start;}
+    #deletionQueueAdmin #dqBacklog td:not(:first-child,:last-child)::before{content:attr(data-column);opacity:.8;font-size:.9em;}
+}
+#deletionQueueAdmin .ar-wiring-overview h2{margin-block:.5rem;}
+#deletionQueueAdmin .ar-wiring-overview .suiteSectionTabs{border:0;margin:0;padding:.25rem;gap:.25rem;border-radius:.85rem;background:var(--dq-surface);}
+#deletionQueueAdmin .ar-wiring-overview .suiteSectionTabs button{border-radius:.65rem;}
+#deletionQueueAdmin .ar-wiring-overview [aria-pressed=true]{background:color-mix(in srgb,var(--suite-accent) 16%,transparent);}
+#deletionQueueAdmin .dq-settings-card > summary{font-weight:600;cursor:pointer;line-height:1.5;}
+#deletionQueueAdmin .dq-settings-card[open] > summary{margin-block-end:.6rem;}
+#deletionQueueAdmin .dq-review-content :is(h3,h4){margin-block:.75rem .5rem;}
+#deletionQueueAdmin .dq-review-content .dq-request-facts div{background:var(--dq-surface);border-radius:.7rem;}
+#deletionQueueAdmin .dq-review-content .dq-request-facts dd{margin-block-start:.3rem;overflow-wrap:anywhere;}
 #deletionQueueAdmin .dq-removal-switch {font-weight:600;order:-1;margin-inline-end:auto;}
-#deletionQueueAdmin #dqRemovalPause {font-size:1.45rem;}
-#deletionQueueAdmin .dq-overview-actions {padding-block:.4rem;}
 #deletionQueueAdmin [data-editor][aria-pressed=true] {box-shadow:inset 0 0 0 2px var(--suite-accent);}
 #deletionQueueAdmin .dq-library-choices {display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1.2rem;}
 #deletionQueueAdmin .dq-library-choices .checkboxContainer {margin:0;}
@@ -41,6 +76,11 @@
     background:var(--jf-palette-background-paper,var(--theme-background-color,Canvas));
 }
 #deletionQueueAdmin .dq-sticky-save button{max-inline-size:100%;white-space:normal;}
+#deletionQueueAdmin .dq-sticky-save {box-shadow:0 .5rem 1.5rem rgb(0 0 0 / .16);border-radius:.9rem;}
+@media(max-width:38rem){
+    #deletionQueueAdmin .dq-sticky-save {position:static;margin-block:.5rem;max-inline-size:100%;box-shadow:none;}
+    #deletionQueueAdmin [data-workspace-panel]:has(.dq-sticky-save){padding-block-end:1rem;}
+}
 #deletionQueueAdmin button.dq-primary-save{font-size:1rem;font-weight:700;min-height:2.9rem;padding:.65rem 1.1rem;}
 #deletionQueueAdmin .dq-canvas-layout{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.65rem;align-items:start;min-width:0;}
 #deletionQueueAdmin .dq-block-library{border:1px solid var(--dq-line);border-radius:.6rem;background:var(--jf-palette-background-paper,var(--theme-background-color,Canvas));color:inherit;max-inline-size:100%;}
@@ -156,6 +196,9 @@
 #deletionQueueAdmin .dq-art-input-name label{display:grid;gap:.3rem;}
 #deletionQueueAdmin .dq-art-input-name input{font:inherit;color:inherit;background:var(--dq-paper);padding:.45rem;border:1px solid var(--dq-line);border-radius:.3rem;}
 #deletionQueueAdmin .dq-canvas-host{position:relative;}
+#deletionQueueAdmin .dq-workflow-viewport.dq-linked-layer{position:absolute;pointer-events:none;z-index:2;background:none;border:0;box-sizing:border-box;min-height:0;}
+#deletionQueueAdmin .dq-linked-layer .dq-workflow-node{pointer-events:auto;}
+#deletionQueueAdmin .dq-canvas-layout:has(>.dq-linked-layer){grid-template-columns:1fr;}
 #deletionQueueAdmin .dq-eject{flex:none;border:1px solid var(--dq-line);border-radius:.35rem;background:transparent;color:inherit;cursor:pointer;padding:.3rem .55rem;margin-inline:.25rem;font:inherit;line-height:1.2;}
 #deletionQueueAdmin .dq-eject:hover,#deletionQueueAdmin .dq-eject:focus-visible{border-color:currentColor;outline:1px solid currentColor;}
 #deletionQueueAdmin .ar-port-row>.dq-eject{margin-inline-start:.6rem;}

@@ -103,7 +103,14 @@ public sealed class DiscordIdentityTests
         await using var f=new Fixture();await f.Initialize();
         Assert.Contains("@friendly.user (ID: "+f.Discord+")",(await f.Call("status")).GetProperty("data").GetProperty("message").GetString());
         Assert.Contains("@original.user (ID: "+f.Discord+")",(await f.Call("status",null)).GetProperty("data").GetProperty("message").GetString());
-        var link=(await f.Call("link.prepare")).GetProperty("data").GetProperty("message").GetString();Assert.Contains("@friendly.user (ID: "+f.Discord+")",link);
+        var prepared = (await f.Call("link.prepare")).GetProperty("data");
+        var link = prepared.GetProperty("message").GetString();
+        Assert.Contains("@friendly.user (ID: "+f.Discord+")",link);
+        var button = new Uri(prepared.GetProperty("linkUrl").GetString()!);
+        Assert.Equal(Uri.UriSchemeHttps,button.Scheme);
+        Assert.Empty(button.Query);
+        Assert.StartsWith("#token=",button.Fragment);
+        Assert.EndsWith(button.AbsoluteUri,link);
         await f.Lifecycle.DeleteLinkAsync(f.NativeUsers.User.Id.ToString("N"));
         Assert.Equal("link_required",(await f.Call("status","original.user")).GetProperty("error").GetProperty("code").GetString());
     }

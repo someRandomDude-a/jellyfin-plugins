@@ -167,8 +167,8 @@
             const library = field(filter ? header : testingFields,filter?'Jellyfin library':'Test library','',filter?.libraryId||incoming[0]?.libraryId||firstLibrary(),libraryChoices);
             library.onchange=()=>{testLibraryId=library.value;scope.value='';if(filter){filter.libraryId=library.value;sync(true);}else testSource=incoming.find(f=>f.libraryId===testLibraryId)||null;void findMedia();};
              if(!filter) {
-                  const targets = [['season','Individual seasons'],['series','Whole series'],['movie','Movies']];
-                  if (!rule.targetScope) targets.push(['','Movies and whole series (existing scope)']);
+                  const targets = [['season','Whole seasons'],['series','Entire series'],['movie','Movies'],
+                      ['movie-season','Movies and whole seasons'],['','Movies and entire series']];
                   const target = field(header, 'Target', '', rule.targetScope || '', targets);
                   target.onchange = () => edits.transaction(() => {
                       rule.targetScope = target.value || null;
@@ -208,7 +208,7 @@
             const compatible = new Set(nativeLibraries.filter(library => {
                 const type = library.type?.toLowerCase();
                 return !type || type === 'mixed' || type === 'tvshows' && rule.targetScope !== 'movie' ||
-                    type === 'movies' && (!rule.targetScope || rule.targetScope === 'movie');
+                    type === 'movies' && (!rule.targetScope || rule.targetScope === 'movie' || rule.targetScope === 'movie-season');
             }).map(library => library.id));
             const plainLibraries = new Map();
             if (!filter) for (const item of filters) {
@@ -246,6 +246,8 @@
              const workflow = card.querySelector('[data-request-workflow]');
              if (workflow) {
                  const settings = workflow.parentElement;
+                 card.append(settings);
+                 workflow.ruleView = rule.circuit;
                  let mounted = false;
                  const update = (restore = false) => {
                      const result = rule.circuit?.nodes.find(block => block.kind === 'delete');
@@ -334,7 +336,47 @@
                       finally { mutationBusy = false; if (active && runNow.isConnected) runNow.disabled = false; }
                   });
                    runNow.disabled = !rule.enabled || !enabledConfiguration || !savedNames.has(rule.id);
-                   runSection.append(runNow, runStatus);
+                   const results=node('div');
+                   const reviewMatches=button('Review matches',()=>loadMatches(0));
+                   reviewMatches.disabled=!rule.enabled || !savedNames.has(rule.id);
+                   let pending=false;
+                   async function loadMatches(skip) {
+                       if (pending || mutationBusy || revision===null) return;
+                       if (draftState()!==savedDraft) { showRunStatus('Save changes before checking another page.'); return; }
+                       const expected=revision;
+                       pending=true;reviewMatches.disabled=true;results.replaceChildren();
+                       showRunStatus('Checking saved rule…');
+                       try {
+                           const data=await call('GET','/'+encodeURIComponent(rule.id)+'/matches?revision='+expected+'&skip='+skip);
+                           if (!results.isConnected || expected!==revision || draftState()!==savedDraft) {showRunStatus('Rule changed. Review again.');return;}
+                           showRunStatus(`${data.matched} matches · ${data.scanned} checked`);
+                           if (data.matches.length) results.append(node('p','Exclusions apply to this rule after saving. Other rules, artwork and collection actions are unchanged.'));
+                           for (const match of data.matches) {
+                               const row=node('div');row.className='dq-actions';
+                               const title=node('strong',match.title);
+                               const status=node('span',match.status || (match.alreadySubmitted?'Previously submitted':rule.reviewBeforeSubmission?'Review before submission':'Awaiting submission'));
+                               const earliest=match.earliest?new Date(match.earliest):null;
+                               row.append(title,status);
+                               for(const [label,date] of [['Workflow delay ends',match.nextDelay],['Approval deadline',match.approvalDeadline]])
+                                   if(date)row.append(node('time',label+': '+new Date(date).toLocaleString()));
+                               if(earliest && !isNaN(earliest) && ['Waiting','Ready'].includes(match.status))
+                                   row.append(node('time','Earliest removal: '+earliest.toLocaleString()));
+                               const exclude=field(row,'Exclude','switch',match.excluded);
+                               exclude.onchange=()=>{
+                                   const ids=new Set(rule.excludedItems||[]);
+                                   if(exclude.checked)ids.add(match.itemId);else ids.delete(match.itemId);
+                                   if(ids.size>1000){exclude.checked=false;showRunStatus('This rule already has 1,000 exclusions.');return;}
+                                   rule.excludedItems=ids.size?[...ids]:undefined;
+                                   sync();showRunStatus('Save the rule to apply exclusions.');
+                               };
+                               results.append(row);
+                           }
+                           if(skip)results.append(button('Previous matches',()=>loadMatches(skip-100)));
+                           if(data.limited)results.append(button('Next matches',()=>loadMatches(skip+100)));
+                       }catch(error){if(error?.name!=='AbortError')showRunStatus('Could not verify matches. Check the rule and connected libraries.');}
+                       finally{pending=false;reviewMatches.disabled=false;}
+                   }
+                   runSection.append(reviewMatches,runNow, runStatus,results);
                    if (runNow.disabled) runStatus.textContent = 'Enable and save the rule and scheduled rules to run it.';
               }
             search.addEventListener('input',()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{if(search.isConnected)void findMedia();},250);});

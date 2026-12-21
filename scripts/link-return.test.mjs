@@ -13,6 +13,22 @@ async function fixture({marker=true,address='https://fixture.test/suite',token='
     w.fetch=async(url,options)=>{calls.push({url:String(url),options});if(network)throw Error('private-network-error');return{ok:status===200,status,headers:{get:()=>null},json:async()=>result};};
     w.eval(code);await settle();return{w,calls,timers,check:()=>w.navigation.dispatchEvent(new w.Event('currententrychange')),close:()=>w.close()};
 }
+test('login only offers enabled email recovery once and retains native recovery',async()=>{
+    for(const enabled of [false,true]){
+        const f=await fixture({marker:false,result:{ok:true,data:{enabled}}});
+        try{
+            const page=f.w.document.createElement('div');page.id='loginPage';
+            const native=f.w.document.createElement('button');native.className='btnForgotPassword';
+            page.append(native);f.w.document.body.append(page);
+            for(let i=0;i<3;i++)page.dispatchEvent(new f.w.Event('viewshow',{bubbles:true}));
+            await settle();
+            assert.equal(f.calls.length,1);
+            assert.equal(f.calls[0].options.credentials,'omit');
+            assert.equal(page.querySelector('a')?.href,enabled?'https://fixture.test/suite/AccountHub/forgot-password':undefined);
+            assert(native.isConnected);
+        }finally{f.close();}
+    }
+});
 test('native return marker resumes only the cookie-bound review on this server without browser challenge storage',async()=>{
     const f=await fixture();try{assert.equal(f.calls.length,1);const call=f.calls[0];assert.equal(call.url,'https://fixture.test/suite/AccountHub/api/v1/discord/link/continuation');assert.equal(call.options.credentials,'same-origin');assert.equal(call.options.headers.Authorization,'MediaBrowser Token="native-session"');assert.equal(call.options.body,'{}');assert.equal(f.w.localStorage.length,0);assert.equal(f.w.sessionStorage.length,0);assert(!f.calls.some(call=>call.url.endsWith('/confirm')));assert.match(code,/location\.replace\(new URL\('AccountHub\/discord\/link#token='/);}finally{f.close();}
 });

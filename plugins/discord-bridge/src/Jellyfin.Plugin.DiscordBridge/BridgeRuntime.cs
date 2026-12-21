@@ -88,7 +88,10 @@ public sealed class BridgeRuntime(IServiceProvider services, ILogger<BridgeRunti
                     if (changed.IsCompleted || stoppingToken.IsCancellationRequested || !ReferenceEquals(gateway, session)) return;
                     try
                     {
-                        await interactions.RegisterCommandsToGuildAsync(ulong.Parse(snapshot.Settings.GuildId));
+                        var commands = interactions.SlashCommands
+                            .Where(command => BridgePermissions.Advertise(snapshot.Settings, command.Name))
+                            .Cast<ICommandInfo>().ToArray();
+                        await interactions.AddCommandsToGuildAsync(ulong.Parse(snapshot.Settings.GuildId), deleteMissing: true, commands);
                         if (!changed.IsCompleted && ReferenceEquals(gateway, session)) state = "connected";
                     }
                     catch
@@ -153,7 +156,7 @@ public sealed class BridgeRuntime(IServiceProvider services, ILogger<BridgeRunti
                 // a grant: confirmation must check the actual signed-in account.
                 if (operation == "link.prepare") {
                     if (!BridgePermissions.Allowed(config, "link") && !config.Permissions.Users.Keys.Any(id => BridgePermissions.Allowed(config, "link", id))) throw new UnauthorizedAccessException();
-                } else if (operation != "signup.verify") BridgePermissions.Require(config, operation, user);
+                } else BridgePermissions.Require(config, operation, user);
             }
             catch (UnauthorizedAccessException) { throw new AccountCommandException("This command is disabled for your account. Ask the Jellyfin administrator to review Discord permissions.", "permission_denied"); }
         }
@@ -177,10 +180,12 @@ public sealed class BridgeRuntime(IServiceProvider services, ILogger<BridgeRunti
 
     internal async Task SendAsync(string destination, bool directMessage, string? text, long revision,
         CancellationToken ct, Embed? mediaCard = null, Func<bool>? disclosureAllowed = null, DateTimeOffset? expiresAt = null,
-        byte[]? artwork = null, Func<bool>? beginSend = null)
+        byte[]? artwork = null, Func<bool>? beginSend = null, MessageComponent? buttons = null, ulong? mention = null)
     {
         if (!BridgeStore.Snowflake(destination) || text is { Length: > 2000 } ||
             (string.IsNullOrEmpty(text) && mediaCard is null)) throw new ArgumentException("Invalid delivery.");
+        if (mention.HasValue && (!directMessage || mention.Value.ToString() != destination || buttons is null))
+            throw new UnauthorizedAccessException("Invitation recipient mismatch.");
         var (current, changed) = Store.ReadForRuntime();
         var session = gateway;
         if (!current.Settings.Enabled || current.Revision != revision ||
@@ -214,7 +219,7 @@ public sealed class BridgeRuntime(IServiceProvider services, ILogger<BridgeRunti
         VerifySession();
         if (beginSend is not null && !beginSend()) return;
         VerifySession();
-        await SendToChannelAsync(target, text, mediaCard, deadline.Token, artwork).WaitAsync(deadline.Token);
+        await SendToChannelAsync(target, text, mediaCard, deadline.Token, artwork, buttons, mention).WaitAsync(deadline.Token);
 
         void VerifySession()
         {
@@ -228,11 +233,12 @@ public sealed class BridgeRuntime(IServiceProvider services, ILogger<BridgeRunti
     // Discord.Net otherwise retries timeouts and HTTP 502 inside a single durable claim.
     internal static RequestOptions SingleAttempt(CancellationToken ct = default) => new() { CancelToken = ct, RetryMode = RetryMode.AlwaysFail };
     internal static async Task<IUserMessage> SendToChannelAsync(IMessageChannel target, string? text, Embed? mediaCard, CancellationToken ct,
-        byte[]? artwork = null)
+        byte[]? artwork = null, MessageComponent? buttons = null, ulong? mention = null)
     {
         var options = SingleAttempt(ct);
         if (artwork is null)
-            return await target.SendMessageAsync(text, embed: mediaCard, allowedMentions: AllowedMentions.None, options: options);
+            return await target.SendMessageAsync(text, embed: mediaCard, components: buttons, options: options,
+                allowedMentions: mention is { } user ? new AllowedMentions(AllowedMentionTypes.None) { UserIds = [user] } : AllowedMentions.None);
         using var stream = new MemoryStream(artwork, writable: false);
         return await target.SendFileAsync(stream, LibraryDiscordCard.ArtworkName, text, embed: mediaCard,
             allowedMentions: AllowedMentions.None, options: options);

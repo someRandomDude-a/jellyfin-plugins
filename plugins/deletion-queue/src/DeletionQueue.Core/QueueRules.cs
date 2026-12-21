@@ -595,7 +595,14 @@ public static class QueueRules
                  CanConsent = !historicalReview && !p.Terminal && p.Claim is null && VotingEligible(state, p, caller, now),
                 OwnRejectionUntil = consent is not null && RejectionActive(state, p, caller, consent, now) ? consent.RejectionUntil : null,
                 ConsentStatus = answer==Answer.Yes?"Allowed":answer==Answer.No?"Kept":p.Inactive&&p.ActivityVerifiedAt is not null?"Not needed":IsRecent(state,p.Target,caller,now)?"Awaiting consent":"Not required",
-                ActivityStatus = p.Reason is "ActivityCoverageIncomplete" or "VerificationUnavailable"?"Checking":p.Reason=="PlaybackActive"?"Playing":p.Inactive&&p.ActivityVerifiedAt is not null?"Inactive":p.ActivityVerifiedAt is not null?"Recent activity":"Checking",
+                ActivityStatus = p.Reason switch
+                {
+                    "ActivityCoverageIncomplete" => "History incomplete",
+                    "VerificationUnavailable" => "Verification unavailable",
+                    "PlaybackActive" => "Playing",
+                    _ when p.ActivityVerifiedAt is null => "Not verified",
+                    _ => p.Inactive ? "Inactive" : "Recent activity"
+                },
                 RequesterLabel = p.RequiresAutomaticRuleValidation&&p.RequesterId is null?"Automation · requester unknown":p.OwnerId==caller?"You":"Another requester",
                 ExpiresAt = ExpirationDeadline(state,p),
                   Stage = historicalReview ? "Safety checks" : p.Terminal ? "History" : p.Workflow is not null && p.Claim is null && p.FilesDeletedAt is null ? "Handler" : p.Status is ProposalStatus.Waiting or ProposalStatus.Ready ? "Queued" :

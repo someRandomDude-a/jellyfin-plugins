@@ -196,7 +196,7 @@
         }, () => activeStudio().focusText()) };
         let activeLayout = 'portrait';
         const layouts = node('div'); layouts.className = 'dq-actions dq-art-layout-tabs';
-        layouts.setAttribute('role', 'tablist'); layouts.setAttribute('aria-label', 'Artwork layout');
+        layouts.setAttribute('role', 'group'); layouts.setAttribute('aria-label', 'Jump to artwork');
         fields.append(layouts);
         const layoutNote = node('div');
         layoutNote.className = 'dq-art-layout-note';
@@ -282,28 +282,21 @@
                 insert(row, name); custom.append(row);
             }
         }
-        const layoutTabs = [...templates.children].map((box, index) => {
-            const key = box.dataset.artworkLayout, id = 'dq-artwork-layout-' + newId();
-            const tab = button(layouts, index === 0 ? 'Portrait' : 'Landscape', () => showLayout(key));
-            tab.id = id; box.id = id + '-panel';
-            tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', box.id);
-            box.setAttribute('role', 'tabpanel'); box.setAttribute('aria-labelledby', id);
-            tab.onkeydown = event => {
-                if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-                event.preventDefault();
-                const next = event.key === 'Home' ? 0 : event.key === 'End' ? 1 : 1 - index;
-                showLayout(layoutTabs[next].key); layoutTabs[next].tab.focus({ preventScroll: true });
-            };
-            return { box, key, tab };
-        });
+        for (const box of templates.children) {
+            const key = box.dataset.artworkLayout;
+            box.tabIndex = -1;
+            button(layouts, key === 'portrait' ? 'Portrait' : 'Landscape', () => {
+                showLayout(key);
+                box.focus({preventScroll:true});
+                box.scrollIntoView({block:'start'});
+            });
+            const select = () => { if (activeLayout !== key) showLayout(key); };
+            box.addEventListener('focusin',select);
+            box.addEventListener('pointerdown',select);
+        }
         function showLayout(key) {
             closeVariableMenu?.();
             activeLayout = key;
-            for (const { box, key: name, tab } of layoutTabs) {
-                box.hidden = name !== key;
-                tab.tabIndex = box.hidden ? -1 : 0;
-                tab.setAttribute('aria-selected', String(!box.hidden));
-            }
             feedback.textContent = '';
             activeStudio().variableTools.append(tools);
         }

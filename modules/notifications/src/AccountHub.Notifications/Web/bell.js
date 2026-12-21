@@ -809,7 +809,26 @@
                  item.append(options);
                  item.classList.add('notificationHasOptions');
              }
-             rowParent.append(slot);
+             const removal = row.event.source === 'deletion-queue';
+             const approval = removal && row.event.type === 'proposal.approval_required';
+             const consent = removal && !approval && row.event.commands?.find(c => c.id === 'allow' || c.id === 'keep');
+             const answer = consent && row.event.commands.find(c => c.selected && ['allow','keep'].includes(c.id));
+             const addressed = approval ? row.event.severity === 'info' : !!answer;
+             if (approval || consent) {
+                 const decision = approval ? (addressed ? 'Review closed' : 'Administrator approval')
+                     : answer ? (answer.id === 'allow' ? 'You allowed removal' : 'You chose to keep it') : 'Your consent';
+                 if (addressed && row.id !== focusedId && !historyView && !blockedView) {
+                     const folded = element('details');
+                     folded.className = 'notificationRelatedGroup';
+                     folded.append(element('summary', '✓ ' + decision + ' · ' + copy.title), slot);
+                     rowParent.append(folded);
+                 } else {
+                     const badge = element('span', (addressed ? '✓ ' : '◷ ') + decision);
+                     badge.className = 'notificationInvitationBadge';
+                     main.append(badge);
+                     rowParent.append(slot);
+                 }
+             } else rowParent.append(slot);
               if(focusedItem?.dataset.notificationId===row.id&&!panel.hidden){
                    const target = rowControl ? [...slot.querySelectorAll('[data-notification-row-control]')].find(node => node.dataset.notificationRowControl === rowControl)
                       : focusedHref ? [...item.querySelectorAll('a')].find(node => node.href === focusedHref) : null;
@@ -1106,7 +1125,13 @@
         const paint = () => { for (const entry of controls) {
             const saved = rules.find(rule => same(rule, entry.rule));
             const enabled = saved?.enabled ?? preferenceDefault(entry.rule);
-            const parentOff=rules.some(rule=>!same(rule,entry.rule)&&!rule.enabled&&rule.channel===entry.rule.channel&&(rule.source==='*'||rule.source===entry.rule.source)&&(rule.type==='*'||rule.type.endsWith('.*')&&entry.rule.type.startsWith(rule.type.slice(0,-1))))||
+            const unavailable = typeDefaults(entry.rule)?.available === false;
+            if (unavailable && !entry.unavailable) {
+                entry.unavailable = element('small','⊘ Off for everyone');
+                entry.row.append(entry.unavailable);
+            }
+            if (entry.unavailable) entry.unavailable.hidden = !unavailable;
+            const parentOff=unavailable||rules.some(rule=>!same(rule,entry.rule)&&!rule.enabled&&rule.channel===entry.rule.channel&&(rule.source==='*'||rule.source===entry.rule.source)&&(rule.type==='*'||rule.type.endsWith('.*')&&entry.rule.type.startsWith(rule.type.slice(0,-1))))||
                 (categoryDefinition(entry.rule)?.disabledBy||[]).some(type=>{const parent={...entry.rule,type};return rules.find(rule=>same(rule,parent))?.enabled??preferenceDefault(parent);});
             const pending = busy.has(key(entry.rule)),field=busyFields.get(key(entry.rule));
             entry.button.disabled = loading || pending&&field!=='importance' || parentOff; entry.button.setAttribute('aria-checked', String(enabled));
@@ -1132,7 +1157,7 @@
                 if (!(pending && field === 'importance') && entry.importance.value !== value) entry.importance.value = value;
                 entry.importance.disabled = loading || !entry.modesLoaded || pending&&field==='importance' || parentOff || !enabled;
                 entry.importance.setAttribute('aria-busy',String(pending&&field==='importance'));
-                entry.importance.title = parentOff ? 'Off — enable the parent notifications first' : 'Delivery mode';
+                entry.importance.title = unavailable ? 'Disabled by administrator' : parentOff ? 'Off — enable the parent notifications first' : 'Delivery mode';
             }
         } for (const state of pluginStates) {
             const masterOn = state.master.button.getAttribute('aria-checked') === 'true';
@@ -1211,7 +1236,14 @@
         }
         view.className = 'notificationCategorySettings';
         const general = element('section'); general.className = 'notificationSettingsCard';
-        general.append(element('h3', 'General')); view.append(general);
+        function settingsHeading(label, glyph) {
+            const heading = element('h3', label), icon = element('span');
+            icon.className = 'material-icons ' + glyph;
+            icon.setAttribute('aria-hidden', 'true');
+            heading.prepend(icon);
+            return heading;
+        }
+        general.append(settingsHeading('General','tune')); view.append(general);
         preferenceRow('Inbox & push', '*', '*', 'in-app', 'Non-critical inbox & push notifications', general, { importance: true });
         preferenceRow('Discord direct messages', '*', '*', 'discord', 'Non-critical Discord direct messages', general);
         const archiveRow = element('div'), archiveLabel = element('label', 'Move viewed notices to History'), archiveChoice = element('select');
@@ -1260,7 +1292,7 @@
             pushArea.className = 'notificationSettingsCard';
             const privacy = element('p','Titles, descriptions and available artwork may appear on your lock screen.');
             privacy.className = 'notificationSettingHint';
-            pushArea.hidden=true;deviceSwitch.disabled=true;enablePush.disabled=true;disablePush.disabled=true;pushArea.append(element('h3', 'This device'),switchLabel,privacy,pushStatus);view.append(pushArea);
+            pushArea.hidden=true;deviceSwitch.disabled=true;enablePush.disabled=true;disablePush.disabled=true;pushArea.append(settingsHeading('This device','devices'),switchLabel,privacy,pushStatus);view.append(pushArea);
             const worker=url('notifications/push/sw.js'),scope=new URL('./',worker).href;pushScope=scope;
             let pushConfig;
             const refreshPush=async()=>{pushConfig=await request('notifications/push');if(!active())return;deviceConfig=pushConfig;const registration=await window.navigator.serviceWorker.getRegistration(scope),subscription=registration?.scope===scope?await registration.pushManager.getSubscription():null;
@@ -1296,7 +1328,7 @@
             archiveChoice.value = savedArchiveChoice; archiveChoice.disabled = false;
             rules = [...unique.values()];discordAvailable=current.discordAvailable!==false; loading = false; status.textContent = '';for(const row of view.querySelectorAll('[data-channel=discord]'))row.hidden=!discordAvailable; paint();
         }).catch(() => { if (active()) status.textContent = 'Could not load preferences. Reopen settings to try again.'; });
-        const categoryPanel=element('section');categoryPanel.className='notificationCategorySection';categoryPanel.append(element('h3','Topics'));view.append(categoryPanel);
+        const categoryPanel=element('section');categoryPanel.className='notificationCategorySection';categoryPanel.append(settingsHeading('Topics','category'));view.append(categoryPanel);
         void request('notifications/categories').then(async data=>{
             await preferencesLoaded;
             if(!active())return; catalogs=data.catalogs||[]; deliveryModes = data.deliveryModes || [];

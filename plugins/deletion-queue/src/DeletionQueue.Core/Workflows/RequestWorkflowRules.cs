@@ -2,6 +2,18 @@ namespace DeletionQueue.Core.Workflows;
 
 public static class RequestWorkflowRules
 {
+    public static DateTimeOffset? NextDelay(QueueState state, Proposal proposal, DateTimeOffset now)
+    {
+        if (proposal.Terminal || proposal.Claim is not null || proposal.Workflow is not { } workflow ||
+            workflow.Runtime.DelayStarts.Count == 0) return null;
+        var handler = Resolve(state, workflow.HandlerId, RequestContributions.Selection(state, proposal).Origin);
+        if (handler is not { Enabled: true } ||
+            WorkflowGraphRules.ExecutionFingerprint(handler.Graph) != workflow.Runtime.ExecutionFingerprint) return null;
+        return handler.Graph.Nodes.Where(n => n.Kind == WorkflowNodeKind.Delay && workflow.Runtime.DelayStarts.ContainsKey(n.Id))
+            .Select(n => (DateTimeOffset?)workflow.Runtime.DelayStarts[n.Id].AddSeconds(n.DelaySeconds))
+            .Where(end => end > now).Min();
+    }
+
     public static long? ConfigurationRevision(QueueState state) => state.RuleWorkflows?.Revision ?? state.RequestWorkflows?.Revision;
 
     public static RequestHandler? Resolve(QueueState state, string workflowId, RequestContribution? origin)

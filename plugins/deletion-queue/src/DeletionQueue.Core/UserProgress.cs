@@ -49,11 +49,16 @@ internal sealed record UserProgress(string Label, string Help, DateTimeOffset? S
                 Workflows.WorkflowOutcome.Remove when p.Status == ProposalStatus.Ready => "Ready for removal",
                 Workflows.WorkflowOutcome.Remove => CheckLabel(p.Reason),
                 Workflows.WorkflowOutcome.Cancel => "Handler cancellation pending",
-                _ => "Waiting for handler"
+                _ when workflow.EvaluatedAt is null => "Awaiting first rule check",
+                _ when p.Reason is "ActivityCoverageIncomplete" or "VerificationUnavailable" or "PlaybackActive" or "ConsentRequired" or "AdministratorApprovalRequired" => CheckLabel(p.Reason),
+                _ => "Conditions not met"
             };
             var workflowHelp = workflow.Problem == "WorkflowConsentScopeChanged"
                 ? "The handler's consent scope changed. Original answers and notices are retained, not reused as new consent. An administrator must replace the affected consent block to request fresh answers."
                 : workflow.Problem == "WorkflowHandlerUnavailable" ? "The selected handler is missing or disabled. Existing answers and history are retained. An administrator must review the handler; no replacement is selected automatically."
+                : workflow.Problem is not null ? "An administrator needs to review this request’s workflow before removal can continue."
+                : workflow.Outcome == Workflows.WorkflowOutcome.Pending && workflow.EvaluatedAt is null ? "The scheduled task has not evaluated this request yet."
+                : workflow.Outcome == Workflows.WorkflowOutcome.Pending && p.Reason == "WorkflowPending" ? "The last check did not authorize removal. Review the workflow conditions and any outstanding decisions."
                 : !handlerAuthorityIntegrated ? "The handler result is not removal authority. Automatic removal is unavailable."
                 : !enabled ? "Removal is paused or the provider is not enabled for removal."
                 : p.Status == ProposalStatus.Ready ? "The handler is ready. The scheduled task will check again before attempting removal."

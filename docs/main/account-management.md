@@ -13,7 +13,8 @@ and security email are independent and off by default.
 1. Save the public HTTPS Jellyfin URL, including its base path.
 2. Enable security email. Enter the SMTP hostname, sender, username and
    password. Choose TLS (465) or required STARTTLS (587). Use a publicly
-   resolvable server with a trusted certificate and AUTH PLAIN over TLS.
+   resolvable server with a trusted certificate and SMTP AUTH over TLS.
+   Manager prefers PLAIN and supports LOGIN when PLAIN is unavailable.
 3. Choose whether the recipient can confirm an email address while signed
    out. Save to check authentication and envelope sender acceptance.
    This does not test inbox delivery. Disabling mail clears the SMTP password.
@@ -26,9 +27,19 @@ remains active until the new one confirms, then receives a change notice.
 
 The verified address is for account security only. Members can request a
 2FA status and setup link or a five-minute password reset link. Setup and
-password changes stay with Jellyfin and Security. Opening an email never
-authorizes a password change: the same account must have a verified native
-session in that browser. No factor secrets or recovery codes are emailed.
+password changes stay with Jellyfin and Security. By default, completing a
+reset requires the same account's verified session in that browser.
+**Allow members to reset passwords by email while signed out** is a separate
+opt-in. On the sign-in screen choose **Reset password by email** and enter
+the verified address. The response does not disclose whether the address
+matched. Shared addresses cannot identify a single account. Requests are
+limited to five per client IP and 30 overall per minute, with at most one
+anonymous reset email per account every five minutes. Anyone who
+obtains that link can use it once within five minutes, even in another
+browser. Keep the mailbox private. Changing the verified address or saving
+mail settings withdraws this permission for outstanding links. Administrator
+and Discord links always require a verified session. Native lockouts and
+second factors still apply. No factor secrets or recovery codes are emailed.
 Status alerts depend on observing a change in native Security. Changes
 outside the signed-in flow may only be detected when My account next opens.
 

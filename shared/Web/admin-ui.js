@@ -5,7 +5,7 @@
     const style = document.createElement('style');
     style.textContent = `
     .suiteAdmin { --suite-line: var(--jf-palette-divider, color-mix(in srgb, currentColor 18%, transparent)); --suite-surface: color-mix(in srgb, currentColor 4%, transparent); --suite-accent: var(--jf-palette-primary-main, var(--theme-primary-color, currentColor)); }
-    .suiteAdmin .content-primary { max-width: 76rem; margin-inline: auto; padding-bottom: 3rem; }
+    .suiteAdmin .content-primary { max-width: 78rem; margin-inline: auto; padding-bottom: 3rem; }
     .suiteAdmin .content-primary > .sectionTitle { margin-block: .8rem .65rem; font-size: 1.65em; line-height: 1.2; }
     .suiteAdmin h2 { margin-block: 1rem .55rem; font-size: 1.2em; }
     .suiteAdmin h3 { font-size: 1.08em; }
@@ -31,16 +31,17 @@
         display: inline-flex; align-items: center; gap: .65em; min-block-size: 2.5em; cursor: pointer;
     }
     :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch] {
-        appearance: none; position: relative; display: inline-block; flex: none; margin: 0;
+        appearance: none; position: relative; display: inline-block; flex: none; margin: 0; padding: 0; box-sizing: border-box; font-size: .95rem;
         inline-size: 2.55em; block-size: 1.4em; border: 1px solid currentColor;
         border-radius: 2em; background: transparent; color: inherit; cursor: inherit;
     }
     :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch]::before {
-        content: ''; position: absolute; inset-block-start: 50%; inset-inline-start: .2em;
+        content: ''; position: absolute; margin: 0; inset-block-start: 50%; inset-inline-start: .2em;
         inline-size: .85em; block-size: .85em; translate: 0 -50%; border-radius: 50%; background: currentColor;
     }
     :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch]:checked {
-        background: color-mix(in srgb, var(--suite-accent, currentColor) 25%, transparent);
+        background: color-mix(in srgb, var(--suite-accent, currentColor) 40%, transparent);
+        border-color: color-mix(in srgb, var(--suite-accent, currentColor) 75%, currentColor);
     }
     :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch]:checked::before { inset-inline-start: calc(100% - 1.05em); }
     :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch]:focus-visible { outline: 2px solid var(--suite-accent, currentColor); outline-offset: 3px; }
@@ -50,6 +51,15 @@
         :is(.suiteAdmin, .accountHubDialog) input[type=checkbox][role=switch]::before { content: none; }
     }
     .suiteAdmin .hubGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: .15rem 1rem; }
+    .suiteAdmin .suiteSwitchTable { margin-block:.6rem; border-collapse:separate; border-spacing:0; border:1px solid var(--suite-line); border-radius:.75rem; overflow:hidden; }
+    .suiteAdmin .suiteSwitchTable :is(th,td) { vertical-align:middle; padding:.2rem .85rem; overflow-wrap:anywhere; }
+    .suiteAdmin .suiteSwitchTable th[scope=col] { background:var(--suite-surface); padding-block:.65rem; }
+    .suiteAdmin .suiteSwitchTable th[scope=row] { font-size:1em; font-weight:500; }
+    .suiteAdmin .suiteSwitchTable tr > :last-child { width:5rem; text-align:center; }
+    .suiteAdmin .suiteSwitchTable tbody:last-child tr:last-child > * { border-bottom:0; }
+    .suiteAdmin .suiteSwitchTable tbody tr:has(input:checked) { background:color-mix(in srgb,var(--suite-accent) 6%,transparent); }
+    .suiteAdmin .suiteSwitchTable label { display:flex; align-items:center; cursor:pointer; min-block-size:2.75rem; margin:0; }
+    .suiteAdmin .suiteSwitchTable td label { justify-content:center; }
     .suiteAdmin button.raised { border-radius: .45rem; margin: .25rem; min-width: 0; padding: .55em .9em; font-size: .9em; }
     .suiteAdmin [role=status]:empty, .suiteAdmin [role=alert]:empty { display: none; }
     .suiteAdmin [role=status], .suiteAdmin [role=alert] { overflow-wrap: anywhere; }
@@ -162,12 +172,41 @@
     .suiteAdmin .suiteChoiceInput:focus-visible + .suiteChoices { outline:2px solid currentColor; outline-offset:2px; }
     .suiteAdmin .suiteChoiceInput:disabled + .suiteChoices { opacity:.55; pointer-events:none; }
     .suiteAdmin .suiteChoiceInput:not(:has(option:checked)) + .suiteChoices::before { display:none; }
-    ${[1,2,3].map(i=>`
+    ${[1,2,3,4,5].map(i=>`
     .suiteAdmin .suiteChoiceInput:has(option:nth-child(${i}):checked) + .suiteChoices::before { inset-inline-start:calc(${i-1} * 100% / var(--count) + 2px); }
     .suiteAdmin .suiteChoiceInput:has(option:nth-child(${i}):checked) + .suiteChoices > :nth-child(${i}) { font-weight:700; }
     .suiteAdmin .suiteChoiceInput:has(option:nth-child(${i}):disabled) + .suiteChoices > :nth-child(${i}) { opacity:.5; cursor:not-allowed; }`).join('')}
     @media (prefers-reduced-motion:no-preference) { .suiteAdmin .suiteChoices::before { transition:inset-inline-start .18s ease-out; } }
     @media (forced-colors:active) { .suiteAdmin .suiteChoices::before { outline:2px solid Highlight; } }
+    .suiteAdmin .content-primary :is(h2,h3,legend) { line-height:1.3; font-weight:650; }
+    .suiteAdmin .content-primary :is(.inputLabel,.selectLabel) { font-weight:550; font-size:.92em; line-height:1.45; }
+    .suiteAdmin :is(.inputContainer,.selectContainer) :is(.emby-input,.emby-select):not(.suiteChoiceInput) { border-radius:.65rem; min-height:2.65rem; border:1px solid var(--suite-line); }
+    .suiteAdmin :is(.inputContainer,.selectContainer) :is(.emby-input,.emby-select):focus { border-color:var(--suite-accent); }
+    .suiteAdmin :is(button.raised,.suiteSectionTabs > button) { font-weight:550; text-transform:none; }
+    .suiteAdmin button.raised { border-radius:.65rem; min-height:2.5rem; box-shadow:none; }
+    .suiteAdmin button.raised.button-submit { font-weight:700; border-inline-start:0; }
+    .suiteAdmin button.raised[data-tone=danger]:not(:disabled) { background:color-mix(in srgb,var(--suite-state) 15%,transparent); color:inherit; }
+    .suiteAdmin .content-primary > .suiteSectionTabs, .suiteAdmin .hubContent > .suiteSectionTabs { gap:.3rem; border:0; }
+    .suiteAdmin .suiteSectionTabs > button { border-radius:.65rem; }
+    .suiteAdmin .suiteSectionTabs > [aria-selected=true] { background:color-mix(in srgb,var(--suite-accent) 12%,transparent); font-weight:700; }
+    .suiteAdmin details.suiteCard > summary { list-style:none; position:relative; padding-inline-end:2rem; line-height:1.4; border-radius:.5rem; }
+    .suiteAdmin details.suiteCard > summary::-webkit-details-marker { display:none; }
+    .suiteAdmin details.suiteCard > summary::after { content:''; position:absolute; inset-inline-end:.65rem; top:50%; width:.45rem; height:.45rem; border:solid currentColor; border-width:0 2px 2px 0; transform:translateY(-70%) rotate(45deg); }
+    .suiteAdmin details.suiteCard[open] > summary::after { transform:translateY(-30%) rotate(225deg); }
+    .suiteAdmin details.suiteCard[open] > summary { margin-bottom:.55rem; }
+    .suiteAdmin .suiteCard:focus-within { border-color:color-mix(in srgb,var(--suite-accent) 38%,var(--suite-line)); }
+    .suiteAdmin .suiteTableWrap { border-radius:.75rem; }
+    .suiteAdmin .suiteTableWrap thead { background:var(--suite-surface); }
+    .suiteAdmin .suiteTableWrap td { vertical-align:middle; }
+    .suiteAdmin .suiteStatusBadge { font-weight:550; line-height:1.3; }
+    .suiteAdmin .suiteHelp { min-inline-size:1.65rem; min-block-size:1.65rem; }
+    .suiteAdmin :is(summary,button,input,select,textarea) { scroll-margin-block:5rem; }
+    .suiteAdmin [role=alert]:not(:empty) { line-height:1.45; }
+    @media (max-width:600px) {
+        .suiteAdmin .suiteSectionTabs { grid-template-columns:repeat(auto-fit,minmax(min(100%,6.5rem),1fr)); }
+        .suiteAdmin .suiteSectionTabs > button { font-size:.9em; padding-inline:.35rem; }
+        .suiteAdmin button.raised { min-block-size:2.75rem; }
+    }
     @media (prefers-reduced-motion: reduce) { .suiteAdmin * { scroll-behavior: auto; } }
     `;
     document.head.append(style);
@@ -483,6 +522,11 @@
     }
     function localTabs(page){
         const settings=page.querySelector('[data-suite-settings]'),panel=page.querySelector('[data-suite-local-diagnostics]');if(!settings||!panel)return;
+        if (page.dataset.managerId) {
+            // Retain module-specific disclosures such as delivery history.
+            panel.hidden = false;
+            return;
+        }
         const nav=document.createElement('nav');nav.className='suiteLocalTabs suiteSectionTabs';nav.setAttribute('role','tablist');nav.setAttribute('aria-label','Plugin sections');settings.before(nav);
         const panels=[settings,panel],tabs=['Settings','Diagnostics'].map(label=>{const tab=document.createElement('button');tab.type='button';tab.className='emby-button button-flat';tab.textContent=label;tab.setAttribute('role','tab');nav.append(tab);return tab;});
         let selected=0,dispose;
@@ -551,7 +595,7 @@
             function choices(input) {
                 if (input.classList.contains('suiteChoiceInput') || input.multiple ||
                     !window.CSS?.supports?.('selector(:has(option:checked))') ||
-                    input.options.length < 2 || input.options.length > 3) return;
+                    input.options.length < 2 || input.options.length > (input.id === 'jmSource' ? 5 : 3)) return;
                 const track = document.createElement('span');
                 track.className = 'suiteChoices';
                 track.setAttribute('aria-hidden', 'true');

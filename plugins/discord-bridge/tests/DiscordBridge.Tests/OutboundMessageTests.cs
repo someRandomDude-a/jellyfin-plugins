@@ -53,6 +53,48 @@ public sealed class OutboundMessageTests
         Assert.Equal(JsonSerializer.Serialize(AllowedMentions.None),JsonSerializer.Serialize(mentions));
     }
 
+    [Fact]
+    public async Task InvitationUsesHttpsButtonAndRestrictsMentionsToSelectedRecipient()
+    {
+        var channel=DispatchProxy.Create<IMessageChannel,MessageChannelProbe>();
+        var probe=(MessageChannelProbe)(object)channel;
+        var address=new Uri("https://fixture.invalid/join#fixture");
+        var invitation=new WatchPartyInvitation(address,1,DateTimeOffset.UtcNow.AddMinutes(5),1,false,
+            "Fixture",TimeSpan.FromSeconds(65),()=>true);
+        var card=SlashCommands.PartyCard(invitation);
+        Assert.Contains("0:01:05",Assert.Single(card.Fields).Value);
+        Assert.Empty(SlashCommands.PartyCard(invitation with { Title=null }).Fields);
+        Assert.Contains("Jellyfin sign-in required",card.Description);
+        Assert.Contains($"<t:{invitation.Expires.ToUnixTimeSeconds()}:R>",card.Description);
+        var shared = SlashCommands.PartyCard(invitation with { Guests=true,Title="@everyone\n**movie**" });
+        Assert.Contains("Guests allowed",shared.Description);
+        Assert.DoesNotContain('@',Assert.Single(shared.Fields).Value);
+        Assert.DoesNotContain(address.AbsoluteUri,shared.Description);
+        var buttons=SlashCommands.LinkButton("Join",address);
+        await BridgeRuntime.SendToChannelAsync(channel,"<@12345678>",card,default,buttons:buttons,mention:12345678);
+        Assert.Same(buttons,probe.Argument("components"));
+        var mentions=Assert.IsType<AllowedMentions>(probe.Argument("allowedMentions"));
+        Assert.Equal(12345678UL,Assert.Single(mentions.UserIds));
+        Assert.Equal(AllowedMentionTypes.None,mentions.AllowedTypes);
+        Assert.Throws<ArgumentException>(()=>SlashCommands.LinkButton("Join",new Uri("http://fixture.invalid/")));
+    }
+
+    [Fact]
+    public void HelpRespectsCommandAvailabilityAndTopicWithoutExposingOverrides()
+    {
+        var settings = new Configuration { EnableWatchPartyCommands=false };
+        var card = SlashCommands.HelpCard(settings,null)!;
+        Assert.DoesNotContain(card.Fields,f=>f.Value.Contains("/watchparty") || f.Value.Contains("`/invite`"));
+        Assert.Empty(SlashCommands.HelpCard(settings,"party")!.Fields);
+        var id = Guid.NewGuid();
+        settings.Permissions.Users[id] = new() { ["invite.create"]=true };
+        var signup = Assert.Single(SlashCommands.HelpCard(settings,"signup")!.Fields);
+        Assert.Contains("`/invite`",signup.Value);
+        Assert.DoesNotContain(id.ToString(),signup.Value);
+        settings.Permissions.Defaults["help"]=false;
+        Assert.Null(SlashCommands.HelpCard(settings,null));
+    }
+
     public class DiscordRestProbe : DispatchProxy
     {
         public int MessagePosts { get; private set; }

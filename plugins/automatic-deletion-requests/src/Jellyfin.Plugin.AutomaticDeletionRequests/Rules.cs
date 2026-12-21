@@ -13,6 +13,8 @@ public sealed record Rule(string Id, string Name, bool Enabled, string Match, Co
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? TargetScope { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Guid[]? ExcludedItems { get; init; }
     public RuleCircuit? Circuit { get; init; }
     public Guid? LibraryId { get; init; }
     public float CanvasX { get; init; } = 540;
@@ -44,7 +46,9 @@ public static class RuleEngine
             config.Enabled && (config.ActorId == Guid.Empty || config.Filters is null && config.LibraryId == Guid.Empty) ||
             config.Rules.Select(r => r.Id).Distinct().Count() != config.Rules.Length) throw new InvalidOperationException("Invalid rule configuration");
         foreach (var r in config.Rules) {
-            if (r.TargetScope is not (null or "season" or "series" or "movie")) throw new InvalidOperationException("Invalid rule target scope");
+            if (r.ExcludedItems is { } excluded && (excluded.Length > 1000 || excluded.Contains(Guid.Empty) || excluded.Distinct().Count() != excluded.Length))
+                throw new InvalidOperationException("Invalid media exclusions");
+            if (r.TargetScope is not (null or "season" or "series" or "movie" or "movie-season")) throw new InvalidOperationException("Invalid rule target scope");
             if (r.NoMatchDays is < 1 or > 365) throw new InvalidOperationException("Invalid no-match expiry");
             if (r.HandlerId is not { Length: > 0 and <= 100 } || !r.HandlerId.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')) throw new InvalidOperationException("Invalid request handler");
             if (r.LibraryId == Guid.Empty) throw new InvalidOperationException("Invalid library scope");
@@ -101,7 +105,7 @@ public static class RuleEngine
                 if(ruleIds.Contains(filter.Id))throw new InvalidOperationException("Card types must have distinct identities");
                 if(filter.Id is not {Length:>0 and <=100} || !filter.Id.All(c=>char.IsAsciiLetterOrDigit(c)||c is '-' or '_') || filter.Name is not {Length:>0 and <=100} || filter.LibraryId==Guid.Empty || filter.Predicate is null || filter.Outputs is null || filter.Outputs.Distinct().Count()!=filter.Outputs.Length || filter.Outputs.Any(id=>!ruleIds.Contains(id)) || !float.IsFinite(filter.X) || !float.IsFinite(filter.Y) || Math.Abs(filter.X)>10000 || Math.Abs(filter.Y)>10000)throw new InvalidOperationException("Invalid library filter");
                 if(filter.Description is null || filter.Description.Length>1000)throw new InvalidOperationException("Invalid card description");
-            if (filter.Predicate.TargetScope is not null) throw new InvalidOperationException("Library inputs inherit the rule target scope");
+            if (filter.Predicate.TargetScope is not null || filter.Predicate.ExcludedItems is not null) throw new InvalidOperationException("Library inputs inherit the rule target scope");
             if (filter.Predicate.Circuit?.Nodes.Any(CircuitRules.Presentation) == true)
                     throw new InvalidOperationException("Library filters cannot change media presentation");
                 Validate(new(0,false,Guid.Empty,Guid.Empty,24,[filter.Predicate]));

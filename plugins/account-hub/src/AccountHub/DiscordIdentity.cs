@@ -34,7 +34,8 @@ public sealed class DiscordIdentity(PluginStore lifecycle, DiscordLinkService li
                 RequirePublicUrl(config.PublicBaseUrl);
                 if(!limiter.Allow("discord-link:"+discord,3))throw new HubException("rate_limited","Link preparation limit reached");
                 var token = await links.PrepareAsync(discord, ct);
-                return Reply(new { message = "Review and confirm linking "+DiscordIdentityLabel.Format(incomingName,discord)+" to Jellyfin using this five-minute link. Your existing signed-in session is used when available:\n" + config.PublicBaseUrl!.TrimEnd('/') + "/AccountHub/discord/link#token=" + token });
+                var linkUrl = config.PublicBaseUrl!.TrimEnd('/') + "/AccountHub/discord/link#token=" + token;
+                return Reply(new { linkUrl, message = "Review and confirm linking "+DiscordIdentityLabel.Format(incomingName,discord)+" to Jellyfin using this five-minute link. Your existing signed-in session is used when available:\n" + linkUrl });
             }
             var linked = await lifecycle.GetLinkByDiscordUserIdAsync(discord, ct);
             if (linked is null || !Guid.TryParse(linked.JellyfinUserId, out var user) || !await host.UserExistsAsync(user, ct)) throw new HubException("link_required","A verified enabled account is required");
@@ -62,10 +63,13 @@ public sealed class DiscordIdentity(PluginStore lifecycle, DiscordLinkService li
                     var issued = await application.CreateAsync(user, Guid.NewGuid(), revision, selected, profileUses, profileExpiry, "", async token =>
                     {
                         await RequireProfileChoiceAsync(token);
+                        if (profileUses is { } requestedUses && profileExpiry is { } requestedExpiry &&
+                            !bridge.InviteOptionsPermitted(user,requestedUses,requestedExpiry)) throw new UnauthorizedAccessException();
                         var current = await lifecycle.GetLinkByDiscordUserIdAsync(discord, token);
                         if (current is null || !Guid.TryParse(current.JellyfinUserId, out var linkedId) || linkedId != user || !await host.UserExistsAsync(user, token) || !bridge.Permitted(user, "invite.create")) throw new UnauthorizedAccessException();
                     }, ct);
-                    return Reply(new { message = issued.Token is null ? "Invitation request saved. If approval is required, an administrator must approve it. Open My invitations in Jellyfin to check its status and obtain an approved link." : "Account signup invitation:\n" + config.PublicBaseUrl!.TrimEnd('/') + "/AccountHub/invite#token=" + issued.Token });
+                    var invitationUrl = issued.Token is null ? null : config.PublicBaseUrl!.TrimEnd('/') + "/AccountHub/invite#token=" + issued.Token;
+                    return Reply(new { invitationUrl, message = invitationUrl is null ? "Invitation request saved. Check My invitations in Jellyfin for approval and the link." : "Account signup invitation:\n" + invitationUrl });
                 }
                 var defaults=await inviteDefaults.ReadAsync(ct);
                 if(!defaults.DiscordCreationEnabled||defaults.DefaultGroupId is not {} groupId||defaults.AllowedCreators?.Contains(user)!=true)throw new HubException("forbidden","Discord invitations are not permitted");
@@ -80,7 +84,8 @@ public sealed class DiscordIdentity(PluginStore lifecycle, DiscordLinkService li
                 var result=await inviteDefaults.IssueDiscordAsync(user,Guid.NewGuid(),revision,groupId,group.PolicyJson,async token=>{
                     var current=await lifecycle.GetLinkByDiscordUserIdAsync(discord,token);if(current is null||!Guid.TryParse(current.JellyfinUserId,out var id)||id!=user||!await host.UserExistsAsync(user,token)||!bridge.Permitted(user,"invite.create")||!bridge.InviteOptionsPermitted(user,uses,expiry))throw new UnauthorizedAccessException();
                 },ct,expectedDiscordId:discord,uses:uses,expiryMinutes:expiry);
-                return Reply(new{message=result.Token is null?"The invitation was already issued and cannot be read back.":"Account signup invitation (maximum "+uses+" uses, expires in "+expiry+" minutes):\n"+config.PublicBaseUrl!.TrimEnd('/')+"/AccountHub/invite#token="+result.Token});
+                var signupUrl=result.Token is null?null:config.PublicBaseUrl!.TrimEnd('/')+"/AccountHub/invite#token="+result.Token;
+                return Reply(new{invitationUrl=signupUrl,message=signupUrl is null?"The invitation was already issued and cannot be read back.":"Account signup invitation (maximum "+uses+" uses, expires in "+expiry+" minutes):\n"+signupUrl});
             }
             if (operation == "unlink")
             {

@@ -176,7 +176,7 @@ test('only one join may be pending and closing the panel before readiness cancel
         assert(!p.calls.some(call => call.type === 'POST'));
     } finally { p.close(); }
 });
-test('a newly mounted native player can open Watch parties without forwarding the settings action', async () => {
+test('mounting playback keeps party commands in the header and leaves player settings alone', async () => {
     const p = await setup({owner:true});
     try {
         p.button('Close').click();
@@ -189,7 +189,8 @@ test('a newly mounted native player can open Watch parties without forwarding th
         p.d.body.append(player);
         await tick();
         assert.equal(p.calls.length, reads, 'Mounting the player must not start party requests');
-        const launcher = player.querySelector('button[aria-label="Watch parties"]');
+        assert.equal(player.querySelector('.privateSyncPlayLauncher'), null);
+        const launcher = p.d.querySelector('header button[aria-label="Watch parties"]');
         assert(launcher);
         assert.equal(player.querySelectorAll('.btnVideoOsdSettings').length, 1);
         launcher.click();

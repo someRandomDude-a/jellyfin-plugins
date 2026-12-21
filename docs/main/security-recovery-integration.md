@@ -7,11 +7,28 @@ supported [Jellyfin Security](https://github.com/ZL154/JellyfinSecurity) release
 separately. Set the public URL under **Accounts → Settings**. Discord-issued
 recovery links additionally require Discord Bridge and a verified account link.
 Configure the trusted HTTPS public URL in Hub and follow normal native Security
-enrollment/sign-in. Keep a verified session in the same browser for the same
-account: this is **not signed-out account recovery**. No Security patch or new
+enrollment/sign-in. Discord recovery requires a verified session in the same
+browser for the same account. No Security patch or new
 reset-time factor code is required or authorized.
 
-## Recovery contract
+## Optional email recovery
+
+An administrator can separately allow signed-out completion for new
+non-administrator reset links sent to a verified mailbox. The default is off.
+When enabled, choose **Reset password by email** at sign-in and enter the
+verified address. The response does not reveal whether an account matches.
+The server accepts up to five requests per client and 30 overall per minute,
+with one mailbox request per minute and a five-minute delivery cooldown per
+account. Confirmation permission alone grants
+no recovery rights. The protected mail profile binds the issued token digest
+to the current settings revision and clears it on address replacement.
+Completion rechecks this binding, local password policy, native account
+eligibility and Security's public `UserTwoFactorStore.IsLockedOutAsync(Guid)`
+under the existing reset fence. Unknown verdicts deny completion. The link
+expires after five minutes; claiming it precedes password change and session
+revocation. No session is issued. Normal sign-in and factor policy apply.
+
+## Session-based recovery contract
 
 Hub requests **no fresh 2FA code**. The browser must already hold a current native
 session for the reset-link account, and Jellyfin Security must mark that exact

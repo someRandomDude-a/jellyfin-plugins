@@ -8,7 +8,7 @@ using AccountHub.Notifications;
 
 namespace AccountHub;
 
-// Deliberately narrow submission profile: mandatory TLS, AUTH PLAIN, one ASCII envelope.
+// Mandatory TLS, advertised AUTH mechanisms and one ASCII envelope.
 public interface ISecuritySmtp
 {
     Task SubmitAsync(SecurityMailRecord config, string? recipient, string subject, string body, CancellationToken ct);
@@ -99,9 +99,29 @@ public sealed class SecuritySmtp : ISecuritySmtp
             Task<string> Exchange(string? command, int expected) => dialogue.Exchange(command, expected);
             if (config.Port == 465) await Exchange(null, 220);
             var hello = await Exchange("EHLO manager.invalid", 250);
-            if (!hello.Split("\r\n").Any(l => l.StartsWith("AUTH ", StringComparison.OrdinalIgnoreCase) &&
-                l.Split(' ').Contains("PLAIN", StringComparer.OrdinalIgnoreCase))) throw new IOException();
-            await Exchange("AUTH PLAIN " + Convert.ToBase64String(Encoding.UTF8.GetBytes("\0" + config.Login + "\0" + config.Password)), 235);
+            var mechanisms = hello.Split("\r\n").Skip(1)
+                .Where(line => line.StartsWith("AUTH ", StringComparison.OrdinalIgnoreCase))
+                .SelectMany(line => line[5..].Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            static string Encode(string text) => Convert.ToBase64String(Encoding.UTF8.GetBytes(text));
+            if (mechanisms.Contains("PLAIN"))
+            {
+                var response = Encode("\0" + config.Login + "\0" + config.Password);
+                if (response.Length + "AUTH PLAIN \r\n".Length <= 512)
+                    await Exchange("AUTH PLAIN " + response, 235);
+                else
+                {
+                    if (await Exchange("AUTH PLAIN", 334) != "\r\n") throw new IOException();
+                    await Exchange(response, 235);
+                }
+            }
+            else if (mechanisms.Contains("LOGIN"))
+            {
+                await Exchange("AUTH LOGIN", 334);
+                await Exchange(Encode(config.Login), 334);
+                await Exchange(Encode(config.Password), 235);
+            }
+            else throw new IOException();
             await Exchange("MAIL FROM:<" + config.Sender + ">", 250);
             if (recipient == null) return;
             await Exchange("RCPT TO:<" + recipient + ">", 250);

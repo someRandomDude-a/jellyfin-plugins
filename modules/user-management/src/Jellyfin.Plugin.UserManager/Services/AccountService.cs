@@ -162,7 +162,7 @@ public sealed class AccountService
         await _audit.LogAsync(
             AuditService.ActionPasswordReset,
             "self-service",
-            "Discord reset link",
+            "One-time reset link",
             userId.ToString("N"),
             user.Username,
             "Password reset with a one-time link.",
@@ -174,7 +174,7 @@ public sealed class AccountService
         {
             await _notifications.NotifyAdminsAsync(
                 "Password reset",
-                $"{user.Username} reset their password using a Discord link.",
+                $"{user.Username} reset their password using a one-time link.",
                 cancellationToken).ConfigureAwait(false);
         }
 

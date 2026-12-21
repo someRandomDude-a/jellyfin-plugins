@@ -15,7 +15,15 @@
 .accountHubPage .hubLinkedAccounts details,.accountHubPage .hubAuditTable details { font-size:.85em; }
 .accountHubPage :is(.hubLinkedAccounts,.hubAuditTable) details p { margin-block:.35em; }
 .accountHubPage .hubAuditTable time { font-variant-numeric:tabular-nums;white-space:nowrap; }
-.accountHubPage .hubPeopleTable .hubActions { display: grid; gap: .45rem; }
+.accountHubPage .hubPeopleTable .hubActions { display:flex; align-items:center; gap:.45rem; }
+.accountHubPage .hubManageUser summary { padding:.5rem; font-size:.9em; font-weight:600; cursor:pointer; border-radius:.55rem; background:var(--suite-surface); }
+.accountHubPage .hubManageUser[open] { flex-basis:100%; }
+.accountHubPage .hubManageUser[open] summary { margin-block-end:.5rem; }
+.accountHubPage .hubManageUser .hubPeopleActions { padding-block:.25rem; }
+.accountHubPage .hubPeopleTable .hubRowSelect select { appearance:auto; padding-inline-end:.45rem; }
+.accountHubPage .hubPeopleTable .hubRowSelect .selectArrowContainer { display:none; }
+.accountHubPage .hubPeopleTable td:nth-child(2) { font-weight:650; }
+.accountHubPage .hubPeopleTable .hubLinkedAccounts { font-size:.9em; }
 .accountHubPage .hubPeopleActions { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
 .accountHubPage .hubLinkState { display: inline-flex; gap: .4em; align-items: center; }
 .accountHubPage .hubLinkState span { font-size: 1.15em; line-height: 1; font-weight: 700; }
@@ -33,7 +41,7 @@
     .accountHubPage .hubPeopleTable th:nth-child(3) { width: 10rem; }
     .accountHubPage .hubPeopleTable th:nth-child(4) { width: 7rem; }
     .accountHubPage .hubPeopleTable th:nth-child(6) { width: 10rem; }
-    .accountHubPage .hubPeopleTable th:nth-child(7) { width: 17rem; }
+    .accountHubPage .hubPeopleTable th:nth-child(7) { width: 14rem; }
 }
 .accountHubPage .hubPeopleTable thead .checkboxLabel { position: absolute; clip-path: inset(50%); }
 .accountHubPage form.hubPeopleSearch { border: 0; background: none; padding: 0; }
@@ -85,7 +93,10 @@ dialog.dialog.accountHubDialog.hubConfirmationDialog { width: min(30em, calc(100
 .accountHubPublic .hubPublicStatus { line-height: 1.45; margin-block: 0 .85rem; }
 .accountHubPublic .hubPublicStatus:empty { margin:0; }
 .accountHubPublic .hubPublicContent { display: flex; flex-direction: column; align-items: stretch; gap: .65rem; }
-.accountHubPublic .hubPublicSignIn { align-self: start; }
+.accountHubPublic .hubPublicSignIn { align-self:start; padding-block:.65rem; text-underline-offset:.25em; font-weight:600; }
+.accountHubPublic :is(button,input) { border-radius:.7rem; min-height:2.75rem; text-transform:none; }
+.accountHubPublic :is(button,input,a):focus-visible { outline:2px solid currentColor; outline-offset:3px; }
+.accountHubPublic .hubPublicContent .hubPublicAccounts { padding:.85rem; border-radius:.75rem; background:color-mix(in srgb,currentColor 6%,transparent); }
 .accountHubPublic form { margin: 0; }
 .accountHubPublic .hubPublicAccounts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .65rem 1rem; margin: 0; padding-block: .5rem; }
 .accountHubPublic .hubPublicAccounts dt { opacity: .7; }

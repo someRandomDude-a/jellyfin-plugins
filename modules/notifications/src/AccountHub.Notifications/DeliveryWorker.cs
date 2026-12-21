@@ -77,6 +77,9 @@ public sealed class DeliveryWorker(NotificationStore store, NotificationService 
             !NotificationService.Matches(current.Source, delivery.Event.Source) || !NotificationService.Matches(current.Type, delivery.Event.Type) ||
             (current.AdminOnly && !delivery.Event.AdminOnly) || (!current.DirectMessage && !current.AdminOnly) ||
             (!current.DirectMessage && current.Destination != delivery.Route.Destination)) return new(false, false, "route_revoked");
+        var catalogs = store.NotificationTypes();
+        var defaults = NotificationService.DefaultsFor(delivery.Event, catalogs);
+        if (delivery.Event.Severity != "critical" && defaults?.Available == false) return new(false, false, "type_disabled");
         if (delivery.Route.DirectMessage)
         {
             var link = await host.DiscordLinkAsync(delivery.UserId, ct);
@@ -84,7 +87,7 @@ public sealed class DeliveryWorker(NotificationStore store, NotificationService 
             if (delivery.Event.Severity != "critical")
             {
                 var preferences = store.Preferences(delivery.UserId);
-                if (!NotificationService.Enabled(preferences, delivery.Event, "discord", NotificationService.DefaultsFor(delivery.Event, store.NotificationTypes())?.Discord ?? false) ||
+                if (!NotificationService.Enabled(preferences, delivery.Event, "discord", defaults?.Discord ?? false) ||
                     !NotificationService.CategoryEnabled(preferences, delivery.Event, "discord"))
                     return new(false, false, "opt_out");
             }
@@ -92,7 +95,7 @@ public sealed class DeliveryWorker(NotificationStore store, NotificationService 
         // Recheck policy and use the latest secret; immutable ID/body remain unchanged.
         delivery = delivery with { Route = delivery.Route with { Secret = current.Secret, AllowHttp = current.AllowHttp, AllowPrivate = current.AllowPrivate } };
         if (delivery.Route.Channel == "webhook") return await webhook.SendAsync(delivery, ct);
-        var text = delivery.Route.DirectMessage ? delivery.Event.Title + "\n" + delivery.Event.Body : NotificationService.SharedSummary(delivery.Event,store.NotificationTypes());
+        var text = delivery.Route.DirectMessage ? delivery.Event.Title + "\n" + delivery.Event.Body : NotificationService.SharedSummary(delivery.Event,catalogs);
         return await discord.SendAsync(delivery.Route.Destination, delivery.Route.DirectMessage, text, delivery.Id.ToString(), ct);
     }
 }

@@ -3,6 +3,28 @@
     'use strict';
     if(window.__accountHubLinkReturn)return;window.__accountHubLinkReturn=true;
     const server=new URL('../../',document.currentScript.src);
+    const checked = new WeakSet();
+    async function offerEmailRecovery() {
+        const native = document.querySelector('#loginPage .btnForgotPassword');
+        if (!native || checked.has(native) || server.origin !== location.origin) return;
+        checked.add(native);
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 8000);
+        try {
+            const response = await fetch(new URL('AccountHub/public/v1/profile/recovery', server), {
+                credentials:'omit', cache:'no-store', signal:controller.signal
+            });
+            if (!response.ok || (await response.json()).data?.enabled !== true || !native.isConnected) return;
+            const link = document.createElement('a');
+            link.className = 'emby-button raised block';
+            link.href = new URL('AccountHub/forgot-password',server).href;
+            link.textContent = 'Reset password by email';
+            native.before(link);
+        } catch { /* Native recovery remains available. */ }
+        finally { clearTimeout(timeout); }
+    }
+    document.addEventListener('viewshow', offerEmailRecovery, true);
+    offerEmailRecovery();
     let busy=false,finished=false,timer,started,factorAttempts=0;
     // Native Security can return to plain /web after verification, dropping the
     // native-login route's url parameter. Retain only short-lived intent, never
