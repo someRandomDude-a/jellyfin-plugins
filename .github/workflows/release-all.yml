@@ -186,6 +186,14 @@ jobs:
             node scripts/integration.mjs --manager --packages=artifacts/suite-packages --manager-upgrade=artifacts/published-310 --from-manager-v31 --permissions-check --wiring-check
             if ($LASTEXITCODE) { $failures += 'v3.1.0 upgrade' }
           }
+          if ([version]$env:VERSION_TAG.Substring(1) -gt [version]'3.2.0') {
+            New-Item -ItemType Directory -Path artifacts/published-320 | Out-Null
+            $file = 'JellyfinManager-3.2.0.0-linux-x64.zip'
+            Invoke-WebRequest "https://github.com/${{ github.repository }}/releases/download/v3.2.0/$file" -OutFile "artifacts/published-320/$file" -TimeoutSec 120
+            if ((Get-FileHash "artifacts/published-320/$file" -Algorithm SHA256).Hash -ne '405ab2115e15369542447a3c4c895ed62886d13064f7b27b9a0e8e61da909c7e') { throw 'Published v3.2.0 archive digest mismatch' }
+            node scripts/integration.mjs --manager --packages=artifacts/suite-packages --manager-upgrade=artifacts/published-320 --from-manager-v32 --permissions-check --wiring-check
+            if ($LASTEXITCODE) { $failures += 'v3.2.0 upgrade' }
+          }
           foreach ($module in 'AccountHub','DeletionQueue') {
             node scripts/integration.mjs --manager --packages=artifacts/suite-packages --manager-upgrade=artifacts/published-131 "--upgrade-only=$module"
             if ($LASTEXITCODE) { $failures += "$module partial upgrade" }

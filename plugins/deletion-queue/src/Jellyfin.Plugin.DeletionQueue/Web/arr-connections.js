@@ -64,7 +64,7 @@
         if (operation === 'load') card.saved = null;
         card.save.disabled = !card.saved; card.test.disabled = !card.saved || !value(card.saved, 'keyConfigured');
         card.status.textContent = code === 'ArrNewEndpointNeedsKey' ? 'Enter the API key for this URL.'
-            : code === 'ArrEffectContractUnreviewed' ? 'This version is not approved for removal. Turn off removal to save this connection for metadata.'
+            : code === 'ArrEffectContractUnreviewed' ? 'Check that the provider supports API v3 and test the connection again.'
             : code === 'InvalidArrPathMapping' ? 'Check the path mappings. Use absolute paths without parent-directory segments.'
             : code === 'AmbiguousArrPathMapping' ? 'Mapping paths overlap. Use a single mapping for each folder.'
             : operation === 'save' && code === 'ConnectionVerificationFailed' ? 'Could not connect. Check the URL and API key. Nothing was saved.'
@@ -225,10 +225,8 @@
                 const result = await request(card, 'POST', '/test', {}, view);
                 if (current(view)) {
                     const working = value(result, 'working') === true;
-                    status.textContent = working && value(result, 'effectContractReviewed') === false
-                        ? 'Connected. This version is not approved for removal.'
-                        : working ? 'Saved connection verified.' : 'Connection could not be verified.';
-                    if (working && value(result, 'effectContractReviewed') !== false) {
+                    status.textContent = working ? 'Saved connection verified.' : 'Connection could not be verified.';
+                    if (working) {
                         const version = value(result, 'version');
                         if (typeof version === 'string' && /^[\d.]{1,40}$/.test(version)) status.textContent += ` Version ${version}.`;
                     }
@@ -247,7 +245,7 @@
 - Radarr verifies movies. Sonarr verifies whole series and individual seasons.
 - Seerr is optional requester metadata. Use a verified shared Account Hub connection or save a separate connection locally.
 - Enter the internal URL and API key in Jellyfin. Never paste keys, saved URLs or production paths into an AI prompt.
-- Leave removal off until you have tested the saved connection, reviewed the provider version and checked your paths.
+- Leave removal off until you have tested the saved connection and checked your paths.
 
 ## Draft path mappings with an AI
 Give the agent this format and synthetic stand-ins for the same folders as seen by each service. Use one document per provider. The import accepts only provider, version and mappings. It cannot save a connection, change removal permission or import credentials. Replace the placeholders locally, then save the provider card.

@@ -190,7 +190,7 @@ Native recipient visibility and explicit category opt-ins still apply.
 
 ## Seerr linked accounts
 
-The lifecycle adapter supports the reviewed Seerr
+The lifecycle adapter uses Seerr API v1 across compatible builds. Reviewed examples include
 [3.5.1](https://github.com/seerr-team/seerr/tree/564bfb08b54caa374bddaf820abfd226e5e69151)
 and [3.5.2](https://github.com/seerr-team/seerr/tree/18a90b4ed962cc56abc9087e305da5c18a3c7275)
 releases. The `/api/v1` status/settings, immutable-user lookup, paging, native
@@ -198,7 +198,7 @@ import, ordinary-user quota and permissions writes, and user deletion contracts
 are compatible. Seerr 3.5.2 adds role restrictions to settings writes; Account
 Hub already prohibits lifecycle changes to upstream administrators. Existing
 link and job fingerprints identify the verified instance and are unchanged by
-this version update. Unknown versions continue to block lifecycle actions.
+this update. An incompatible status or missing owner evidence blocks lifecycle actions.
 
 **People → Linked accounts** shows each person's Jellyfin ID, verified Discord
 identity and saved Seerr link. Saved links are not a claim of current upstream

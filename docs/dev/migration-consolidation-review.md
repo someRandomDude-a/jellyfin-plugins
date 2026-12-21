@@ -1,8 +1,17 @@
 # Published upgrade path
 
+## Manager 3.2 published baseline
+
+The published v3.2.0 tag resolves to `362db37eb311627583f5b58c31870c7005265404`.
+Queue SQLite revision 2 and domain revision 4, automatic rules SQLite revision 1
+and domain revision 2, and security email record version 1 are unchanged from
+v3.1.0. Absent recovery fields leave signed-out recovery disabled. No migration
+suffix required consolidation. The Linux x64 release checks included replacement
+and restart from the checksum-verified v3.1.0 package.
+
 ## Manager 3.1 indexed storage
 
-The current published anchor is **v3.1.0**,
+The previous published anchor was **v3.1.0**,
 `a85301829f045142a08a5e901d6615baa525ed2a`. It ships queue SQLite revision 2
 and automatic rules SQLite revision 1. Both transitions below are published.
 

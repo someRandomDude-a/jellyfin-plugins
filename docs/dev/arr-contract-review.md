@@ -32,9 +32,13 @@ any Deletion Requests effect.
 
 Both providers expose `/api/v3` and accept `X-Api-Key`. Connection checks verify
 the application name, and metadata reads validate the required data without
-pinning the build number. Removal additionally requires a reviewed stable version.
-The rows below list reviewed releases, not a numeric range that implicitly
-allows prereleases, private builds, or future patches.
+pinning the build number. The versioned status route establishes API v3;
+the application version is diagnostic. A conflicting API declaration fails
+verification. The releases below document source review history.
+
+[Radarr 7.1.2.11103](https://github.com/Radarr/Radarr/tree/20851c9cdf742c91a2d2d44a025ff0bf5d86273b)
+retains the consumed routes. Its missing-file handling skips empty-folder
+cleanup for `MissingFromDisk`; Manager still requires exact file evidence.
 
 | Provider | Reviewed stable releases and immutable source |
 |---|---|
@@ -64,10 +68,9 @@ Successful HTTP mutations are not themselves completion proof. The plugin
 persists every effect claim before dispatch, uses only the explicit item/file
 routes, and never replays an uncertain attempt. Reconciliation is read-only. A
 404 alone cannot establish success, and even confirmed Arr record absence does
-not establish physical file absence. Provider versions outside the reviewed set
-remain usable for valid metadata and cannot be opted in to removal; an existing
-connection upgraded to an unknown build is blocked before the next claim.
-**Connections → Test saved connection** reports that distinction. Turning off an
+not establish physical file absence. **Connections → Test saved connection**
+checks the status route. Each dispatch separately checks current target, scope,
+authorization and file evidence. Turning off an
 unchanged provider connection's removal opt-in does not require the provider to
 respond.
 

@@ -112,7 +112,7 @@
             InvalidSeerrSettings: 'Check the Seerr URL and API key.',
             EnhancedConnectionUnavailable: 'Enhanced did not expose one enabled Seerr connection. Enter the connection here instead.',
             UpstreamUnavailable: 'The provider did not respond. Check the saved connection and provider status.',
-            ArrEffectContractUnreviewed: 'This provider version has not been reviewed for automatic removal.',
+            ArrEffectContractUnreviewed: 'The provider connection needs an API v3 check.',
             InvalidPolicy: 'Check the selected policy values.'
         };
         const message = Object.hasOwn(messages, code) ? messages[code] : status === 429 ? messages.QueueBusy :

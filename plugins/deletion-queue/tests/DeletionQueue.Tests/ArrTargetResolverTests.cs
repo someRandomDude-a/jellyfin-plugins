@@ -170,8 +170,10 @@ public sealed class ArrTargetResolverTests : IDisposable
         if (path == "/api/v3/system/status")
         {
             var radarr = request.RequestUri.Host.StartsWith("radarr", StringComparison.Ordinal);
-            return new(HttpStatusCode.OK) { Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(
-                new { appName = radarr ? "Radarr" : "Sonarr", version = effectVersion ?? (radarr ? "7.0.3.10918" : "4.0.20.3014") })) };
+            var status = new Dictionary<string, string> { ["appName"] = radarr ? "Radarr" : "Sonarr",
+                ["version"] = effectVersion ?? (radarr ? "7.1.2.11103" : "4.0.20.3014") };
+            if (apiVersion is not null) status["apiVersion"] = apiVersion;
+            return new(HttpStatusCode.OK) { Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(status)) };
         }
         onRead?.Invoke();
         if (path is "/api/v3/moviefile/10" or "/api/v3/episodefile/10" && !hasFile) return new(HttpStatusCode.NotFound);
@@ -276,6 +278,7 @@ public sealed class ArrTargetResolverTests : IDisposable
     }
     private sealed class NeverSeerr : ISeerrClientFactory { public SeerrClient Create(SeerrSettings settings) => throw new InvalidOperationException("Direct execution must not call Seerr"); }
     private string? effectVersion;
+    private string? apiVersion;
 
     [Theory]
     [InlineData(true)]
@@ -328,10 +331,10 @@ public sealed class ArrTargetResolverTests : IDisposable
     }
 
     [Fact]
-    public async Task UnknownProviderVersionCanReadMetadataButCannotClaimOrDispatch()
+    public async Task IncompatibleApiCannotClaimOrDispatch()
     {
         var (id, gateway) = await PrepareGatewayAsync();
-        effectVersion = "99.0.0.0";
+        apiVersion = "v4";
         Assert.NotNull((await resolver.ResolveAsync(owner.Id, movie.Id, default)).ArrTarget);
         var error = await Assert.ThrowsAsync<QueueException>(() => new ExecutionCoordinator(runtime, gateway, TimeProvider.System).ExecuteAsync(id, default));
         Assert.Equal("ArrEffectContractUnreviewed", error.Code);
@@ -340,12 +343,12 @@ public sealed class ArrTargetResolverTests : IDisposable
     }
 
     [Fact]
-    public async Task ProviderVersionChangeAfterClaimCannotDispatchAnEffect()
+    public async Task ApiChangeAfterClaimCannotDispatchAnEffect()
     {
         var (id, gateway) = await PrepareGatewayAsync();
         onRead = () =>
         {
-            if (QueueRules.Find(runtime.Read(), id).Claim is not null) effectVersion = "99.0.0.0";
+            if (QueueRules.Find(runtime.Read(), id).Claim is not null) apiVersion = "v4";
         };
         await new ExecutionCoordinator(runtime, gateway, TimeProvider.System).ExecuteAsync(id, default);
         var current = QueueRules.Find(runtime.Read(), id);
@@ -354,6 +357,19 @@ public sealed class ArrTargetResolverTests : IDisposable
         Assert.NotNull(current.Claim);
         Assert.Null(current.ArrExecution);
         Assert.Equal(0, writes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompatibleBuildChangePreservesVerifiedRemovalScope(bool seriesSeason)
+    {
+        var (id, gateway) = await PrepareGatewayAsync(nativeItem: seriesSeason ? season.Id : movie.Id);
+        effectVersion = "99.0.0.0";
+        apiVersion = "v3";
+        await new ExecutionCoordinator(runtime, gateway, TimeProvider.System).ExecuteAsync(id, default);
+        Assert.Equal(ProposalStatus.Completed, QueueRules.Find(runtime.Read(), id).Status);
+        Assert.Equal(seriesSeason ? 2 : 3, writes);
     }
 
     private static WorkflowGraph RemovalGraph(bool allow = true) => new(1,

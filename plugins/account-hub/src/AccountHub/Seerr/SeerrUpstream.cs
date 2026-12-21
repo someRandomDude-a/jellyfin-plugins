@@ -38,15 +38,25 @@ public sealed class SeerrConnectionDiscovery(IPluginManager plugins, PluginSetti
 public sealed class SeerrUpstream(SeerrClient client, SeerrConnectionDiscovery discovery) : ISeerrUpstream
 {
     private const int JellyfinUserType = 3; // Reviewed Seerr UserType.JELLYFIN.
+    internal static string ValidateV1Status(JsonElement status)
+    {
+        // SeerrDestination fixes the route to /api/v1. The build is diagnostic.
+        if (status.ValueKind != JsonValueKind.Object || !status.TryGetProperty("version", out var build) ||
+            build.ValueKind != JsonValueKind.String || build.GetString() is not { Length: > 0 and <= 100 } version ||
+            string.IsNullOrWhiteSpace(version) ||
+            (status.TryGetProperty("apiVersion", out var api) &&
+             !(api.ValueKind == JsonValueKind.String && api.GetString() is "1" or "v1" or "1.0") &&
+             !(api.ValueKind == JsonValueKind.Number && api.TryGetInt32(out var major) && major == 1)))
+            throw new HubException("seerr_version_unsupported", "Check that Seerr provides API v1.");
+        return version;
+    }
+
     public async Task<ISeerrSession> OpenAsync(CancellationToken ct)
     {
         var connection = await discovery.ResolveAsync(ct);
         var frozen = client.Snapshot(connection.Settings);
         var status = await frozen.ReadDocumentAsync("/status?checkUpdateAvailable=false", ct);
-        var version = status.GetProperty("version").GetString();
-        // The reviewed 3.5.2 routes preserve ordinary-user semantics and protect administrator targets.
-        if (version is not ("3.5.1" or "v3.5.1" or "3.5.2" or "v3.5.2"))
-            throw new HubException("seerr_version_unsupported", "Lifecycle actions require a reviewed Seerr release. Use 3.5.1 or 3.5.2.");
+        var version = ValidateV1Status(status);
         var main = await frozen.ReadDocumentAsync("/settings/main", ct);
         if (main.GetProperty("mediaServerType").GetInt32() != 2) throw new HubException("seerr_native_server_required", "Seerr must use Jellyfin as its media server");
         var owner = await frozen.GetUserAsync(1, ct);

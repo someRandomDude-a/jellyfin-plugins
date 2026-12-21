@@ -20,7 +20,7 @@ public sealed class DirectArrExecutionGateway(QueueRuntime runtime, ArrTargetRes
     {
         var target = proposal.Target.ArrTarget ?? throw new QueueException("ArrNativeMappingUnverified");
         using var client = clients.Create(target.Source, runtime.Connection(target.Source));
-        await client.RequireReviewedEffectContractAsync(ct);
+        await client.TestAsync(ct);
     }
 
     public async Task<ExecutionPreflight> PreflightAsync(Proposal proposal, CancellationToken ct)
@@ -98,7 +98,7 @@ public sealed class DirectArrExecutionGateway(QueueRuntime runtime, ArrTargetRes
             {
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
                 deadline.CancelAfter(TimeSpan.FromSeconds(45));
-                await replacement.RequireReviewedEffectContractAsync(deadline.Token);
+                await replacement.TestAsync(deadline.Token);
                 await replacement.VerifyMappingAsync(target, deadline.Token);
                 if (current.ArrExecution is { } progress)
                 {
@@ -169,7 +169,7 @@ public sealed class DirectArrExecutionGateway(QueueRuntime runtime, ArrTargetRes
         if (!complete || target.Scope == ArrScope.Season)
         {
             using var client = clients.Create(target.Source, snapshot.Arr.Get(target.Source));
-            await client.RequireReviewedEffectContractAsync(ct);
+            await client.TestAsync(ct);
             await client.VerifyMappingAsync(target, ct);
             if (!complete && !await new ArrExecutionCoordinator(runtime, client, clock).ReconcileAsync(current.Id, ct)) return null;
             if (target.Scope == ArrScope.Season &&

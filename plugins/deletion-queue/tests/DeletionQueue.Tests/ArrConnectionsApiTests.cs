@@ -36,7 +36,7 @@ public sealed class ArrConnectionsApiTests : IDisposable
     private bool administrator = true;
     private bool enabled = true;
     private bool reachable = true;
-    private string providerVersion = "1.2.3";
+    private int apiVersion = 3;
     private readonly List<(HttpMethod Method, string Path)> probes = [];
 
     public ArrConnectionsApiTests()
@@ -58,16 +58,16 @@ public sealed class ArrConnectionsApiTests : IDisposable
             {
                 probes.Add((req.Method, req.RequestUri!.AbsolutePath));
                 return reachable;
-             }, () => providerVersion)));
+             }, () => apiVersion)));
         controller = new(runtime, identity, clients: clients) { ControllerContext = new() { HttpContext = http } };
     }
 
-    private sealed class VerifyHandler(ArrSource source, Func<HttpRequestMessage, bool> respond, Func<string> version) : HttpMessageHandler
+    private sealed class VerifyHandler(ArrSource source, Func<HttpRequestMessage, bool> respond, Func<int> api) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => Task.FromResult(
             respond(request) ? new HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
-                Content = new StringContent(JsonSerializer.Serialize(new { appName = source.ToString(), version = version() }))
+                Content = new StringContent(JsonSerializer.Serialize(new { appName = source.ToString(), version = "99.0.0.0", apiVersion = api() }))
             } : new HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized));
     }
 
@@ -204,17 +204,18 @@ public sealed class ArrConnectionsApiTests : IDisposable
     }
 
     [Fact]
-    public async Task ProviderOptInRequiresReviewedContractAndCanBeRevokedOfflineWithoutChangingLegacyPolicy()
+    public async Task ProviderOptInRequiresV3AndCanBeRevokedOfflineWithoutChangingLegacyPolicy()
     {
         var state = runtime.Read(); var before = JsonSerializer.Serialize(state.Policy);
         var api = new QueueController(runtime, identity, null!, null!, null!, TimeProvider.System, null!) { ControllerContext = controller.ControllerContext };
         Assert.Equal("SeerrExecutionNotSupported", Assert.Throws<QueueException>(() => api.Policy(new(Guid.NewGuid(), state.Policy.Revision, new() { AutomaticDeletion = true, SeerrManagedDeletionAcknowledged = true }))).Code);
         Assert.Equal(before, JsonSerializer.Serialize(runtime.Read().Policy));
         var optIn = new ArrSettingsBody(Guid.NewGuid(), new(0, "https://arr.example.test", "synthetic-key", true));
+        apiVersion = 4;
         Assert.Equal("ArrEffectContractUnreviewed",
             (await Assert.ThrowsAsync<QueueException>(() => controller.Save("radarr", optIn))).Code);
         Assert.Empty(runtime.Read().Arr.Radarr.ApiKey);
-        providerVersion = "6.0.4.10291";
+        apiVersion = 3;
         var saved = Assert.IsType<ArrConnectionStatus>(Assert.IsType<OkObjectResult>(
              await controller.Save("radarr", optIn)).Value);
         Assert.True(saved.EffectsEnabled);
