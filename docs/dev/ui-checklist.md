@@ -639,8 +639,8 @@ For the Deletion Requests administrator’s **Connections** page:
 - With fixture-only settings, verify Save checks the connection before storing
   changes, a failed check leaves the old settings intact, and Test connection
   makes no settings changes. Check **Allow … to remove** defaults off and is
-  provider-specific. On an unreviewed version, Test should explain why removal
-  is unavailable; metadata-only saves should still work. An unchanged connection
+  provider-specific. Test a newer compatible build and an incompatible API.
+  Only the compatible connection should verify. An unchanged connection
   can be opted out while offline.
 - With Seerr configured in **Account Hub** and no separate Deletion Requests
   endpoint, check that **Seerr** shows Account Hub as the source, displays the

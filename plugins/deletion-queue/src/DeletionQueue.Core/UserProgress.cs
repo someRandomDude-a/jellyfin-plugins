@@ -187,7 +187,7 @@ internal sealed record UserProgress(string Label, string Help, DateTimeOffset? S
         "TargetVerificationRequired" => "Waiting for media verification",
         "LocalCheckpointRequired" => "Waiting for storage verification",
         "SeerrDelegationRequired" => "Waiting for removal-service verification",
-        "ArrEffectContractUnreviewed" => "Provider version needs review",
+        "ArrEffectContractUnreviewed" => "Provider API needs verification",
         _ => "Awaiting safety verification"
     };
     private static string Reason(string reason) => reason switch {

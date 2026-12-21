@@ -38,12 +38,10 @@ public sealed class ArrConnectionsController(QueueRuntime runtime, LiveIdentity 
         if (!revoking)
         {
             using var client = CreateClient(parsed, updated);
-            string version;
-            try { version = await client.TestAsync(ct); }
+            try { await client.TestAsync(ct); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (QueueException e) when (e.Code == "ArrEffectContractUnreviewed") { throw; }
             catch { throw new QueueException("ConnectionVerificationFailed"); }
-            if (updated.EffectsEnabled && !client.EffectContractReviewed(version))
-                throw new QueueException("ArrEffectContractUnreviewed");
         }
         ct.ThrowIfCancellationRequested();
         // The explicit provider-scoped save records authorization, not readiness.
@@ -73,7 +71,7 @@ public sealed class ArrConnectionsController(QueueRuntime runtime, LiveIdentity 
         var current = runtime.Connection(parsed);
         if (current.Revision != saved.Revision) throw new QueueException("RevisionChanged");
         return Ok(new { working = true, source, version, readOnly = true, effectsConfigured = saved.EffectsEnabled,
-             effectContractReviewed = client.EffectContractReviewed(version),
+             apiVersion = 3, effectContractReviewed = true, // Legacy field for clients using the v3 contract.
              executionIntegrated = QueueRuntime.DirectArrExecutionIntegrated });
     }
 

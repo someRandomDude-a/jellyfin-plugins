@@ -54,27 +54,17 @@ public sealed class ArrClient : IArrExecutionClient, IDisposable
     public async Task<string> TestAsync(CancellationToken ct)
     {
         var status = await ReadAsync("system/status", ct);
-        if (Text(status, "appName") != (source == ArrSource.Radarr ? "Radarr" : "Sonarr") || Text(status, "version") is not { Length: > 0 and <= 100 } version)
+        if (Text(status, "appName") != (source == ArrSource.Radarr ? "Radarr" : "Sonarr") ||
+            Text(status, "version") is not { Length: > 0 and <= 100 } version || string.IsNullOrWhiteSpace(version))
             throw new QueueException("WrongArrApplication");
+        // The /api/v3 route identifies the API. Current status documents report
+        // only the app build; reject a conflicting API declaration if supplied.
+        if (status.TryGetProperty("apiVersion", out var api) &&
+            !(api.ValueKind == JsonValueKind.String && api.GetString() is "3" or "v3" or "3.0") &&
+            !(api.ValueKind == JsonValueKind.Number && api.TryGetInt32(out var major) && major == 3))
+            throw new QueueException("ArrEffectContractUnreviewed");
         return version;
     }
-
-    // Metadata remains available on newer versions. Effect and outcome semantics
-    // require a reviewed provider contract, not merely a successful connection.
-    public async Task RequireReviewedEffectContractAsync(CancellationToken ct)
-    {
-        if (!EffectContractReviewed(await TestAsync(ct)))
-            throw new QueueException("ArrEffectContractUnreviewed");
-    }
-
-    // Reviewed upstream stable releases, including API-equivalent builds.
-    // Do not infer destructive semantics from an API major or a version range.
-    public bool EffectContractReviewed(string version) => source switch
-    {
-        ArrSource.Radarr => version is "6.0.4.10291" or "6.1.1.10360" or "6.2.1.10461" or "6.3.0.10514" or "6.4.4.10685" or "7.0.3.10918",
-        ArrSource.Sonarr => version is "4.0.16.2944" or "4.0.17.2952" or "4.0.18.2971" or "4.0.19.2979" or "4.0.20.3014",
-        _ => false
-    };
 
     public async Task<JsonElement> MetadataAsync(int providerId, CancellationToken ct)
     {

@@ -7,10 +7,21 @@ project's `TestResults/`; disposable runs use a machine-local temporary director
 
 ## Current suite
 
-### Manager 3.2 candidate (2026-12-21)
+### Manager 3.2.1 provider compatibility
 
-The release inventory and tag still identify v3.1.0 at
-`a85301829f045142a08a5e901d6615baa525ed2a`. Queue SQLite/domain revisions
+Removal and account management check the versioned Radarr/Sonarr v3 and
+Seerr v1 APIs across application updates. Existing opt-ins still apply.
+No storage, identity, migration or claim format changed from v3.2.0.
+The release workflow now also checks a checksum-pinned v3.2.0 upgrade.
+
+### Manager 3.2 publication (2026-12-21 UTC)
+
+Verified v3.2.0 at `362db37eb311627583f5b58c31870c7005265404` after
+[release run 50774732322](https://github.com/someRandomDude-a/jellyfin-plugins/actions/runs/50774732322).
+All 15 asset digests, three ZIP checksums and three catalog entries matched.
+The external gate exercised metadata reads on Radarr 7.1.2.11103 and Sonarr
+4.0.20.3014. Manager 3.2.0 excluded Radarr 7.1 from removal.
+Queue SQLite/domain revisions
 remain 2/4 and rules SQLite/domain revisions remain 1/2. No unpublished
 migration suffix requires consolidation. New optional security email fields
 default to disabled or empty on existing version 1 records.
@@ -24,8 +35,7 @@ The [system checklist](manager-follow-up.md) records the scope. Docker Desktop
 verified replacement of the pinned v3.1.0 Linux x64 package and a second
 start, including party settings, inbox history, Discord revision and access
 to Accounts and Deletion Requests. This exercises synthetic data and does
-not certify every historical request or protected credential. No migration
-revision or published baseline changed for this candidate.
+not certify every historical request or protected credential.
 
 Installed permission and wiring checks passed, including ordinary-user,
 API-key and stale-administrator denial. Chromium exercised all five

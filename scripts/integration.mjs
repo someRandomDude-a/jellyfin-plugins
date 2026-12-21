@@ -75,9 +75,11 @@ assert(selected.every(key => key in pluginNames), 'Unknown plugin selection');
 const manager = process.argv.includes('--manager');
 const upgrade = option('manager-upgrade');
 const from31 = process.argv.includes('--from-manager-v31');
-assert(!(from31 && process.argv.includes('--from-manager-v2')), 'Select a single published baseline');
-const unifiedUpgrade = from31 || process.argv.includes('--from-manager-v2');
-const baselineVersion = from31 ? '3.1.0.0' : unifiedUpgrade ? '2.0.0.0' : '1.3.1.0';
+const from32 = process.argv.includes('--from-manager-v32');
+const from2 = process.argv.includes('--from-manager-v2');
+assert([from2, from31, from32].filter(Boolean).length <= 1, 'Select a single published baseline');
+const unifiedUpgrade = from32 || from31 || from2;
+const baselineVersion = from32 ? '3.2.0.0' : from31 ? '3.1.0.0' : from2 ? '2.0.0.0' : '1.3.1.0';
 const subset = option('upgrade-only');
 if (unifiedUpgrade) assert(upgrade && !subset);
 if (subset) assert(upgrade && ['AccountHub','DeletionQueue'].includes(subset) && !process.argv.includes('--keep'),
@@ -944,7 +946,8 @@ try {
             Notifications:'f264d5ff935a902ef9f97fa7d5f6e8fffba44a8416a2c7938db6c541dc8f878d',
             PrivateSyncPlay:'1a145b46a3921bd545929d6fbbc48856228b2ff7a1fbe0e0db79c0c6ba7cdc6d'
         };
-        const baseline = from31 ? { JellyfinManager:'e53884f65c36ab9076b53d39837a7ecd50e914793ddcf6d5be16e708182db3e6' }
+        const baseline = from32 ? { JellyfinManager:'405ab2115e15369542447a3c4c895ed62886d13064f7b27b9a0e8e61da909c7e' }
+            : from31 ? { JellyfinManager:'e53884f65c36ab9076b53d39837a7ecd50e914793ddcf6d5be16e708182db3e6' }
             : unifiedUpgrade ? { JellyfinManager:'2e4ffca2d729633cbb949f280e5a2d8077b6e5eab2e3daec412fe21e05f1e949' } : packages131;
         for (const [asset, digest] of Object.entries(baseline)) {
             if (subset && subset !== asset) continue;

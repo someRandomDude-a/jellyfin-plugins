@@ -375,7 +375,7 @@
             SeerrTargetNotManaged: 'The historical Seerr association could not be verified.',
             OwnershipScanIncomplete: 'Seerr request ownership could not be fully verified.',
             ActivityTargetUnverified: 'The Jellyfin item has no verified TMDB identity.',
-            ArrEffectContractUnreviewed: 'This provider version is not approved for removal. Check the version in Connections.',
+            ArrEffectContractUnreviewed: 'Check API v3 support and test the provider in Connections.',
             ProposalNotPermitted: 'The current requester is not permitted to request this removal.'
         };
         const help = verificationHelp[value(proposal, 'lastVerificationFailureCode')] || value(projection, 'statusHelp') ||

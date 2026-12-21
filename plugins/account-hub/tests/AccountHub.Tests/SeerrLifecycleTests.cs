@@ -11,6 +11,27 @@ public sealed class SeerrLifecycleTests
 {
     private static readonly SeerrDesired Desired = new(32, new(10, 7), new(null, null));
 
+    [Theory]
+    [InlineData("""{"version":"3.5.2"}""")]
+    [InlineData("""{"version":"v9.1.0","apiVersion":"v1"}""")]
+    [InlineData("""{"version":"4.0.0","apiVersion":1}""")]
+    public void V1StatusReportsBuildWithoutPinningIt(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal(doc.RootElement.GetProperty("version").GetString(), SeerrUpstream.ValidateV1Status(doc.RootElement));
+    }
+
+    [Theory]
+    [InlineData("""{"version":"3.5.2","apiVersion":2}""")]
+    [InlineData("""{"version":"3.5.2","apiVersion":null}""")]
+    [InlineData("""{"version":" "}""")]
+    [InlineData("{}")]
+    public void InvalidV1StatusBlocksLifecycle(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        Assert.Throws<HubException>(() => SeerrUpstream.ValidateV1Status(doc.RootElement));
+    }
+
     [Fact]
     public async Task ReadAndIdleTickDoNotUpdateSeerrStateButCommittedWorkWakesTheWorker()
     {
